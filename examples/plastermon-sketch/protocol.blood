@@ -1,0 +1,64 @@
+/// What the service and the monitor agree on. Both programs use this file.
+namespace sketch
+
+/// Where the two meet. The service creates it for its owner only.
+pub const SOCKET: str = "/tmp/plaster-sketch.sock"
+
+/// Where an "always allow" answer is written, as a rule (decision 11: TOML, added at the end).
+pub const RULES: str = "/tmp/plaster-sketch-rules.toml"
+
+/// Something a container did that no rule covers yet.
+@derive(std.Json)
+pub struct Pending {
+    pub id: u64
+    pub container: str
+    pub action: str
+    pub target: str
+}
+
+/// A person's answer to one pending item.
+@derive(std.Json)
+pub struct Decision {
+    pub id: u64
+    pub verdict: str
+}
+
+@derive(std.Json)
+pub struct Nothing {}
+
+/// Reads one message: everything up to a newline. Empty means the other side hung up.
+pub fn read_message(conn: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
+        if n == 0 { break }
+        let seen = buf.view_of()
+        if seen[seen.len() - 1] == '\n' { break }
+    }
+    buf
+}
+
+/// Sends one message, with the newline that ends it.
+pub fn send_message(conn: std.os.Fd, message: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(message.len() + 1)
+    out.push_bytes(message)
+    out.push_byte('\n')
+    std.sys.Net.send(conn, out.view_of())?
+}
+
+/// Adds one allow rule at the end of a rule file's text, keeping everything already there.
+pub fn add_allow_rule(text: str, item: Pending) -> str fails { toml.Error, toml.EditError } {
+    let at = (toml.parse(text)?.get_array("rule") ?? []).len()
+    let grown = "${text.trim_end()}\n\n[[rule]]\n"
+    let a = toml.set_string_with(grown, "rule[${at}].container", item.container, toml.Spec.V1_1)?
+    let b = toml.set_string_with(a, "rule[${at}].action", item.action, toml.Spec.V1_1)?
+    let c = toml.set_string_with(b, "rule[${at}].target", item.target, toml.Spec.V1_1)?
+    toml.set_string_with(c, "rule[${at}].verdict", "allow", toml.Spec.V1_1)?
+}
+
+test "an allow rule is added after what a person wrote" {
+    let text = "# kept\n[[rule]]\ncontainer = \"a\"\naction = \"open\"\ntarget = \"/x\"\nverdict = \"refuse\"\n"
+    let grown = add_allow_rule(text, Pending { id: 1, container: "web-api", action: "connect", target: "198.51.100.7:53" })?
+    assert grown.contains("# kept")
+    assert (toml.parse(grown)?.get_array("rule") ?? []).len() == 2
+}

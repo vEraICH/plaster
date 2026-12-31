@@ -15,8 +15,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`service-and-surface`](service-and-surface/) | Two programs, a stand-in for plaster and one for plastermon, that talk JSON-RPC over a local socket |
 | [`review-screen`](review-screen/) | A terminal screen that lists what is waiting for an answer, with buttons to answer it |
 | [`rules-in-toml`](rules-in-toml/) | Reads a rule file in TOML, decides from it, and adds a rule while keeping a person's comments |
+| [`plastermon-sketch`](plastermon-sketch/) | The earlier pieces joined: a terminal screen fed by a service over a socket, with new questions arriving while it is open |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), and the last to [the rule file report](../docs/reports/2026-12-rules-in-toml.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), and the last to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md).
 
 ## Running them
 
@@ -385,6 +386,62 @@ let a = toml.set_string_with(grown, "rule[${at}].container", rule.container, tom
 ```
 
 The example never builds `target = "..."` by joining text. It hands the value to the `toml` package, which escapes it. The test "a target with a quote in it cannot break the file" tries to smuggle a second `verdict` line in through a file name, and fails to.
+
+## More, from the plastermon sketch
+
+`plastermon-sketch` needs no root. It uses two terminals:
+
+```sh
+cd examples/plastermon-sketch
+blood run sketch.service.main     # first terminal: waits for a monitor
+blood run sketch.monitor.main     # second terminal: the screen. Tab, Enter, q
+```
+
+After a couple of seconds a third item appears on the screen by itself. Or let `drive.py` play the person: build both programs with `blood build`, then run `python3 drive.py <service> <monitor>`.
+
+It writes two files under `/tmp`: the socket, which the service removes, and `plaster-sketch-rules.toml`, which it leaves for you to read.
+
+### Two things can run at once
+
+```blood
+scope {
+    let task = fork {
+        ... talk to the service ...
+    }
+    status = tui.run(...)
+    answers.close()
+    let _ = std.tasks.Task.join(move task)
+}
+```
+
+`fork` starts a task that runs alongside the code after it. `scope` is a fence: nothing started inside can outlive it, so the program cannot leave a stray task behind. `join` waits for the task to finish.
+
+### Tasks talk through channels
+
+```blood
+let answers = std.sync.Channel.new<sketch.Decision>(64)
+let _ = answers.send(sketch.Decision { id: id, verdict: "refuse" })
+match answers.recv_timeout(ASK_EVERY_NS) { ... }
+```
+
+A channel is a queue with a sender at one end and a receiver at the other. The screen and the task share no data. The screen sends answers down one channel, and the task sends new items up another. `recv_timeout` waits for a message for a set time and then gives up, which is how the task does two jobs with one loop: carry an answer if there is one, otherwise ask the service what is new.
+
+### One owner for the socket
+
+Only the task touches the socket. The screen never waits on the service, so a slow or dead service cannot freeze it: the screen just shows "lost the connection to plaster".
+
+### Send first, then wake
+
+```blood
+let _ = inbox.send(Msg.Arrived)
+let _ = waker.wake()
+```
+
+The screen sleeps until a key is pressed. `waker.wake()` is how a task taps it on the shoulder. The message goes in before the wake, so the screen always finds something when it looks.
+
+### Closing a channel is how you say stop
+
+When the person quits, `answers.close()` makes the task's next `recv_timeout` report `Closed`, and the task ends its loop. No flag, no signal.
 
 ## When Blood is upgraded
 
