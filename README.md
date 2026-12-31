@@ -1,0 +1,66 @@
+# plaster
+
+plaster is what we call a band-aid in Thai. It is small, quick to apply, and it stops blood loss.
+
+This plaster is a container runtime that learns what your app needs, and asks before anything new happens. It is written in [Blood](https://blood-lang.org).
+
+> **Status: design stage.** There is no working code yet. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
+
+## Why
+
+A container is usually given far more access than its app uses, because nobody knows what the app really needs. Developers are busy building features. Devops keeps things running. Neither is a security expert, so the default is to allow everything.
+
+plaster is meant to close that gap without asking anyone to become a security expert.
+
+## The idea
+
+plaster is a permission harness for containers. It is designed to sit where `runc` sits, so Docker keeps working as before:
+
+```sh
+# planned usage, not implemented yet
+docker run --runtime=plaster myapp
+```
+
+It does three things:
+
+1. **Watches.** It records what the app does from the outside: files, ports, hosts contacted, programs started. The app is not changed.
+2. **Asks.** The first time something new happens, or on a red flag, it asks a human.
+3. **Remembers.** The answer becomes a rule, so it does not ask again.
+
+Over time the rules describe what the app needs. That is telemetry on day one, and a wall when you choose to make it one.
+
+## Planned modes
+
+| Mode | What happens to something new | Where it fits |
+|---|---|---|
+| Observe | Recorded and reported | First runs, any environment |
+| Manual | plaster asks, and the answer becomes a rule | Development and CI |
+| Auto | Known behaviour passes; only red flags are raised | Production |
+| Dry run | Writes and network calls are simulated | CI, and trying something untrusted |
+
+## What plaster is not
+
+- Not a replacement for Docker. It is one component underneath it.
+- Not a security product for security teams. Those exist, and they are good.
+- Not a strong isolation boundary on its own. It shares the host kernel, like any ordinary container.
+
+## Roadmap
+
+- [ ] **Milestone 1:** prove that Blood can make the Linux kernel calls plaster depends on.
+- [ ] A minimal OCI runtime that can start a container under Docker.
+- [ ] Observe mode: a readable report of what a container did.
+- [ ] Rules, then manual and auto modes.
+
+The roadmap will change as we learn what Blood can do.
+
+## Requirements
+
+plaster targets Linux, because containers are a Linux kernel feature. On macOS it runs inside a Linux virtual machine such as [Colima](https://github.com/abiosoft/colima).
+
+## How this project is built
+
+Design and direction are set by the owner together with an AI architect. Implementation is done by AI agents working from GitHub issues, and every change goes through a pull request. The reasoning behind the project is in the [manifesto](docs/manifesto.md), and the rest of the documentation is indexed in [`docs/`](docs/README.md).
+
+## License
+
+MIT
