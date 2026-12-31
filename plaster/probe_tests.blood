@@ -1,0 +1,76 @@
+namespace plaster.probe
+
+priv const EPERM: std.os.Errno = std.os.Errno { code: 1 }
+
+test "one line is printed for the threads and one for each kind of namespace" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/proc/self/task/7")?
+        std.sys.Fs.make_dir_all("/proc/self/task/8")?
+        run()?
+        let expected = [
+            "threads at start: 2",
+            "new hostname namespace: allowed",
+            "new mount namespace: allowed",
+            "new process namespace: allowed",
+            "new network namespace: allowed",
+            "new IPC namespace: allowed",
+            "new user namespace: allowed",
+        ]
+        assert std.sys.Stdio.Capture.stdout_text()?.trim().lines() == expected
+    }
+}
+
+test "the thread count is not guessed when it cannot be read" {
+    provide { std.sys.MemFs } {
+        assert threads() == "not known (cannot list /proc/self/task)"
+    }
+}
+
+test "the parent starts a child, waits for it and asks for nothing itself" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()) } {
+        assert ask(plaster.kernel.NEW_USER) == .Allowed
+        assert plaster.kernel.Calls.made() == [.Fork, .Waitpid { pid: 7 }]
+    }
+}
+
+test "the child asks for one namespace and exits with the kernel's error code" {
+    let cases: Vec<(Option<std.os.Errno>, u8)> = [(.None, 0), (.Some(EPERM), 1)]
+    for (unshare, code) in cases {
+        let answers = plaster.kernel.Answers { unshare, fork: .Ok(0), ..plaster.kernel.allowing() }
+        provide { plaster.kernel.Kernel.Fake(answers) } {
+            let _ = ask(plaster.kernel.NEW_IPC)
+            let made = plaster.kernel.Calls.made()
+            // The real child ends at `Exit`. The fake one goes on, so only these three count.
+            assert made.slice(0, 3) == [.Fork, .Unshare { flags: plaster.kernel.NEW_IPC }, .Exit { code }]
+        }
+    }
+}
+
+test "how the child ended becomes an answer in words" {
+    let cases: Vec<(plaster.kernel.Ending, str)> = [
+        (.Exited { code: 0 }, "allowed"),
+        (.Exited { code: 1 }, "refused (EPERM)"),
+        (.Exited { code: 28 }, "refused (ENOSPC)"),
+        (.Exited { code: 250 }, "refused (error 250)"),
+        (.Killed { signal: 31 }, "refused (the process that asked was ended by signal 31)"),
+    ]
+    for (ending, words) in cases {
+        provide { plaster.kernel.Kernel.Fake(plaster.kernel.Answers { waitpid: .Ok(ending), ..plaster.kernel.allowing() }) } {
+            assert in_words(ask(plaster.kernel.NEW_MOUNT)) == words
+        }
+    }
+}
+
+test "a process that cannot be started is not reported as a refused namespace" {
+    let answers = plaster.kernel.Answers { fork: .Err(EPERM), ..plaster.kernel.allowing() }
+    provide { plaster.kernel.Kernel.Fake(answers) } {
+        assert in_words(ask(plaster.kernel.NEW_MOUNT)) == "not known (cannot start a process to ask: EPERM)"
+    }
+}
+
+test "a failed wait does not say that the process could not be started" {
+    let answers = plaster.kernel.Answers { waitpid: .Err(std.os.Errno { code: 10 }), ..plaster.kernel.allowing() }
+    provide { plaster.kernel.Kernel.Fake(answers) } {
+        assert in_words(ask(plaster.kernel.NEW_MOUNT)) == "not known (started a process to ask, but could not wait for it: ECHILD)"
+    }
+}

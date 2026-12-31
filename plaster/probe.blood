@@ -1,0 +1,72 @@
+/// Asks the kernel what plaster may do on this machine, and prints the answers.
+namespace plaster.probe
+
+/// What the kernel said when asked for a new namespace.
+@derive(Copy, std.Eq, std.Show)
+priv enum Answer {
+    Allowed,
+    Refused { error: std.os.Errno },
+    /// The kernel ended the process that asked, as a strict seccomp filter does.
+    Killed { signal: u8 },
+    /// No process could be started to ask from.
+    NotAsked { error: std.os.Errno },
+    /// A process was started to ask from, but how it ended could not be read.
+    NotHeard { error: std.os.Errno },
+}
+
+/// Prints one line for the number of threads and one for each kind of namespace. A refusal is an
+/// answer, not a failure.
+pub fn run() needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    // Counted first, before anything here could start a thread.
+    std.sys.Stdio.write_out("threads at start: ${threads()}\n")?
+    let kinds: Vec<(str, i32)> = [
+        ("hostname", plaster.kernel.NEW_HOSTNAME),
+        ("mount", plaster.kernel.NEW_MOUNT),
+        ("process", plaster.kernel.NEW_PROCESS),
+        ("network", plaster.kernel.NEW_NETWORK),
+        ("IPC", plaster.kernel.NEW_IPC),
+        ("user", plaster.kernel.NEW_USER),
+    ]
+    for (name, flag) in kinds {
+        std.sys.Stdio.write_out("new ${name} namespace: ${in_words(ask(flag))}\n")?
+    }
+}
+
+/// How many threads this process has. Linux lists each one as a folder.
+priv fn threads() -> str needs { std.sys.Fs } {
+    try { "${std.sys.Fs.list("/proc/self/task")?.len()}" } catch {
+        std.sys.IoError { .. } => "not known (cannot list /proc/self/task)",
+    }
+}
+
+/// Asks from a child process, so that no answer changes this process or the next answer. The child
+/// reports the kernel's error code as its exit code. Linux's codes all fit: they stop at 133.
+priv fn ask(flag: i32) -> Answer needs { plaster.kernel.Kernel } {
+    let child = plaster.kernel.Kernel.fork() catch { error => return .NotAsked { error } }
+    if child == 0 {
+        let code: u8 = try { plaster.kernel.Kernel.unshare(flag)?; 0 } catch { e => e.code.to_u8() }
+        plaster.kernel.Kernel.exit(code)
+    }
+    let ending = plaster.kernel.Kernel.waitpid(child) catch { error => return .NotHeard { error } }
+    match ending {
+        .Exited { code: 0 } => .Allowed,
+        .Exited { code } => .Refused { error: std.os.Errno { code: code.to_i32() } },
+        .Killed { signal } => .Killed { signal },
+    }
+}
+
+priv fn in_words(answer: Answer) -> str {
+    match answer {
+        .Allowed => "allowed",
+        .Refused { error } => "refused (${error_name(error)})",
+        .Killed { signal } => "refused (the process that asked was ended by signal ${signal})",
+        .NotAsked { error } => "not known (cannot start a process to ask: ${error_name(error)})",
+        .NotHeard { error } => "not known (started a process to ask, but could not wait for it: ${error_name(error)})",
+    }
+}
+
+/// The error's C name, such as `EPERM`, or its number when Blood has no name for it.
+priv fn error_name(error: std.os.Errno) -> str {
+    let name = error.name()
+    if name.is_empty() { "error ${error.code}" } else { name }
+}

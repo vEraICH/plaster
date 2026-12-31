@@ -1,7 +1,16 @@
 namespace plaster.cli
 
+test "each command is read from its own word, and nothing else is accepted" {
+    assert parse(["--version"]) == .Version
+    assert parse(["probe"]) == .Probe
+    let unknown: Vec<Vec<str>> = [[], [""], ["--probe"], ["Probe"], ["probe", "extra"], ["--version", "probe"]]
+    for args in unknown {
+        assert parse(args) == .Unknown
+    }
+}
+
 test "--version prints the name and version on standard output" {
-    provide { std.sys.Stdio.Capture } {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run(["--version"])? == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "plaster ${plaster.VERSION}\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
@@ -11,11 +20,29 @@ test "--version prints the name and version on standard output" {
 test "any other arguments print one line of usage on standard error" {
     let cases: Vec<Vec<str>> = [[], ["--help"], ["version"], [""], ["--version", "extra"]]
     for args in cases {
-        provide { std.sys.Stdio.Capture } {
+        provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.MemFs, std.sys.Stdio.Capture } {
             assert run(args)? == 2
             assert std.sys.Stdio.Capture.stdout_text()? == ""
-            assert std.sys.Stdio.Capture.stderr_text()? == "usage: plaster --version\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == "usage: plaster --version | probe\n"
         }
+    }
+}
+
+test "probe exits 0 when the kernel refuses every namespace" {
+    let answers = plaster.kernel.Answers { waitpid: .Ok(.Exited { code: 1 }), ..plaster.kernel.allowing() }
+    provide { plaster.kernel.Kernel.Fake(answers), std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["probe"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\nnew user namespace: refused (EPERM)\n")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "probe exits 0 when it cannot wait for the processes it started" {
+    // 10 is `ECHILD`: no child to wait for.
+    let answers = plaster.kernel.Answers { waitpid: .Err(std.os.Errno { code: 10 }), ..plaster.kernel.allowing() }
+    provide { plaster.kernel.Kernel.Fake(answers), std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["probe"])? == 0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
 }
 
