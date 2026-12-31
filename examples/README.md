@@ -1,6 +1,6 @@
 # Examples
 
-Two small Blood programs from [the first report](../docs/reports/2026-12-blood-first-contact.md). They are experiments, not part of plaster, and they are kept here because they are a short way to learn the Blood that plaster will be written in.
+Small programs written while researching plaster. They are experiments, not part of plaster, and they are kept here for two reasons: they are the evidence behind the reports in [`docs/reports/`](../docs/reports/), and they are a short way to learn the Blood that plaster will be written in.
 
 Checked with Blood 0.0.28 on Linux x86-64, as root.
 
@@ -8,6 +8,11 @@ Checked with Blood 0.0.28 on Linux x86-64, as root.
 |---|---|
 | [`kernel-probe`](kernel-probe/) | Calls libc and a small C file, and asks the kernel whether it will create each kind of namespace |
 | [`fork-in-namespaces`](fork-in-namespaces/) | Starts a child process that is process 1 in its own namespace, with its own hostname |
+| [`ask-before-connect`](ask-before-connect/) | A Blood supervisor the kernel asks before a child may connect to the network. It allows one address and refuses another |
+| [`ask-before-open`](ask-before-open/) | A Blood supervisor the kernel asks before a child may open a file. It allows one file and refuses another |
+| [`watch-cost`](watch-cost/) | Two C programs that measure what being watched costs an app |
+
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md). The last three belong to [the watching report](../docs/reports/2026-12-watching-from-blood.md).
 
 ## Running them
 
@@ -25,7 +30,15 @@ blood test      # the test at the bottom of main.blood
 blood run       # build and run
 ```
 
-Neither example changes the machine. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace.
+None of the examples changes the machine. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
+
+The two programs in `watch-cost` are C, so they are built with the C compiler:
+
+```sh
+cd examples/watch-cost
+cc -O2 -o connect_cost connect_cost.c && ./connect_cost 20000
+cc -O2 -o open_cost open_cost.c && ./open_cost 20000 && ./open_cost 20000 report
+```
 
 ## Reading the code
 
@@ -120,6 +133,60 @@ Kernel.exec_sh(c"echo inside ...")
 ```
 
 Blood's own `str` is not a C string, and the compiler refuses to pass one to C. `std.ffi.CStr` is the C kind, and `c"..."` writes one directly.
+
+## More, from the watching examples
+
+Read `ask-before-connect/main.blood` next. It adds four ideas.
+
+### A struct can be laid out exactly as C expects
+
+```blood
+@repr(C) @derive(Copy)
+struct Answer {
+    id: u64
+    val: i64
+    error: i32
+    flags: u32
+}
+```
+
+`@repr(C)` fixes the order and size of the fields to match a C struct, here one the Linux kernel defines. Passing it as `mut q: Question` gives C a pointer it can write through. Passing it plainly gives C a pointer it may only read.
+
+### One C function can be declared more than once
+
+```blood
+fn next_question(fd: i32, request: u64, ...mut q: Question) -> i32 fails { std.os.Errno } = "ioctl"
+fn send_answer(fd: i32, request: u64, ...a: Answer) -> i32 fails { std.os.Errno } = "ioctl"
+```
+
+Both lines call C's `ioctl`, which takes different arguments depending on the request. Each Blood name gives one use its own exact types. The `...` marks where C's variable arguments begin.
+
+### The decision is a pure function
+
+```blood
+fn allowed(ip: u32, port: u32) -> bool {
+    ip == LOCALHOST
+}
+
+test "only localhost is allowed" {
+    assert allowed(LOCALHOST, 53)
+    assert !allowed(168364297, 443)
+}
+```
+
+`allowed` has no `needs`, so it cannot reach the kernel, and its test runs anywhere. The code that talks to the kernel calls it. plaster's rules will be built this way.
+
+### A buffer for C to fill
+
+From `ask-before-open/main.blood`:
+
+```blood
+let buf: Vec<u8> = Vec.filled(4096, 0)
+let n = Kernel.path_of(fd, mut buf)
+std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { _ => "?" }
+```
+
+`mut buf: [u8]` reaches C as a pointer and a length. Afterwards, `buf[0..n]` is the part C filled, and `from_utf8_slice` turns those bytes into text, failing if they are not valid text.
 
 ## Where to go next
 

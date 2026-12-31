@@ -1,0 +1,91 @@
+/// A supervisor, written in Blood, that the Linux kernel asks before a file may be opened.
+/// It allows one file and refuses another.
+namespace askopen
+
+/// One question from the kernel: process `pid` wants to open the file behind `fd`.
+/// Matches the kernel's `struct fanotify_event_metadata`.
+@repr(C) @derive(Copy)
+struct Question {
+    event_len: u32
+    vers: u8
+    reserved: u8
+    metadata_len: u16
+    mask: u64
+    fd: i32
+    pid: i32
+}
+
+/// The answer, matching the kernel's `struct fanotify_response`.
+@repr(C) @derive(Copy)
+struct Answer {
+    fd: i32
+    response: u32
+}
+
+extern service Kernel {
+    fn start_child(mut child_pid: i32) -> i32 = "ask_start_child"
+    fn child_running(pid: i32) -> i32 = "ask_child_running"
+    fn question_waiting(fd: i32) -> i32 = "ask_question_waiting"
+    /// `mut buf: [u8]` passes a pointer and a length, so C can fill the buffer.
+    fn path_of(fd: i32, mut buf: [u8]) -> i64 = "ask_path_of"
+    fn clean_up() = "ask_clean_up"
+    /// The same C functions `read` and `write`, typed for our two structs.
+    fn read_question(fd: i32, mut q: Question, count: u64) -> i64 fails { std.os.Errno } = "read"
+    fn write_answer(fd: i32, a: Answer, count: u64) -> i64 fails { std.os.Errno } = "write"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+/// Answers, from the Linux header `linux/fanotify.h`.
+const ALLOW: u32 = 1
+const DENY: u32 = 2
+const QUESTION_BYTES: u64 = 24
+const ANSWER_BYTES: u64 = 8
+
+/// The rule. Pure, so it can be tested without a kernel.
+fn allowed(path: str) -> bool {
+    !path.ends_with(".key")
+}
+
+fn path_of(fd: i32) -> str needs { Kernel } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = Kernel.path_of(fd, mut buf)
+    if n <= 0 { return "?" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { _ => "?" }
+}
+
+fn answer_one(fan: i32) needs { Kernel, std.sys.Stdio } fails { std.sys.IoError } {
+    let q = Question { event_len: 0, vers: 0, reserved: 0, metadata_len: 0, mask: 0, fd: -1, pid: 0 }
+    let got = try { let _ = Kernel.read_question(fan, mut q, QUESTION_BYTES)?; true } catch { _ => false }
+    if !got || q.fd < 0 { return }
+    let path = path_of(q.fd)
+    let ok = allowed(path)
+    let verdict = if ok { "allow" } else { "refuse" }
+    std.sys.Stdio.write_out("supervisor: process ${q.pid} wants to open ${path} -> ${verdict}\n")?
+    let a = Answer { fd: q.fd, response: if ok { ALLOW } else { DENY } }
+    let _ = Kernel.write_answer(fan, a, ANSWER_BYTES) catch { _ => 0 }
+    // The kernel gave us our own descriptor for the file. It must be closed, or they pile up.
+    let _ = Kernel.close(q.fd)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Kernel } {
+        let child: i32 = 0
+        let fan = Kernel.start_child(mut child)
+        if fan < 0 {
+            std.sys.Stdio.write_out("could not start watching (needs Linux and root)\n")?
+            Kernel.clean_up()
+            return
+        }
+        while Kernel.child_running(child) == 1 {
+            if Kernel.question_waiting(fan) == 1 { answer_one(fan)? }
+        }
+        let _ = Kernel.close(fan)
+        Kernel.clean_up()
+        std.sys.Stdio.write_out("supervisor: child finished\n")?
+    }
+}
+
+test "key files are refused, others allowed" {
+    assert allowed("/etc/app.conf")
+    assert !allowed("/run/secret.key")
+}
