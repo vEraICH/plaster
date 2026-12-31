@@ -7,7 +7,8 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`manifesto.md`](manifesto.md) | Why plaster exists, what it is and is not, what we believe, and the decisions still open |
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
 | [`assets/plaster.svg`](assets/plaster.svg) | The logo: a plaster with a blood drop as the hole in its pad. One flat red, in the style of the Blood project's logo |
-| [`assets/system-overview.pdf`](assets/system-overview.pdf) | One picture of the whole system: plaster, plastermon, Docker, the kernel, rules, the collector and Grafana |
+| [`design/system-overview.md`](design/system-overview.md) | One picture of the whole system, as a diagram in text with tables of the parts and connections. Agents read this one |
+| [`assets/system-overview.pdf`](assets/system-overview.pdf) | The same picture drawn for a phone |
 | [`decisions/`](decisions/) | Numbered records of decisions that have been made, one page each |
 | [`design/architecture.md`](design/architecture.md) | Where plaster sits, its processes and parts, how it watches, and the milestones |
 | [`design/observe-report.md`](design/observe-report.md) | A sketch of the report a person reads after a container has run |
