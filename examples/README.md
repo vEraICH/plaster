@@ -69,7 +69,7 @@ ffi: Ffi {
 }
 ```
 
-If the code calls a C function that is not in `symbols`, `blood check` refuses it. So one glance at `package.blood` shows everything a program can reach outside Blood.
+If the code calls a C function that is not in `symbols`, the build refuses it: `blood build` and `blood run` stop and name the function. `blood check` alone does not catch it, so build before saying a change works. One glance at `package.blood` still shows everything a program can reach outside Blood.
 
 ### C functions are declared as a service
 
