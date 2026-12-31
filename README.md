@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="docs/assets/plaster.svg" alt="plaster" width="160">
+
 # plaster
+
+</div>
 
 plaster is what we call a band-aid in Thai. It is small, quick to apply, and it stops blood loss.
 
