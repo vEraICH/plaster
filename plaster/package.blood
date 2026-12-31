@@ -1,0 +1,10 @@
+/// `caps` limits which parts of the machine this package may use. `.Env` is its arguments, the
+/// environment variables and the hostname; plaster reads only the arguments. `.Stdio` is standard
+/// input, output and error. Tests may also read and write files.
+Package {
+    name: "plaster"
+    version: "0.1.0"
+    entry: "plaster.main"
+    caps: [.Env, .Stdio]
+    test_caps: [.Fs]
+}

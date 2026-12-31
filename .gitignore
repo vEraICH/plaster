@@ -2,6 +2,7 @@
 .blood/
 
 # Build output
+/plaster-bin
 /build/
 /dist/
 
