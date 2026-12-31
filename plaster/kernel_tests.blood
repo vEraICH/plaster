@@ -66,7 +66,10 @@ pub fn allowing() -> Answers {
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
-/// kernel call that needs root. Without root it prints one line that says why, and answers true.
+/// kernel call that needs root. Put `@tag("root")` on the same test: the two go together, so that
+/// `blood test --skip-tag root` leaves these tests out and `--tag root` runs only them.
+///
+/// Without root it prints one line that says why, and answers true.
 /// `blood test` hides what a passing test prints, unless it is given `--show-output`.
 pub fn skipped_without_root(name: str) -> bool needs { Kernel, std.sys.Stdio } fails { std.sys.IoError } {
     if Kernel.geteuid() == 0 { return false }
@@ -134,6 +137,7 @@ priv fn rename_as_child(parent: i32) -> u8 needs { Kernel, std.sys.Env } {
     }
 }
 
+@tag("root")
 @target(os: "linux")
 test "a hostname set in a new namespace does not reach the parent" {
     provide { Kernel.Live, std.sys.SystemEnv, std.sys.SystemStdio } {
