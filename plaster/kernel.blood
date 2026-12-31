@@ -15,6 +15,8 @@ pub service Kernel {
     fn exit(code: u8);
     fn sethostname(name: str) fails { std.os.Errno };
     fn getpid() -> i32;
+    /// The user this process acts as. 0 is root.
+    fn geteuid() -> u32;
 }
 
 /// How a child process ended.
@@ -46,6 +48,7 @@ priv extern service Libc {
     fn exit(code: i32) = "_exit"
     fn sethostname(name: [u8]) -> i32 fails { std.os.Errno } = "sethostname"
     fn getpid() -> i32 = "getpid"
+    fn geteuid() -> u32 = "geteuid"
 }
 
 priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
@@ -68,6 +71,9 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     }
     fn getpid() -> i32 {
         Libc.getpid()
+    }
+    fn geteuid() -> u32 {
+        Libc.geteuid()
     }
 }
 
