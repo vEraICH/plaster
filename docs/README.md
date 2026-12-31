@@ -15,6 +15,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`reports/2026-12-watching-from-blood.md`](reports/2026-12-watching-from-blood.md) | The kernel's two ways of watching, driven from Blood, and what they cost |
 | [`reports/2026-12-opentelemetry-from-blood.md`](reports/2026-12-opentelemetry-from-blood.md) | Sending plaster-style telemetry in the OpenTelemetry standard, and where its AI conventions stand |
 | [`reports/2026-12-plastermon-from-blood.md`](reports/2026-12-plastermon-from-blood.md) | A service and a surface talking over a local socket, a terminal screen, and the other Blood packages plastermon and the rule file can use |
+| [`reports/2026-12-rules-in-toml.md`](reports/2026-12-rules-in-toml.md) | A rule file in TOML: read, decided from, and added to by a program with a person's comments kept |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders
