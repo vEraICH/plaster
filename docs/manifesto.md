@@ -62,10 +62,11 @@ The same harness that supervises an app can supervise an AI agent. An agent is a
 
 ## Open decisions
 
-- In production, when the app does something no rule covers and nobody is there to ask: let it through and flag it, or block it and flag it?
+- ~~In production, with no rule and nobody to ask: let it through, or block it?~~ Decided: a setting per container, letting through by default. See [decision 7](decisions/0007-no-rule-and-nobody-to-ask.md).
 - Which actions count as red flags by default.
 - The format of the rule file, and whether it travels with the image.
-- Which kernel mechanism does the watching, and whether Blood can drive it.
+- ~~Which kernel mechanism does the watching, and whether Blood can drive it.~~ Decided: fanotify for files and seccomp notification for the network, both driven from Blood. See [decision 5](decisions/0005-watch-with-fanotify-and-seccomp-notification.md).
+- Where a person answers plaster's questions.
 
 ## A note on the name
 
