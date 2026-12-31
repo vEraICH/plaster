@@ -41,7 +41,18 @@ Until the Orchestrator exists, the architect writes documentation and research i
   - CI configuration
   - what a package is allowed to use: `caps`, `test_caps`, or a dependency that needs capabilities
   - anything outside the scope of its issue
+- One kind of change is excepted and is routine: adding one kernel call in the shape `plaster/kernel.blood` already has, under the conditions in `AGENTS.md`. Using that call from another part is not covered.
 - When unsure, the Orchestrator escalates.
+
+## What the first trial changed
+
+Decided by the owner on 31 December 2026, after [the first trial of the team](reports/2026-12-first-trial-of-the-team.md).
+
+- Every pull request is checked automatically, and a failing check blocks a merge.
+- A code task fixes the lines of `README.md` and `docs/` it makes untrue. Those lines are always inside "May touch".
+- Tasks whose "May touch" lists share no file may run side by side. plastermon and the shared protocol package are built alongside plaster for that reason.
+- The architect reads each issue again when it becomes unblocked, and the Orchestrator runs its check on `develop` before marking it `ready`.
+- A reviewer tries to break the change, and says how.
 
 ## Still to settle
 
