@@ -2,9 +2,17 @@
 
 Approved by the owner on 31 December 2026. It shows the design as decided up to [decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md). Nothing here is built yet.
 
-This page is the source. The same picture drawn for a phone is in [`assets/system-overview.pdf`](../assets/system-overview.pdf). When the design changes, change this page first, then redraw the PDF.
+This page is the source. When the design changes, change the diagram source and the tables here first, then redraw the two pictures: [`assets/system-overview.svg`](../assets/system-overview.svg), shown below, and [`assets/system-overview.pdf`](../assets/system-overview.pdf), which adds the reading notes.
 
 ## The picture
+
+<img src="../assets/system-overview.svg" alt="plaster system overview: a person answers in plastermon and watches Grafana; plastermon and plaster talk over a local socket; plaster sends telemetry through a collector to Grafana; Docker calls plaster, which starts the container, reads and adds rules, writes a local record, and hears from the Linux kernel what the container does" width="420">
+
+The two tinted boxes, plaster and plastermon, are this project. Everything else already exists and plaster fits into it.
+
+## The picture as text
+
+The same diagram in Mermaid, for agents and for editing. GitHub's website draws it. GitHub's phone app shows it as text, which is why the picture above is a drawn file.
 
 ```mermaid
 flowchart TD
@@ -35,8 +43,6 @@ flowchart TD
     classDef ours fill:#fdeef0,stroke:#c81a33,stroke-width:2px
     class plaster,plastermon ours
 ```
-
-The two tinted boxes, plaster and plastermon, are this project. Everything else already exists and plaster fits into it.
 
 ## The parts
 

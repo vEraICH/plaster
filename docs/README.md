@@ -8,7 +8,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
 | [`assets/plaster.svg`](assets/plaster.svg) | The logo: a plaster with a blood drop as the hole in its pad. One flat red, in the style of the Blood project's logo |
 | [`design/system-overview.md`](design/system-overview.md) | One picture of the whole system, as a diagram in text with tables of the parts and connections. Agents read this one |
-| [`assets/system-overview.pdf`](assets/system-overview.pdf) | The same picture drawn for a phone |
+| [`assets/system-overview.svg`](assets/system-overview.svg), [`.pdf`](assets/system-overview.pdf) | The same picture as drawn files: the SVG is shown in the overview page, the PDF is sized for a phone and adds reading notes |
 | [`decisions/`](decisions/) | Numbered records of decisions that have been made, one page each |
 | [`design/architecture.md`](design/architecture.md) | Where plaster sits, its processes and parts, how it watches, and the milestones |
 | [`design/observe-report.md`](design/observe-report.md) | A sketch of the report a person reads after a container has run |

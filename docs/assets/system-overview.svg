@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -4 400 744" role="img" aria-labelledby="t"><title id="t">plaster system overview</title><style>
+.b{fill:#fff;stroke:#1c1b1a;stroke-width:1.5}.p{fill:#fdeef0;stroke:#c81a33;stroke-width:2.2}
+.a{stroke:#1c1b1a;stroke-width:1.6;fill:none}
+.t{fill:#1c1b1a;font:600 13px system-ui,-apple-system,"Segoe UI",sans-serif}
+.s{fill:#5d5955;font:10.5px system-ui,-apple-system,"Segoe UI",sans-serif}
+.l{fill:#1c1b1a;font:11px system-ui,-apple-system,"Segoe UI",sans-serif}
+.r{fill:#c81a33}
+</style><rect x="-10" y="-4" width="400" height="744" rx="14" fill="#f7f4ef"/>
+  <defs><marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1c1b1a"/></marker></defs>
+
+  <rect class="b" x="60" y="12" width="260" height="40" rx="20"/>
+  <text class="t" x="190" y="37" text-anchor="middle">person: devops or developer</text>
+  <path class="a" d="M95 52V98" marker-end="url(#h)"/><text class="l" x="103" y="79">answers</text>
+  <path class="a" d="M285 52V98" marker-end="url(#h)"/><text class="l" x="277" y="79" text-anchor="end">watches</text>
+
+  <rect class="p" x="20" y="100" width="150" height="60" rx="8"/>
+  <text class="t r" x="95" y="125" text-anchor="middle">plastermon</text>
+  <text class="s" x="95" y="142" text-anchor="middle">terminal, later a web page</text>
+
+  <rect class="b" x="210" y="100" width="150" height="60" rx="8"/>
+  <text class="t" x="285" y="125" text-anchor="middle">Grafana</text>
+  <text class="s" x="285" y="142" text-anchor="middle">or any tool you already use</text>
+
+  <rect class="b" x="210" y="204" width="150" height="48" rx="8"/>
+  <text class="t" x="285" y="225" text-anchor="middle">collector</text>
+  <text class="s" x="285" y="241" text-anchor="middle">OpenTelemetry</text>
+  <path class="a" d="M285 204V162" marker-end="url(#h)"/>
+
+  <path class="a" d="M95 162V298" marker-start="url(#h)" marker-end="url(#h)"/>
+  <text class="l" x="103" y="216">questions up,</text>
+  <text class="l" x="103" y="230">answers down</text>
+  <text class="s" x="103" y="246">local socket</text>
+  <path class="a" d="M285 300V254" marker-end="url(#h)"/>
+  <text class="l" x="293" y="281">telemetry</text>
+
+  <rect class="p" x="20" y="300" width="340" height="72" rx="10"/>
+  <text class="t r" x="190" y="328" text-anchor="middle" style="font-size:16px">plaster</text>
+  <text class="s" x="190" y="347" text-anchor="middle">the container runtime: starts the app, watches it,</text>
+  <text class="s" x="190" y="361" text-anchor="middle">asks when something is new, remembers the answer</text>
+
+  <path class="a" d="M85 418V374" marker-end="url(#h)"/>
+  <text class="l" x="93" y="400">run this</text>
+  <rect class="b" x="20" y="420" width="130" height="56" rx="8"/>
+  <text class="t" x="85" y="444" text-anchor="middle">Docker</text>
+  <text class="s" x="85" y="461" text-anchor="middle">docker run, engine</text>
+
+  <path class="a" d="M270 374V418" marker-start="url(#h)" marker-end="url(#h)"/>
+  <text class="l" x="278" y="393">reads,</text><text class="l" x="278" y="407">adds</text>
+  <rect class="b" x="230" y="420" width="82" height="56" rx="8"/>
+  <text class="t" x="271" y="444" text-anchor="middle">rules</text>
+  <text class="s" x="271" y="461" text-anchor="middle">TOML files</text>
+
+  <path class="a" d="M175 372V528" marker-end="url(#h)"/>
+  <text class="l" x="167" y="506" text-anchor="end">starts</text>
+  <path class="a" d="M207 658V374" marker-end="url(#h)"/>
+  <text class="l" x="215" y="494">reports what the</text>
+  <text class="l" x="215" y="508">app does, asks first</text>
+  <path class="a" d="M348 372V528" marker-end="url(#h)"/><text class="l" x="340" y="500" text-anchor="end"></text>
+
+  <rect class="b" x="20" y="530" width="170" height="64" rx="8"/>
+  <text class="t" x="105" y="556" text-anchor="middle">container</text>
+  <text class="s" x="105" y="573" text-anchor="middle">your app, or an AI agent's tools</text>
+
+  <rect class="b" x="252" y="530" width="108" height="64" rx="8"/>
+  <text class="t" x="306" y="556" text-anchor="middle">local record</text>
+  <text class="s" x="306" y="573" text-anchor="middle">plaster writes it</text>
+
+  <path class="a" d="M105 594V658" marker-end="url(#h)"/>
+  <text class="l" x="113" y="630">opens files,</text>
+  <text class="l" x="113" y="644">connects</text>
+
+  <rect class="b" x="20" y="660" width="340" height="52" rx="8"/>
+  <text class="t" x="190" y="682" text-anchor="middle">Linux kernel</text>
+  <text class="s" x="190" y="699" text-anchor="middle">fanotify for files, seccomp notification for the network</text>
+</svg>
