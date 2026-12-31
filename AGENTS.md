@@ -40,8 +40,8 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 
 ## Who does what
 
-- **Owner:** sets direction with the architect, answers `needs-decision`, and merges into `main`.
-- **Architect:** writes the issues, sets risk and environment, and gives the verdict on `needs-architect`.
+- **Owner:** sets direction with the architect, answers `needs-decision`, and is the only one who merges into `main`.
+- **Architect:** writes the issues, sets risk and environment, gives the verdict on `needs-architect`, and may merge pull requests into `develop`.
 - **Orchestrator:** marks issues `ready`, assigns them, approves and merges routine pull requests into `develop`, closes issues whose pull requests are merged, and releases claims that show no activity for 48 hours.
 - **Builders and reviewers:** follow the rules above.
 

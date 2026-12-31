@@ -8,6 +8,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
 | [`decisions/`](decisions/) | Numbered records of decisions that have been made, one page each |
 | [`design/seeds.md`](design/seeds.md) | The four ideas the project grew from, and how three of them became the permission harness |
+| [`reports/2026-12-blood-first-contact.md`](reports/2026-12-blood-first-contact.md) | What Blood offers a container runtime, and the first kernel calls made from it |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders
@@ -18,8 +19,6 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | `design/` | How something is meant to work, before and while it is built | `short-name.md` |
 | `research/` | Input for a design: what others do, what was read. Not a decision | `YYYY-MM-DD-short-name.md` |
 | `reports/` | What happened when something was run or tested | `YYYY-MM-short-name.md` |
-
-`reports/` is created when the first report is written.
 
 ## Conventions
 
