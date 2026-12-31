@@ -1,0 +1,85 @@
+/// Sends two pieces of plaster-style telemetry to an OpenTelemetry collector on this machine:
+/// a log record saying a container did something new, and a trace span for an AI agent's tool
+/// call with what plaster saw attached to it.
+namespace report
+
+fn now_ns() -> u64 needs { std.sys.Clock } {
+    let ts: i64 = std.sys.Clock.wall().ns
+    if ts > 0 { ts.to_u64() } else { 0 }
+}
+
+/// Who is reporting. These attribute names come from OpenTelemetry's own conventions.
+fn resource() -> otel.Resource {
+    otel.Resource.new([
+        otel.Attribute.str("service.name", "plaster"),
+        otel.Attribute.str("container.name", "web-api"),
+        otel.Attribute.str("container.image.id", "4f2a91c"),
+    ])
+}
+
+/// "This container connected somewhere it never has before." Pure: it only builds a value.
+fn new_connection(time: u64, address: str, port: i64) -> otel.LogRecord {
+    otel.LogRecord {
+        time_unix_nano: time,
+        severity_number: .Warn,
+        severity_text: "WARN",
+        event_name: "plaster.behaviour.new",
+        body: .Some(.Str("connected to $address:$port for the first time")),
+        attributes: [
+            otel.Attribute.str("network.peer.address", address),
+            otel.Attribute.int("network.peer.port", port),
+            otel.Attribute.str("plaster.verdict", "allowed"),
+        ],
+    }
+}
+
+fn send_log() needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
+    let request = otel.ExportLogsRequest {
+        resource_logs: [otel.ResourceLogs {
+            resource: resource(),
+            scope_logs: [otel.ScopeLogs {
+                scope: otel.Scope.new("plaster.watch", "0.0.1"),
+                log_records: [new_connection(now_ns(), "203.0.113.40", 443)],
+            }],
+        }],
+    }
+    // The default endpoint is http://127.0.0.1:4318, the usual place for a local collector.
+    let exporter = otel.http.Exporter.new(otel.http.Config { max_retries: 0 })
+    let _ = exporter.export_logs(request)?
+}
+
+/// A span named the way OpenTelemetry's GenAI conventions name an agent's tool call, with
+/// plaster's observation added as an event on it: what was intended, and what happened.
+fn send_span() needs { http.Client, std.sys.Clock, std.sys.Random } fails { otel.Error, otel.http.Error, std.os.Errno } {
+    let tracer = otel.Tracer.new(otel.TracerConfig { scope: otel.Scope.new("plaster.watch", "0.0.1") })?
+    let span = tracer.start_now("execute_tool run_tests", .Internal)
+    span.set_str("gen_ai.operation.name", "execute_tool")
+    span.set_str("gen_ai.tool.name", "run_tests")
+    span.add_event("plaster.observed", now_ns(), [
+        otel.Attribute.str("network.peer.address", "203.0.113.40"),
+        otel.Attribute.int("network.peer.port", 443),
+        otel.Attribute.str("plaster.verdict", "refused"),
+    ])
+    if span.finish_now() is .Some(done) {
+        let exporter = otel.http.Exporter.new(otel.http.Config { protocol: .Json, max_retries: 0 })
+        let _ = exporter.export_spans(resource(), [done])?
+    }
+}
+
+fn send_all() -> str needs { http.Client, std.sys.Clock, std.sys.Random } {
+    try { send_log()?; send_span()?; "sent a log record and a span" } catch { _ => "could not send: is a collector listening on 127.0.0.1:4318?" }
+}
+
+pub fn main() {
+    let local = otel.http.Config {}
+    provide { std.sys.Host, std.Log.Null, tls.Disabled, http.DnsLookup, http.ClientFetch(local.client_fetch_config()), std.tasks.PoolTasks } {
+        let outcome = send_all()
+        let _ = std.sys.Stdio.write_out("$outcome\n") catch { _ => () }
+    }
+}
+
+test "a new connection is a warning that names the address" {
+    let rec = new_connection(1, "203.0.113.40", 443)
+    assert rec.event_name == "plaster.behaviour.new"
+    assert rec.attributes.len() == 3
+}

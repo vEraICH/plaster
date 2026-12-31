@@ -1,0 +1,110 @@
+/// A supervisor, written in Blood, that the Linux kernel asks before a child may connect to the
+/// network. It allows one address and refuses another.
+namespace askconnect
+
+/// One question from the kernel: process `pid` is paused inside system call `nr`.
+/// The layout must match the kernel's `struct seccomp_notif` exactly, so `@repr(C)`.
+@repr(C) @derive(Copy)
+struct Question {
+    id: u64
+    pid: u32
+    flags: u32
+    nr: i32
+    arch: u32
+    ip: u64
+    arg0: u64
+    arg1: u64
+    arg2: u64
+    arg3: u64
+    arg4: u64
+    arg5: u64
+}
+
+/// The supervisor's answer, matching the kernel's `struct seccomp_notif_resp`.
+@repr(C) @derive(Copy)
+struct Answer {
+    id: u64
+    val: i64
+    error: i32
+    flags: u32
+}
+
+extern service Kernel {
+    /// From shim.c: start the watched child, and get the descriptor its questions arrive on.
+    fn start_child(mut child_pid: i32) -> i32 = "ask_start_child"
+    fn peer_ipv4(pid: i32, addr: u64, mut ip: u32, mut port: u32) -> i32 = "ask_peer_ipv4"
+    /// Two uses of the same C function, `ioctl`. `...` marks where its variable arguments start.
+    fn next_question(fd: i32, request: u64, ...mut q: Question) -> i32 fails { std.os.Errno } = "ioctl"
+    fn send_answer(fd: i32, request: u64, ...a: Answer) -> i32 fails { std.os.Errno } = "ioctl"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+/// Request numbers for `ioctl`, from the Linux header `linux/seccomp.h`.
+const RECEIVE: u64 = 3226476800
+const SEND: u64 = 3222806785
+/// Answer flag: let the paused call carry on as if nobody had asked.
+const CONTINUE: u32 = 1
+/// "Operation not permitted", as a negative number.
+const REFUSED: i32 = -1
+
+const LOCALHOST: u32 = 2130706433
+
+/// The rule. Pure: no `needs`, so it can be tested without a kernel.
+fn allowed(ip: u32, port: u32) -> bool {
+    ip == LOCALHOST
+}
+
+fn dotted(ip: u32) -> str {
+    "${(ip >> 24) & 255}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}"
+}
+
+fn empty_question() -> Question {
+    Question { id: 0, pid: 0, flags: 0, nr: 0, arch: 0, ip: 0, arg0: 0, arg1: 0, arg2: 0, arg3: 0, arg4: 0, arg5: 0 }
+}
+
+/// Answer one question. Returns false when the kernel has no more to ask.
+fn answer_one(fd: i32) -> bool needs { Kernel, std.sys.Stdio } fails { std.sys.IoError } {
+    let q = empty_question()
+    let got = try { let _ = Kernel.next_question(fd, RECEIVE, mut q)?; true } catch { _ => false }
+    if !got { return false }
+    let ip: u32 = 0
+    let port: u32 = 0
+    // For connect(), arg1 is where the address sits in the child's memory.
+    let known = Kernel.peer_ipv4(q.pid.to_i32(), q.arg1, mut ip, mut port) == 0
+    let ok = known && allowed(ip, port)
+    let verdict = if ok { "allow" } else { "refuse" }
+    std.sys.Stdio.write_out("supervisor: process ${q.pid} wants ${dotted(ip)}:${port} -> ${verdict}\n")?
+    let a = if ok {
+        Answer { id: q.id, val: 0, error: 0, flags: CONTINUE }
+    } else {
+        Answer { id: q.id, val: 0, error: REFUSED, flags: 0 }
+    }
+    let _ = Kernel.send_answer(fd, SEND, a) catch { _ => 0 }
+    true
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Kernel } {
+        let child: i32 = 0
+        let fd = Kernel.start_child(mut child)
+        if fd < 0 {
+            std.sys.Stdio.write_out("could not start the watched child\n")?
+            return
+        }
+        while answer_one(fd)? {}
+        let status: i32 = 0
+        let _ = Kernel.waitpid(child, mut status, 0) catch { _ => 0 }
+        let _ = Kernel.close(fd)
+        std.sys.Stdio.write_out("supervisor: child finished with status ${status}\n")?
+    }
+}
+
+test "only localhost is allowed" {
+    assert allowed(LOCALHOST, 53)
+    assert !allowed(168364297, 443)
+}
+
+test "an address prints as four numbers" {
+    assert dotted(LOCALHOST) == "127.0.0.1"
+}

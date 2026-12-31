@@ -1,0 +1,132 @@
+/// A first sketch of plastermon's terminal screen: the things waiting for an answer, each with
+/// three buttons. Tab moves between buttons, Enter presses one, q quits.
+///
+/// The pattern is the one `tui` asks for: `State` holds what is true, `draw` describes the
+/// whole screen from it, a button sends a `Msg`, and `update` changes the state.
+namespace screen
+
+/// What a button press means. Each carries the id of the item it answers.
+@derive(Copy)
+enum Msg {
+    Always(u64),
+    Once(u64),
+    Refuse(u64),
+}
+
+struct Item {
+    id: u64
+    container: str
+    action: str
+    verdict: str
+}
+
+struct State {
+    items: Vec<Item>
+}
+
+fn sample() -> State {
+    State {
+        items: [
+            Item { id: 1, container: "web-api", action: "connect to 203.0.113.40:443", verdict: "" },
+            Item { id: 2, container: "web-api", action: "write under /app/cache", verdict: "" },
+        ],
+    }
+}
+
+fn waiting(s: State) -> u64 {
+    let n: u64 = 0
+    for item in s.items {
+        if item.verdict == "" { n += 1 }
+    }
+    n
+}
+
+fn draw(s: State, mut v: tui.View<Msg>) {
+    v.col(tui.Box { padding: .all(1) }) { mut v =>
+        v.text("plastermon: ${waiting(s)} waiting for an answer", .{ bold: true })
+        v.text("")
+        for item in s.items {
+            v.text("${item.container} wants to ${item.action}")
+            if item.verdict == "" {
+                // Buttons need a key that is unique on the screen, so the id goes into it.
+                v.row(tui.Box {}) { mut v =>
+                    v.button("always-${item.id}", "Always allow", .Always(item.id))
+                    v.text("  ")
+                    v.button("once-${item.id}", "Allow once", .Once(item.id))
+                    v.text("  ")
+                    v.button("refuse-${item.id}", "Refuse", .Refuse(item.id))
+                }
+            } else {
+                v.text("  -> ${item.verdict}", .{ dim: true })
+            }
+            v.text("")
+        }
+        v.text("Tab moves, Enter chooses, q quits", .{ dim: true })
+    }
+}
+
+fn decide(mut s: State, id: u64, verdict: str) {
+    for item in mut s.items {
+        if item.id == id { item.verdict = verdict.clone() }
+    }
+}
+
+fn update(mut s: State, msg: Msg) -> tui.Action {
+    match msg {
+        .Always(id) => decide(mut s, id, "always allow"),
+        .Once(id) => decide(mut s, id, "allow once"),
+        .Refuse(id) => decide(mut s, id, "refuse"),
+    }
+    .Redraw
+}
+
+fn on_key(ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) { .Quit } else { .None }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let config = tui.RunConfig { title: "plastermon" }
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        // Messages from outside the screen arrive here. plastermon would use it for
+        // "plaster has a new question".
+        let inbox = std.sync.Channel.new<Msg>(16)
+        defer std.sync.Channel.release(inbox)
+
+        let state = sample()
+        let status = tui.run(
+            mut rt, mut state, config, wake, inbox,
+            { mut s, mut v => draw(s, mut v) },
+            { mut s, move msg => update(mut s, msg) },
+            { _, ev, _ => on_key(ev) },
+        )
+        if status == 0 { 0 } else { 1 }
+    }
+}
+
+// `tui.TestApp` draws into memory, so the screen is tested with no terminal at all.
+test "pressing Enter answers the first item, and the screen says so" {
+    let state = sample()
+    let app = tui.TestApp.new<Msg>(70, 14)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("2 waiting")
+    if app.press(terminal.KEY_ENTER, 0) is .Some(i) { update(mut state, app.rt.view.msgs[i]) }
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("1 waiting")
+    assert app.contains("-> always allow")
+}
+
+test "Tab reaches the Refuse button" {
+    let state = sample()
+    let app = tui.TestApp.new<Msg>(70, 14)
+    app.draw { mut v => draw(state, mut v) }
+    let _ = app.press(terminal.KEY_TAB, 0)
+    app.draw { mut v => draw(state, mut v) }
+    let _ = app.press(terminal.KEY_TAB, 0)
+    app.draw { mut v => draw(state, mut v) }
+    if app.press(terminal.KEY_ENTER, 0) is .Some(i) { update(mut state, app.rt.view.msgs[i]) }
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("-> refuse")
+}

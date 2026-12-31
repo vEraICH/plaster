@@ -1,21 +1,60 @@
-# plaster
+# Rules for agents working on plaster
 
-A container runtime, written in Blood, that learns what your app needs and asks before anything new happens. Design stage: there is no code yet.
+Read this before doing anything in this repository. It applies to every agent in every environment, and to people too.
 
-## Route
+plaster is a container runtime, written in Blood, that learns what your app needs and asks before anything new happens. It is at the design stage: there is no code yet.
 
-Read these before doing any work or opening a pull request:
+The north star is the [manifesto](docs/manifesto.md). When a choice is unclear, it decides. Roles and machines are in the [working agreement](docs/working-agreement.md), and everything else is indexed in [docs/README.md](docs/README.md).
 
-- **Why the project exists and what it must stay true to:** [docs/manifesto.md](docs/manifesto.md)
-- **Roles, flow of work and risk rules (normative):** [docs/working-agreement.md](docs/working-agreement.md)
-- **All other docs:** [docs/README.md](docs/README.md)
-- **Writing Blood:** load `skills/blood/SKILL.md` from the [Blood repository](https://github.com/anomalyco/blood) first. Blood is new and pre-alpha; do not write it from memory.
+## How work is tracked
 
-## Rules
+Work lives in GitHub Issues on this repository. Nothing else is the task list.
 
-- Work only from a GitHub issue. Do what the issue asks and nothing more.
-- Every change goes through a pull request. Never push to `main` or `develop`.
-- Follow the issue's `risk:low` or `risk:high` label. A pull request is high risk whatever its label if it touches FFI or unsafe code, kernel calls, the rule file format, the command-line interface, CI configuration, or anything outside its issue's scope.
-- High risk means stop and ask the architect before merging. When unsure, escalate.
-- Write the product name as `plaster`, always lowercase.
-- When a change makes a doc untrue, fix the doc in the same pull request.
+| Need | Where it lives |
+|---|---|
+| Milestone | GitHub milestone |
+| Task | Issue made from the Task template, ordered with "blocked by" links |
+| Risk | Label `risk:low` or `risk:high`, set by the architect |
+| Where it must run | Label `env:cloud`, `env:mac` or `env:any` |
+| State | Label `ready`, `claimed`, `needs-decision` or `needs-architect`. Closed means done |
+| Kind | Label `kind:task`, `kind:bug`, `kind:docs` or `kind:research` |
+
+`env:mac` means the task needs a real Linux kernel, which is the Linux virtual machine on the owner's Mac.
+
+## The rules
+
+1. **Take only** an open issue labelled `ready`, matching your environment or `env:any`, and not blocked.
+2. **Claim first.** Swap `ready` for `claimed` and comment your environment, a session name and your branch name. Then read the issue again: if another claim comment came before yours, back off. The earliest claim wins.
+3. **One issue, one branch:** `task/<number>-<short-name>`, cut from `develop`.
+4. **Stay inside "May touch".** If the task needs more, stop and comment. Do not widen it yourself.
+5. **Open a pull request into `develop`** that names the issue and says what was done, how it was checked and what was not checked.
+6. **Respect risk.** A pull request is high risk if its issue is `risk:high`, or if it touches FFI or unsafe code, kernel calls, the rule file format, the command-line interface, CI configuration, or anything outside its issue's scope. High risk means: label it `needs-architect` and stop. It is merged only after the architect's verdict.
+7. **Stuck or unsure:** label the issue `needs-decision`, comment the question with your recommended option first, and stop.
+8. **Never** push to `main` or `develop`, merge your own pull request, change repository settings, tag, publish, or handle secrets.
+
+### Details under the rules
+
+- **Session name (rule 2).** Every agent may be signed in as the same GitHub account, so the comment text is the only thing that tells two claims apart. Pick a short name for your session and use it in every comment you write on the issue.
+- **Opening a new issue.** Any agent may open an issue for something it found. Give it one kind label, and `needs-decision` if the owner must choose something. Do not label it `ready`: the architect decides whether it becomes a task, and sets its risk and environment.
+- **Writing Blood.** Blood is new and pre-alpha, and no model knows it well. Load `skills/blood/SKILL.md` from the [Blood repository](https://github.com/anomalyco/blood) before writing any. Do not write it from memory.
+
+## Who does what
+
+- **Owner:** sets direction with the architect, answers `needs-decision`, and is the only one who merges into `main`.
+- **Architect:** writes the issues, sets risk and environment, gives the verdict on `needs-architect`, and may merge pull requests into `develop`.
+- **Orchestrator:** marks issues `ready`, assigns them, approves and merges routine pull requests into `develop`, closes issues whose pull requests are merged, and releases claims that show no activity for 48 hours.
+- **Builders and reviewers:** follow the rules above.
+
+## Branches
+
+- `main` holds reviewed content. It is protected and changes only through pull requests the owner merges.
+- `develop` is where development happens. Task branches start here and return here through a pull request.
+- A pull request merged into `develop` does not close its issue automatically. The Orchestrator closes it.
+
+## Writing
+
+Plain words, short sentences. Say the result first, then what you could not check. A failing check is reported as failing.
+
+Write the product name as `plaster`, always lowercase. When a change makes a doc untrue, fix the doc in the same pull request. A decision that changes the design gets a numbered page in [docs/decisions](docs/decisions/).
+
+This repository is public. Never commit private names, internal item numbers, links to private documents, tokens or secrets.

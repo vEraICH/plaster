@@ -1,0 +1,10 @@
+Package {
+    name: "askopen"
+    version: "0.1.0"
+    entry: "askopen.main"
+    toolchain: "0.0.28"
+    ffi: Ffi {
+        symbols: ["read", "write", "close", "ask_*"]
+        common: Link { c_sources: ["shim.c"] }
+    }
+}
