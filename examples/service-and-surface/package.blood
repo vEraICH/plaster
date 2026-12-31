@@ -1,0 +1,9 @@
+Package {
+    name: "pair"
+    version: "0.1.0"
+    entry: "pair.service.main"
+    toolchain: "0.0.28"
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood, caps: [] }
+    ]
+}
