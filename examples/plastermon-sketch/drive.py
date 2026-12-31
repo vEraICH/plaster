@@ -27,7 +27,7 @@ def step(label, keys, seconds):
     print(label); [print("   ", w) for w in words(read(seconds))]
 step("1. the screen opens and fills from the service", b"", 1.2)
 step("2. Enter on the first button: always allow", b"\r", 0.8)
-step("3. nothing pressed; the service gains a new item", b"", 3.0)
+step("3. nothing pressed; the service pushes a notice", b"", 3.0)
 step("4. Tab, Tab, Enter: refuse", b"\t\t\r", 0.8)
 os.write(fd, b"q"); read(0.5)
 _, status = os.waitpid(pid, 0); print("monitor exit status", os.waitstatus_to_exitcode(status))

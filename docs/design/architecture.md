@@ -1,5 +1,7 @@
 # Architecture
 
+For one picture of the whole system, see the [system overview](../assets/system-overview.pdf).
+
 Status: design, version 3, 31 December 2026. By the architect. It will change as the milestones teach us things; when it does, change this page in the same pull request.
 
 Read the [manifesto](../manifesto.md) first. This page says how plaster is put together to do what the manifesto promises.

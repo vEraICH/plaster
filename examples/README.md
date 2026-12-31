@@ -397,7 +397,7 @@ blood run sketch.service.main     # first terminal: waits for a monitor
 blood run sketch.monitor.main     # second terminal: the screen. Tab, Enter, q
 ```
 
-After a couple of seconds a third item appears on the screen by itself. Or let `drive.py` play the person: build both programs with `blood build`, then run `python3 drive.py <service> <monitor>`.
+After a couple of seconds the service pushes a notice and a third item appears on the screen by itself. Or let `drive.py` play the person: build both programs with `blood build`, then run `python3 drive.py <service> <monitor>`.
 
 It writes two files under `/tmp`: the socket, which the service removes, and `plaster-sketch-rules.toml`, which it leaves for you to read.
 
@@ -419,16 +419,40 @@ scope {
 ### Tasks talk through channels
 
 ```blood
-let answers = std.sync.Channel.new<sketch.Decision>(64)
-let _ = answers.send(sketch.Decision { id: id, verdict: "refuse" })
-match answers.recv_timeout(ASK_EVERY_NS) { ... }
+let events = std.sync.Channel.new<Event>(64)
+let _ = events.send(Event.Answer(sketch.Decision { id: id, verdict: "refuse" }))
+match events.recv()? { ... }
 ```
 
-A channel is a queue with a sender at one end and a receiver at the other. The screen and the task share no data. The screen sends answers down one channel, and the task sends new items up another. `recv_timeout` waits for a message for a set time and then gives up, which is how the task does two jobs with one loop: carry an answer if there is one, otherwise ask the service what is new.
+A channel is a queue with a sender at one end and a receiver at the other. The tasks share no data. `recv` sleeps until a message arrives, so nothing here runs on a timer.
 
-### One owner for the socket
+### One queue for everything that can wake a task
 
-Only the task touches the socket. The screen never waits on the service, so a slow or dead service cannot freeze it: the screen just shows "lost the connection to plaster".
+```blood
+enum Event {
+    Answer(sketch.Decision),
+    Line(str),
+    Gone,
+}
+```
+
+The carrier task has two things to wait for: an answer from the screen, and a line from the service. A task can only sleep on one queue, so both are put into one, as variants of one enum. The screen sends `Answer`, the reader task sends `Line`, and the carrier's `match` handles whichever comes first.
+
+### A reply is just another line
+
+The carrier never sends a request and then waits for its reply. It sends, and goes back to sleep. The reply arrives later as a `Line`, the same way a pushed notice does:
+
+```blood
+.Line(text) => match jsonrpc.parse_message(text)? {
+    .Notification { notification } => ...   // plaster pushed: something changed
+    .Response { response } => ...           // the answer to something we asked
+```
+
+That is what lets the service speak first. A notification is a message with no id, so no reply is expected.
+
+### One owner for each direction of the socket
+
+The reader task is the only one that reads the socket, and the carrier is the only one that writes to it. The screen touches neither, so a slow or dead service cannot freeze it: the screen just shows "lost the connection to plaster".
 
 ### Send first, then wake
 
@@ -439,9 +463,19 @@ let _ = waker.wake()
 
 The screen sleeps until a key is pressed. `waker.wake()` is how a task taps it on the shoulder. The message goes in before the wake, so the screen always finds something when it looks.
 
-### Closing a channel is how you say stop
+### Stopping: close a queue, cancel a wait
 
-When the person quits, `answers.close()` makes the task's next `recv_timeout` report `Closed`, and the task ends its loop. No flag, no signal.
+```blood
+events.close()
+std.tasks.Task.cancel(move reader)
+let _ = std.tasks.Task.join(move carrier)
+```
+
+When the person quits, closing the queue makes the carrier's `recv` fail, which ends its loop. The reader is asleep inside the socket, where a closed queue cannot reach it, so it is cancelled.
+
+### A linear value cannot hide inside an ordinary one
+
+A channel is linear, like a socket: it must be released. Blood refused to let the service's request handler hold one as a field, because the `jsonrpc` server needs a handler it is free to drop. So the channel stays outside, and the service's loop moves new items across before each request.
 
 ## When Blood is upgraded
 
