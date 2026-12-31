@@ -1,0 +1,6 @@
+Package {
+    name: "patterns"
+    version: "0.1.0"
+    entry: "patterns.main"
+    toolchain: "0.0.28"
+}
