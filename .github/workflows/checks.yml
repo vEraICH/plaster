@@ -1,0 +1,61 @@
+# Runs on every pull request and on every push to develop and main.
+# It repeats what AGENTS.md asks each builder and reviewer to run by hand.
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+env:
+  # Keep in step with `toolchain` in workspace.blood.
+  BLOOD_VERSION: "0.0.28"
+
+jobs:
+  plaster:
+    name: plaster
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        run: blood check
+      - name: Lint
+        run: blood lint
+      - name: Test as an ordinary user
+        run: blood test
+      - name: Build, and run the commands
+        run: |
+          blood build plaster.main -o ./plaster-bin
+          ./plaster-bin --version
+          ./plaster-bin probe
+      - name: Test as root, including the tests tagged root
+        run: sudo env "PATH=$PATH" "HOME=$HOME" blood test
+
+  examples:
+    name: examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check every example that has a package.blood
+        run: |
+          failed=""
+          for manifest in examples/*/package.blood; do
+            dir=$(dirname "$manifest")
+            echo "::group::$dir"
+            (cd "$dir" && blood check) || failed="$failed $dir"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
