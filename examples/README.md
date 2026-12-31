@@ -17,8 +17,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`rules-in-toml`](rules-in-toml/) | Reads a rule file in TOML, decides from it, and adds a rule while keeping a person's comments |
 | [`plastermon-sketch`](plastermon-sketch/) | The earlier pieces joined: a terminal screen fed by a service over a socket, with new questions arriving while it is open |
 | [`rule-patterns`](rule-patterns/) | Matches a rule against folders, kinds of file and ranges of network addresses, and counts how many questions patterns save |
+| [`container-in-blood`](container-in-blood/) | A whole container from Blood with no C: namespaces, its own root folder, a program started with arguments, and a report of the files it touched |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), and the last to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), and the last to [the container report](../docs/reports/2026-12-container-in-blood.md).
 
 ## Running them
 
@@ -519,6 +520,60 @@ If the pattern cannot be read, the function answers "no match" at once. A patter
 
 `10.0.0.0/8` means "the first 8 bits must be the same". An address is 32 bits, so shifting both numbers right by 24 leaves only those first 8 to compare.
 
+## More, from the container example
+
+`container-in-blood` needs Linux and root. It is the closest example to plaster itself.
+
+```sh
+cd examples/container-in-blood
+./prepare.sh      # builds the container's root folder under /tmp/plaster-box
+blood run
+./cleanup.sh      # removes it
+```
+
+Three files matter. `main.blood` is the runtime. `inside.c` is the app that runs in the container; it is C only because it stands for somebody else's program. `prepare.sh` builds the root folder, which in real life Docker does by unpacking an image.
+
+### No shim: every kernel call is declared in Blood
+
+Earlier examples kept a `shim.c` for the awkward calls. This one has none. Its `package.blood` lists fifteen libc functions and no `c_sources`.
+
+### C's "nothing here" is `.None`
+
+```blood
+fn mount(source: Option<std.ffi.CStr>, target: std.ffi.CStr, kind: Option<std.ffi.CStr>, flags: u64, data: Option<std.ffi.CStr>) -> i32 fails { std.os.Errno } = "mount"
+Kernel.mount(.None, c"/", .None, PRIVATE_EVERYWHERE, .None)?
+```
+
+C code passes NULL to mean "no value". Blood has no NULL. A parameter that may be empty is an `Option`, and the call says `.None` or `.Some(x)`.
+
+### A list as a bare pointer
+
+```blood
+fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
+```
+
+A list normally reaches C as two values, a pointer and a length. `@ptr` sends the pointer alone, which is what C's argument table wants: a row of pointers ending in zero. `c_table` builds that row.
+
+### Text made at run time needs an arena to become a C string
+
+```blood
+table.push(std.ffi.CStr.from_str(word)?.as_ptr())
+```
+
+`c"..."` only works for text written in the source. For text made while running, `CStr.from_str` copies it into an *arena*, a block of memory that is freed all at once when its scope ends. That is why these functions say `needs { std.mem.Arena }`, and why `main` provides one.
+
+### A call libc does not name
+
+```blood
+fn pivot_root(number: i64, ...new_root: std.ffi.CStr, put_old: std.ffi.CStr) -> i64 fails { std.os.Errno } = "syscall"
+```
+
+libc has no `pivot_root` function. Its `syscall` function reaches any kernel call by number. The number differs between kinds of processor: 155 on x86-64, 41 on ARM.
+
+### The order that makes a container
+
+Read `run` and `become_the_app` top to bottom. The order is the lesson: start the watch, make new namespaces, fork, and then in the child make the mounts private, swap the root, set the hostname, and become the app.
+
 ## When Blood is upgraded
 
 The examples are the upgrade guide. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
@@ -529,6 +584,8 @@ For each example, on the new version:
 2. Run what the last row of its **Checked** table says was run.
 3. Add a row at the top of the table: the date, the new version, the machine, and the result.
 4. If something broke, the row says what the compiler refused and what the fix was, and the fix goes in the same pull request. If the lesson in this guide changed, fix the guide too.
+
+Blood ships its own upgrade notes with each version: run `blood guide upgrading`, or read `docs/guide/upgrading.md` in the Blood repository. Read them before step 1.
 
 Old rows stay. Read top to bottom, a table is that example's history across Blood versions, and the rows that say "broke" are the list of breaking changes plaster has to follow.
 

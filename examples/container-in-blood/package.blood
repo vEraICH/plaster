@@ -1,0 +1,9 @@
+Package {
+    name: "box"
+    version: "0.1.0"
+    entry: "box.main"
+    toolchain: "0.0.28"
+    ffi: Ffi {
+        symbols: ["unshare", "fork", "mount", "chdir", "syscall", "umount2", "sethostname", "execve", "waitpid", "_exit", "fanotify_init", "fanotify_mark", "read", "readlink", "close"]
+    }
+}
