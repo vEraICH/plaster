@@ -1,0 +1,15 @@
+# Blood's local store and cache. Never commit it: a checked-in store is not to be trusted.
+.blood/
+
+# Build output
+/build/
+/dist/
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+*.log
+
+# Secrets
+.env
+.env.*

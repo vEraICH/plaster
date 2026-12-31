@@ -2,7 +2,7 @@
 
 Status: research snapshot, 2026-12-31. Facts here were checked on that date and will go stale.
 
-Scope: tools that observe what a container does and turn that into reports, baselines or permissions. The idea being compared is seed 2 from [`seeds.md`](seeds.md): a watcher built into an OCI runtime, giving devops telemetry first, with a learned wall as a by-product.
+Scope: tools that observe what a container does and turn that into reports, baselines or permissions. The idea being compared is seed 2 from [the seeds](../design/seeds.md): a watcher built into an OCI runtime, giving devops telemetry first, with a learned wall as a by-product.
 
 ## Summary
 
