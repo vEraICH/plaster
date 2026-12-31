@@ -4,13 +4,15 @@ Status: design sketch, 31 December 2026. By the architect. A target to aim at, n
 
 ## What it is for
 
-After a container has run under plaster in observe mode, a person runs one command and reads what the app did. The reader is the devops person first: someone who keeps the service running and does not know its code. The report has to answer three questions without any security knowledge:
+After a container has run under plaster in observe mode, a person opens plastermon and reads what the app did. The reader is the devops person first: someone who keeps the service running and does not know its code. The report has to answer three questions without any security knowledge:
 
 1. What did this container touch?
 2. Is that different from last time?
 3. Is anything here surprising?
 
 ## What it looks like
+
+The sketches below use a `plaster report` command. Since [decision 8](../decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md) the report is shown by plastermon, not by plaster. The content is the same; only where it appears has changed.
 
 ```
 $ plaster report web-api
@@ -68,14 +70,12 @@ Nobody watches plaster's own output. Docker's engine starts it in the background
 | Channel | Who it serves | Status |
 |---|---|---|
 | The record, a file on the host | Everything below | The default. Needs no setup |
-| `plaster report` on the console | Someone logged into the host | Planned for milestone 3 |
+| plastermon | Anyone who needs to look closer, or to answer plaster | Decided. See [decision 8](../decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md) |
 | OpenTelemetry export | Devops, in the tools they already use, such as Grafana | Decided. See [decision 6](../decisions/0006-report-through-opentelemetry.md) |
 | A comment on a pull request | The developer | Later |
 | An AI agent reading the record | The AI-native direction | Later |
 
-A devops person does not read reports on a quiet day. What reaches them should be "this container did something it never did before", sent as an OpenTelemetry log record that their own alerting picks up. The console report is for looking closer afterwards.
-
-When plaster later has to ask a question in manual mode, the question needs a channel too. That is not designed yet.
+A devops person does not read reports on a quiet day. What reaches them should be "this container did something it never did before", sent as an OpenTelemetry log record that their own alerting picks up. plastermon is for looking closer afterwards, and for answering.
 
 ## What the watcher has to collect for this
 
@@ -94,7 +94,6 @@ Two of these have not been tried yet: telling a read from a write in a fanotify 
 
 - Where the record of a run is kept, and for how long.
 - Which TLS plaster uses to reach a remote collector. See [decision 6](../decisions/0006-report-through-opentelemetry.md).
-- How a question in manual mode reaches a person, and how the answer comes back.
 - How a container is named across runs, so that "last time" means something. Docker gives each run a new ID.
 - Whether to show names for addresses.
 - What counts as the same folder when grouping: a fixed depth, or wherever the files cluster.
