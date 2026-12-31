@@ -1,6 +1,6 @@
 # Architecture
 
-Status: design, version 1, 31 December 2026. By the architect. It will change as the milestones teach us things; when it does, change this page in the same pull request.
+Status: design, version 2, 31 December 2026. By the architect. It will change as the milestones teach us things; when it does, change this page in the same pull request.
 
 Read the [manifesto](../manifesto.md) first. This page says how plaster is put together to do what the manifesto promises.
 
@@ -86,9 +86,15 @@ The watcher needs the kernel to tell it when the app opens a file, connects to t
 | fanotify | The kernel reports file opens on a mount, and can ask permission for each | Suits files. Says nothing about the network |
 | eBPF | Small programs loaded into the kernel that report anything | Most flexible and lowest overhead. Needs a loader and its own toolchain, which is a lot to drive from Blood |
 
-Working assumption for milestone 3: seccomp notification for network and program starts, fanotify for files, and no eBPF. This is not decided. Milestone 3 begins with a research task that tries the first two from Blood and reports before anything is built on them.
+Both seccomp notification and fanotify have now been driven from a supervisor written in Blood, and their cost measured. See [the watching report](../reports/2026-12-watching-from-blood.md). The outcome is [decision 5](../decisions/0005-watch-with-fanotify-and-seccomp-notification.md):
 
-One limit to state now: for telemetry, reading what a paused call was about to do is reliable enough. For enforcement it has known gaps, because a program can change the memory the supervisor just read. The manifesto's order, telemetry first and wall second, fits what the kernel can honestly promise.
+- Files are watched with fanotify. In observe mode it only reports, which costs the app about half a microsecond per open. In manual and auto modes it asks, only about files no rule covers.
+- Network connections are watched with seccomp notification, which pauses the call and asks, at about 26 microseconds each.
+- eBPF is not used.
+
+One limit to state plainly: a network answer is based on an address read from the app's memory, and a hostile program could change it afterwards. For telemetry, and as a guard against mistakes, this is reliable enough. It is not a wall against a program that is trying to cheat. The manifesto's order, telemetry first and wall second, fits what the kernel can honestly promise.
+
+What the report will look like, and so what the watcher must collect, is sketched in [the observe-mode report](observe-report.md).
 
 ## What is fixed for now
 
@@ -116,6 +122,6 @@ Milestone 1 is written as issues. Later milestones are written when the one befo
 
 - Can `execve`'s argument list be built in Blood, or does that one call stay in C?
 - Does the watcher survive under the engine's helper process as expected?
-- Which watching mechanism is kept, and what does it cost in speed?
+- Do the two watching mechanisms behave the same on a real container with several mounts, and on ARM?
 - In production, with no rule and nobody to ask: let it through, or block it? This is the manifesto's open decision, and it belongs to the owner.
 - How does plaster behave on ARM Linux, where Blood is less tested?

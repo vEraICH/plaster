@@ -8,8 +8,10 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
 | [`decisions/`](decisions/) | Numbered records of decisions that have been made, one page each |
 | [`design/architecture.md`](design/architecture.md) | Where plaster sits, its processes and parts, how it watches, and the milestones |
+| [`design/observe-report.md`](design/observe-report.md) | A sketch of the report a person reads after a container has run |
 | [`design/seeds.md`](design/seeds.md) | The four ideas the project grew from, and how three of them became the permission harness |
 | [`reports/2026-12-blood-first-contact.md`](reports/2026-12-blood-first-contact.md) | What Blood offers a container runtime, and the first kernel calls made from it |
+| [`reports/2026-12-watching-from-blood.md`](reports/2026-12-watching-from-blood.md) | The kernel's two ways of watching, driven from Blood, and what they cost |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders
@@ -20,6 +22,14 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | `design/` | How something is meant to work, before and while it is built | `short-name.md` |
 | `research/` | Input for a design: what others do, what was read. Not a decision | `YYYY-MM-DD-short-name.md` |
 | `reports/` | What happened when something was run or tested | `YYYY-MM-short-name.md` |
+
+## Research that runs code
+
+When a question is answered by running something, keep what was run. It is the reference that people and agents come back to.
+
+1. A runnable example under [`examples/`](../examples/README.md), one folder per topic, with comments in the code and names for the magic numbers.
+2. An entry in `examples/README.md` that says what the example shows, in words someone new to Blood can follow.
+3. A report under `reports/` that gives the question, the short answer, what was run, what it means for the design, and what was not tried. It links to the example.
 
 ## Conventions
 
