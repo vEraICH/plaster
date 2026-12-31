@@ -16,8 +16,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`review-screen`](review-screen/) | A terminal screen that lists what is waiting for an answer, with buttons to answer it |
 | [`rules-in-toml`](rules-in-toml/) | Reads a rule file in TOML, decides from it, and adds a rule while keeping a person's comments |
 | [`plastermon-sketch`](plastermon-sketch/) | The earlier pieces joined: a terminal screen fed by a service over a socket, with new questions arriving while it is open |
+| [`rule-patterns`](rule-patterns/) | Matches a rule against folders, kinds of file and ranges of network addresses, and counts how many questions patterns save |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), and the last to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), and the last to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md).
 
 ## Running them
 
@@ -476,6 +477,47 @@ When the person quits, closing the queue makes the carrier's `recv` fail, which 
 ### A linear value cannot hide inside an ordinary one
 
 A channel is linear, like a socket: it must be released. Blood refused to let the service's request handler hold one as a field, because the `jsonrpc` server needs a handler it is free to drop. So the channel stays outside, and the service's loop moves new items across before each request.
+
+## More, from the rule patterns example
+
+`rule-patterns` needs nothing: no root, no other package, no file. Run it with `blood run`.
+
+### A package with no dependencies can touch nothing
+
+Its `package.blood` has no `deps` and no `ffi`. Every function except `main` has no `needs`. So the whole matching logic is provably unable to read a file, open a socket or call C. For the code that decides what a container may do, that is worth having.
+
+### Text is compared as bytes when you need to walk it
+
+```blood
+let p = std.bytes.of_str(pattern)
+if p[pi] == '*' { ... }
+```
+
+Blood will not let you index a `str` by position, because one character can be several bytes. `std.bytes.of_str` gives the bytes, which can be indexed and compared with a character like `'*'`.
+
+### A slice of text
+
+```blood
+let folder = pattern[0..pattern.len() - 3]
+```
+
+`text[a..b]` is the part from position `a` up to, not including, `b`.
+
+### `catch` can leave the function
+
+```blood
+let base = address_number(range[0]) catch { _ => return false }
+```
+
+If the pattern cannot be read, the function answers "no match" at once. A pattern that cannot be understood must never be treated as "matches everything".
+
+### Shifting bits to compare address ranges
+
+```blood
+(base >> (32 - bits)) == (addr >> (32 - bits))
+```
+
+`10.0.0.0/8` means "the first 8 bits must be the same". An address is 32 bits, so shifting both numbers right by 24 leaves only those first 8 to compare.
 
 ## When Blood is upgraded
 
