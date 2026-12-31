@@ -6,8 +6,8 @@ Who does what on plaster, how risk is decided, and which machine does what. The 
 
 ## Roles
 
-- **Owner:** the repository owner. Sets direction together with the architect, approves the manifesto and major decisions, and merges into `main`.
-- **Architect:** Claude, working with the owner in architect sessions. Owns design and direction with the owner, writes the issues, and gives the verdict on high-risk pull requests.
+- **Owner:** the repository owner. Sets direction together with the architect, approves the manifesto and major decisions, and is the only one who merges into `main`.
+- **Architect:** Claude, working with the owner in architect sessions. Owns design and direction with the owner, writes the issues, gives the verdict on high-risk pull requests, and may merge pull requests into `develop`.
 - **Orchestrator agent:** assigns issues to sub-agents, coordinates them, and approves and merges routine pull requests into `develop`. Runs in the cloud.
 - **Builder and reviewer sub-agents:** do the implementation and first-line review. Run in the cloud.
 
@@ -25,6 +25,10 @@ Who does what on plaster, how risk is decided, and which machine does what. The 
 3. A builder claims the issue, works on a `task/<number>-<short-name>` branch cut from `develop`, and opens a pull request that does what the issue asks and nothing more. A reviewer agent reviews it.
 4. The Orchestrator approves and merges routine pull requests into `develop`. For anything high risk, the Orchestrator labels it `needs-architect` and waits for the architect's verdict.
 5. The owner merges `develop` into `main`.
+
+### While the project is being set up
+
+Until the Orchestrator exists, the architect writes documentation and research itself and merges its own pull requests into `develop`, on the owner's authority. This is the one exception to the rule that nobody merges their own pull request. It ends when the Orchestrator starts work.
 
 ## How risk is decided
 
@@ -45,8 +49,8 @@ Who does what on plaster, how risk is decided, and which machine does what. The 
 
 ## Machines
 
-- Cloud agents do everything that does not need a real Linux kernel (`env:cloud`).
-- Tasks that need a real machine go to the owner's Mac (`env:mac`), an Apple Silicon machine that provides an ARM Linux virtual machine through Colima.
+- Cloud agents do everything their workspace allows (`env:cloud`). The architect's cloud workspace can create namespaces as root, so more is possible there than first assumed; see [the first report](reports/2026-12-blood-first-contact.md). Cloud workspaces differ, so a builder runs the probe from that report before relying on it.
+- Tasks that need a real machine go to the owner's Mac (`env:mac`), an Apple Silicon machine that provides an ARM Linux virtual machine through Colima. That includes anything that must be checked on ARM, with cgroup version 2, or under a real Docker engine.
 - GitHub Actions Linux runners remain an option for automated kernel tests if the Mac route proves awkward.
 
 ## Known constraints
