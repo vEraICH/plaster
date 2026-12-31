@@ -10,6 +10,6 @@ Package {
     entry: "plaster.main"
     caps: [.Env, .Fs, .Stdio]
     ffi: Ffi {
-        symbols: ["_exit", "fork", "getpid", "sethostname", "unshare", "waitpid"]
+        symbols: ["_exit", "fork", "geteuid", "getpid", "sethostname", "unshare", "waitpid"]
     }
 }

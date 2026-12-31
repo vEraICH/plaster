@@ -9,6 +9,7 @@ pub enum Call {
     Exit { code: u8 },
     Sethostname { name: str },
     Getpid,
+    Geteuid,
 }
 
 /// What the fake answers.
@@ -18,6 +19,8 @@ pub struct Answers {
     /// 0 plays the child, and any other number plays the parent.
     pub fork: Result<i32, std.os.Errno>,
     pub waitpid: Result<Ending, std.os.Errno>,
+    /// 0 plays root, and any other number plays an ordinary user.
+    pub geteuid: u32,
 }
 
 /// Lets a test read what was called, in order.
@@ -46,6 +49,10 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
         record(log, .Getpid)
         1
     }
+    fn geteuid() -> u32 {
+        record(log, .Geteuid)
+        answers.geteuid
+    }
     fn made() -> Vec<Call> { std.sync.Shared.with_mutex(log) { mut calls => calls.clone() } }
 }
 
@@ -53,9 +60,21 @@ priv fn record(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, move call: Call)
     std.sync.Shared.with_mutex(log) { mut calls => calls.push(call) }
 }
 
-/// A kernel that allows everything, seen from the parent.
+/// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, fork: .Ok(7), waitpid: .Ok(.Exited { code: 0 }) }
+    Answers { unshare: .None, fork: .Ok(7), waitpid: .Ok(.Exited { code: 0 }), geteuid: 0 }
+}
+
+/// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
+/// kernel call that needs root. Put `@tag("root")` on the same test: the two go together, so that
+/// `blood test --skip-tag root` leaves these tests out and `--tag root` runs only them.
+///
+/// Without root it prints one line that says why, and answers true.
+/// `blood test` hides what a passing test prints, unless it is given `--show-output`.
+pub fn skipped_without_root(name: str) -> bool needs { Kernel, std.sys.Stdio } fails { std.sys.IoError } {
+    if Kernel.geteuid() == 0 { return false }
+    std.sys.Stdio.write_out("skipped: \"${name}\" needs root\n")?
+    true
 }
 
 test "the wait status is read as an exit code or a signal" {
@@ -74,6 +93,7 @@ test "the fake records every call in order" {
         assert Kernel.waitpid(7)? == .Exited { code: 0 }
         Kernel.sethostname("box")?
         assert Kernel.getpid() == 1
+        assert Kernel.geteuid() == 0
         Kernel.exit(3)
         assert Calls.made() == [
             .Unshare { flags: NEW_IPC },
@@ -81,8 +101,25 @@ test "the fake records every call in order" {
             .Waitpid { pid: 7 },
             .Sethostname { name: "box" },
             .Getpid,
+            .Geteuid,
             .Exit { code: 3 },
         ]
+    }
+}
+
+test "a test that needs root is skipped without it, and says so" {
+    let answers = Answers { geteuid: 1000, ..allowing() }
+    provide { Kernel.Fake(answers), std.sys.Stdio.Capture } {
+        assert skipped_without_root("some test")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "skipped: \"some test\" needs root\n"
+        assert Calls.made() == [.Geteuid]
+    }
+}
+
+test "a test that needs root runs as root, and nothing is printed" {
+    provide { Kernel.Fake(allowing()), std.sys.Stdio.Capture } {
+        assert !skipped_without_root("some test")?
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
 }
 
@@ -100,9 +137,11 @@ priv fn rename_as_child(parent: i32) -> u8 needs { Kernel, std.sys.Env } {
     }
 }
 
+@tag("root")
 @target(os: "linux")
 test "a hostname set in a new namespace does not reach the parent" {
-    provide { Kernel.Live, std.sys.SystemEnv } {
+    provide { Kernel.Live, std.sys.SystemEnv, std.sys.SystemStdio } {
+        if skipped_without_root("a hostname set in a new namespace does not reach the parent")? { return }
         let before = std.sys.Env.hostname()?
         assert before != "plaster-test"
         let parent = Kernel.getpid()
