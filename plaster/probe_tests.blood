@@ -54,8 +54,8 @@ test "how the child ended becomes an answer in words" {
         (.Exited { code: 250 }, "refused (error 250)"),
         (.Killed { signal: 31 }, "refused (the process that asked was ended by signal 31)"),
     ]
-    for (waitpid, words) in cases {
-        provide { plaster.kernel.Kernel.Fake(plaster.kernel.Answers { waitpid, ..plaster.kernel.allowing() }) } {
+    for (ending, words) in cases {
+        provide { plaster.kernel.Kernel.Fake(plaster.kernel.Answers { waitpid: .Ok(ending), ..plaster.kernel.allowing() }) } {
             assert in_words(ask(plaster.kernel.NEW_MOUNT)) == words
         }
     }
@@ -65,5 +65,12 @@ test "a process that cannot be started is not reported as a refused namespace" {
     let answers = plaster.kernel.Answers { fork: .Err(EPERM), ..plaster.kernel.allowing() }
     provide { plaster.kernel.Kernel.Fake(answers) } {
         assert in_words(ask(plaster.kernel.NEW_MOUNT)) == "not known (cannot start a process to ask: EPERM)"
+    }
+}
+
+test "a failed wait does not say that the process could not be started" {
+    let answers = plaster.kernel.Answers { waitpid: .Err(std.os.Errno { code: 10 }), ..plaster.kernel.allowing() }
+    provide { plaster.kernel.Kernel.Fake(answers) } {
+        assert in_words(ask(plaster.kernel.NEW_MOUNT)) == "not known (started a process to ask, but could not wait for it: ECHILD)"
     }
 }

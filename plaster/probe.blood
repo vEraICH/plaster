@@ -10,6 +10,8 @@ priv enum Answer {
     Killed { signal: u8 },
     /// No process could be started to ask from.
     NotAsked { error: std.os.Errno },
+    /// A process was started to ask from, but how it ended could not be read.
+    NotHeard { error: std.os.Errno },
 }
 
 /// Prints one line for the number of threads and one for each kind of namespace. A refusal is an
@@ -40,18 +42,17 @@ priv fn threads() -> str needs { std.sys.Fs } {
 /// Asks from a child process, so that no answer changes this process or the next answer. The child
 /// reports the kernel's error code as its exit code. Linux's codes all fit: they stop at 133.
 priv fn ask(flag: i32) -> Answer needs { plaster.kernel.Kernel } {
-    try {
-        let child = plaster.kernel.Kernel.fork()?
-        if child == 0 {
-            let code: u8 = try { plaster.kernel.Kernel.unshare(flag)?; 0 } catch { e => e.code.to_u8() }
-            plaster.kernel.Kernel.exit(code)
-        }
-        match plaster.kernel.Kernel.waitpid(child)? {
-            .Exited { code: 0 } => .Allowed,
-            .Exited { code } => .Refused { error: std.os.Errno { code: code.to_i32() } },
-            .Killed { signal } => .Killed { signal },
-        }
-    } catch { error => .NotAsked { error } }
+    let child = plaster.kernel.Kernel.fork() catch { error => return .NotAsked { error } }
+    if child == 0 {
+        let code: u8 = try { plaster.kernel.Kernel.unshare(flag)?; 0 } catch { e => e.code.to_u8() }
+        plaster.kernel.Kernel.exit(code)
+    }
+    let ending = plaster.kernel.Kernel.waitpid(child) catch { error => return .NotHeard { error } }
+    match ending {
+        .Exited { code: 0 } => .Allowed,
+        .Exited { code } => .Refused { error: std.os.Errno { code: code.to_i32() } },
+        .Killed { signal } => .Killed { signal },
+    }
 }
 
 priv fn in_words(answer: Answer) -> str {
@@ -60,6 +61,7 @@ priv fn in_words(answer: Answer) -> str {
         .Refused { error } => "refused (${error_name(error)})",
         .Killed { signal } => "refused (the process that asked was ended by signal ${signal})",
         .NotAsked { error } => "not known (cannot start a process to ask: ${error_name(error)})",
+        .NotHeard { error } => "not known (started a process to ask, but could not wait for it: ${error_name(error)})",
     }
 }
 

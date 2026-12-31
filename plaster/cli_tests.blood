@@ -29,10 +29,19 @@ test "any other arguments print one line of usage on standard error" {
 }
 
 test "probe exits 0 when the kernel refuses every namespace" {
-    let answers = plaster.kernel.Answers { waitpid: .Exited { code: 1 }, ..plaster.kernel.allowing() }
+    let answers = plaster.kernel.Answers { waitpid: .Ok(.Exited { code: 1 }), ..plaster.kernel.allowing() }
     provide { plaster.kernel.Kernel.Fake(answers), std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run(["probe"])? == 0
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\nnew user namespace: refused (EPERM)\n")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "probe exits 0 when it cannot wait for the processes it started" {
+    // 10 is `ECHILD`: no child to wait for.
+    let answers = plaster.kernel.Answers { waitpid: .Err(std.os.Errno { code: 10 }), ..plaster.kernel.allowing() }
+    provide { plaster.kernel.Kernel.Fake(answers), std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["probe"])? == 0
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
 }
