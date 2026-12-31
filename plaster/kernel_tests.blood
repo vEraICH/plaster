@@ -1,0 +1,114 @@
+namespace plaster.kernel
+
+/// One call made to the fake.
+@derive(std.Eq, std.Show)
+pub enum Call {
+    Unshare { flags: i32 },
+    Fork,
+    Waitpid { pid: i32 },
+    Exit { code: u8 },
+    Sethostname { name: str },
+    Getpid,
+}
+
+/// What the fake answers.
+@derive(Copy)
+pub struct Answers {
+    pub unshare: Option<std.os.Errno>,
+    /// 0 plays the child, and any other number plays the parent.
+    pub fork: Result<i32, std.os.Errno>,
+    pub waitpid: Ending,
+}
+
+/// Lets a test read what was called, in order.
+pub service Calls {
+    fn made() -> Vec<Call>;
+}
+
+/// A kernel that touches nothing: it records each call and gives back `answers`.
+pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
+    let log: std.sync.Shared<std.sync.Mutex<Vec<Call>>> = std.sync.Shared.new_mutex<Vec<Call>>([])
+    fn unshare(flags: i32) fails { std.os.Errno } {
+        record(log, .Unshare { flags })
+        if answers.unshare is .Some(error) { fail error }
+    }
+    fn fork() -> i32 fails { std.os.Errno } {
+        record(log, .Fork)
+        answers.fork?
+    }
+    fn waitpid(pid: i32) -> Ending fails { std.os.Errno } {
+        record(log, .Waitpid { pid })
+        answers.waitpid
+    }
+    fn exit(code: u8) { record(log, .Exit { code }) }
+    fn sethostname(name: str) fails { std.os.Errno } { record(log, .Sethostname { name: name.clone() }) }
+    fn getpid() -> i32 {
+        record(log, .Getpid)
+        1
+    }
+    fn made() -> Vec<Call> { std.sync.Shared.with_mutex(log) { mut calls => calls.clone() } }
+}
+
+priv fn record(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, move call: Call) {
+    std.sync.Shared.with_mutex(log) { mut calls => calls.push(call) }
+}
+
+/// A kernel that allows everything, seen from the parent.
+pub fn allowing() -> Answers {
+    Answers { unshare: .None, fork: .Ok(7), waitpid: .Exited { code: 0 } }
+}
+
+test "the wait status is read as an exit code or a signal" {
+    assert ending(0) == .Exited { code: 0 }
+    assert ending(256) == .Exited { code: 1 }
+    assert ending(65280) == .Exited { code: 255 }
+    assert ending(9) == .Killed { signal: 9 }
+    // 128 is set when the signal also left a memory dump.
+    assert ending(139) == .Killed { signal: 11 }
+}
+
+test "the fake records every call in order" {
+    provide { Kernel.Fake(allowing()) } {
+        Kernel.unshare(NEW_IPC)?
+        assert Kernel.fork()? == 7
+        assert Kernel.waitpid(7)? == .Exited { code: 0 }
+        Kernel.sethostname("box")?
+        assert Kernel.getpid() == 1
+        Kernel.exit(3)
+        assert Calls.made() == [
+            .Unshare { flags: NEW_IPC },
+            .Fork,
+            .Waitpid { pid: 7 },
+            .Sethostname { name: "box" },
+            .Getpid,
+            .Exit { code: 3 },
+        ]
+    }
+}
+
+/// Runs in a forked child: sets a hostname in a new namespace and reads it back. Answers the
+/// child's exit code: 0 when it worked, the kernel's error code when a call was refused, or 255
+/// when the calls passed but did nothing.
+priv fn rename_as_child(parent: i32) -> u8 needs { Kernel, std.sys.Env } {
+    try {
+        Kernel.unshare(NEW_HOSTNAME)?
+        Kernel.sethostname("plaster-test")?
+        if Kernel.getpid() != parent && std.sys.Env.hostname()? == "plaster-test" { 0 } else { 255 }
+    } catch {
+        std.os.Errno { code } => code.to_u8(),
+        std.sys.IoError { .. } => 255,
+    }
+}
+
+@target(os: "linux")
+test "a hostname set in a new namespace does not reach the parent" {
+    provide { Kernel.Live, std.sys.SystemEnv } {
+        let before = std.sys.Env.hostname()?
+        assert before != "plaster-test"
+        let parent = Kernel.getpid()
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(rename_as_child(parent)) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+        assert std.sys.Env.hostname()? == before
+    }
+}
