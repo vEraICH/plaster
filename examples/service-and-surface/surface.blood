@@ -1,0 +1,71 @@
+/// The surface side: a stand-in for plastermon. It asks the service what is waiting, shows each
+/// item to a person, and sends back their answer.
+namespace pair.surface
+
+/// One request and its reply, over the socket.
+fn exchange(conn: std.os.Fd, request: [u8]) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    pair.send_message(conn, request)?
+    pair.read_message(conn)?
+}
+
+/// Reads one line typed by the person. `typed` keeps what has been read, `at` where we are in it.
+fn next_line(mut typed: std.bytes.Bytes, mut at: u64) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let seen = typed.view_of()
+        for i in at..seen.len() {
+            if seen[i] == '\n' {
+                let line = std.text.from_utf8_slice(seen[at..i]) catch { _ => "" }
+                at = i + 1
+                return line
+            }
+        }
+        if std.sys.Stdio.read_in(mut typed)? == 0 { return "" }
+    }
+}
+
+/// Pure: turns a keypress into a verdict, with a safe answer for anything unexpected.
+fn verdict_for(key: str) -> str {
+    match key.trim() {
+        "a" => "always allow",
+        "o" => "allow once",
+        _ => "refuse",
+    }
+}
+
+fn run() needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let conn = std.sys.Unix.connect(pair.SOCKET)?
+    // Hold the result, close the socket, then report: Blood insists the socket is closed
+    // on every path.
+    let finished: bool = review(conn) catch { _ => false }
+    std.sys.Net.close(move conn)?
+    if !finished { std.sys.Stdio.write_out("surface: the conversation with the service broke off\n")? }
+}
+
+fn review(conn: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    let client = jsonrpc.Client.new()
+    let waiting: Vec<pair.Pending> = client.request<pair.Nothing, Vec<pair.Pending>>("pending.list", pair.Nothing {}, { req => exchange(conn, req)? })?
+    std.sys.Stdio.write_out("surface: ${waiting.len()} things are waiting for an answer\n")?
+
+    let typed = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for item in waiting {
+        std.sys.Stdio.write_out("  ${item.container} wants to ${item.action}\n  [a] always allow  [o] allow once  [r] refuse > ")?
+        let verdict = verdict_for(next_line(mut typed, mut at)?)
+        let _: bool = client.request<pair.Decision, bool>("pending.answer", pair.Decision { id: item.id, verdict: verdict.clone() }, { req => exchange(conn, req)? })?
+        std.sys.Stdio.write_out("$verdict\n")?
+    }
+    true
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let _ = run() catch { _ => { let _ = std.sys.Stdio.write_out("surface: could not reach the service. Is it running?\n") catch { _ => () } } }
+    }
+}
+
+test "only a and o allow; anything else refuses" {
+    assert verdict_for("a") == "always allow"
+    assert verdict_for("o\n") == "allow once"
+    assert verdict_for("") == "refuse"
+    assert verdict_for("yes") == "refuse"
+}

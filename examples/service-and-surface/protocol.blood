@@ -1,0 +1,54 @@
+/// What the service and the surface agree on: where to meet, what a message looks like, and
+/// how one message is told from the next. Both programs use this file, so they cannot disagree.
+namespace pair
+
+/// A Unix socket is a file. Only the user who owns it can connect, because the service creates
+/// it with owner-only permissions.
+pub const SOCKET: str = "/tmp/plaster-example.sock"
+
+/// Something a container did that no rule covers yet. `@derive(std.Json)` writes the code that
+/// turns this struct into JSON text and back.
+@derive(std.Json)
+pub struct Pending {
+    pub id: u64
+    pub container: str
+    pub action: str
+}
+
+/// A person's answer to one pending item.
+@derive(std.Json)
+pub struct Decision {
+    pub id: u64
+    pub verdict: str
+}
+
+/// For a request that carries no parameters.
+@derive(std.Json)
+pub struct Nothing {}
+
+/// Reads one message: everything up to a newline. Empty means the other side hung up.
+pub fn read_message(conn: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
+        if n == 0 { break }
+        let seen = buf.view_of()
+        if seen[seen.len() - 1] == '\n' { break }
+    }
+    buf
+}
+
+/// Sends one message, with the newline that ends it.
+pub fn send_message(conn: std.os.Fd, message: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(message.len() + 1)
+    out.push_bytes(message)
+    out.push_byte('\n')
+    std.sys.Net.send(conn, out.view_of())?
+}
+
+test "a pending item survives a trip through JSON" {
+    let text = std.json.encode(Pending { id: 7, container: "web-api", action: "connect to 203.0.113.40:443" })
+    let back: Pending = std.json.decode<Pending>(text)?
+    assert back.id == 7
+    assert back.container == "web-api"
+}
