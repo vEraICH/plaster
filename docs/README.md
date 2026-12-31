@@ -32,6 +32,7 @@ When a question is answered by running something, keep what was run. It is the r
 1. A runnable example under [`examples/`](../examples/README.md), one folder per topic, with comments in the code and names for the magic numbers.
 2. An entry in `examples/README.md` that says what the example shows, in words someone new to Blood can follow.
 3. A report under `reports/` that gives the question, the short answer, what was run, what it means for the design, and what was not tried. It links to the example.
+4. A `README.md` in the example's folder with a **Checked** table: date, Blood version, machine, what was run, result. A later trial on a newer Blood adds a row and never replaces one. No page states a Blood version for all examples at once.
 
 ## Conventions
 

@@ -2,7 +2,7 @@
 
 Small programs written while researching plaster. They are experiments, not part of plaster, and they are kept here for two reasons: they are the evidence behind the reports in [`docs/reports/`](../docs/reports/), and they are a short way to learn the Blood that plaster will be written in.
 
-Checked with Blood 0.0.28 on Linux x86-64, as root.
+Each example has its own `README.md` with a **Checked** table: the date it was run, the Blood version, the machine, and the result. Blood is pre-alpha and will break things, so that table is the record to read when upgrading. See [When Blood is upgraded](#when-blood-is-upgraded).
 
 | Example | What it does |
 |---|---|
@@ -22,9 +22,10 @@ The first two belong to [the first report](../docs/reports/2026-12-blood-first-c
 They need Linux, because namespaces are a Linux kernel feature, and they need root. On a Mac, run them inside a Linux virtual machine.
 
 ```sh
-# Install Blood once. Asking for "latest" can fail behind a proxy, so name the version.
+# Install Blood once. Name the version the example's Checked table gives.
+# (Asking for "latest" can also fail behind a proxy.)
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.28
+sh install.sh --version 0.0.28   # replace with the version in the Checked table
 export PATH="$HOME/.blood/bin:$PATH"
 
 cd examples/kernel-probe
@@ -331,6 +332,19 @@ assert app.contains("-> always allow")
 ### A package you name in code must be in `deps`
 
 `review-screen` uses `tui`, which is built on `terminal` and `ui.tokens`. Because `main.blood` names those two itself (`terminal.KEY_ENTER`, `ui.tokens.Theme.Dark`), they must be listed in `deps` as well. Blood 0.0.28's own first-program text for `tui` leaves them out, and `blood check` says exactly what to add.
+
+## When Blood is upgraded
+
+The examples are the upgrade guide. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
+
+For each example, on the new version:
+
+1. Change `toolchain` in `package.blood`, and run `blood pkg lock` if it has a `package.lock`.
+2. Run what the last row of its **Checked** table says was run.
+3. Add a row at the top of the table: the date, the new version, the machine, and the result.
+4. If something broke, the row says what the compiler refused and what the fix was, and the fix goes in the same pull request. If the lesson in this guide changed, fix the guide too.
+
+Old rows stay. Read top to bottom, a table is that example's history across Blood versions, and the rows that say "broke" are the list of breaking changes plaster has to follow.
 
 ## Where to go next
 
