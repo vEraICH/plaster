@@ -1,5 +1,7 @@
 # Glossary
 
+Status: reference, 31 December 2026. By a builder agent.
+
 The terms plaster's docs use, in alphabetical order. plaster is at the design stage, so entries about plaster say how it is meant to work.
 
 The last column links to the decision that defines the term or says how plaster uses it. Where no decision does, it links to the page that explains the term best.
@@ -21,7 +23,7 @@ The last column links to the decision that defines the term or says how plaster 
 | plaster | This project: an OCI runtime, written in Blood, that runs a container, watches what it does and applies rules. It is a service only, and never talks to a person. | [Decision 1](decisions/0001-an-oci-runtime-under-docker.md), [decision 8](decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md) |
 | plastermon | The separate program where a person sees what containers did and answers plaster's questions. It has two forms, a terminal program and a local web page. | [Decision 8](decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md), [decision 9](decisions/0009-plastermon-lives-here-and-has-two-forms.md) |
 | rule | A written answer about what a container may do, made of four keys: `container`, `action`, `target` and `verdict`. Rules live in the project's repository and on the host. | [Decision 10](decisions/0010-rules-live-in-the-project-and-on-the-host.md), [decision 13](decisions/0013-rule-keys-and-patterns.md) |
-| `runc` | The OCI runtime Docker normally uses. plaster takes its place, and has to accept the same command-line flags. | [Decision 1](decisions/0001-an-oci-runtime-under-docker.md) |
+| `runc` | The OCI runtime Docker normally uses. plaster takes its place, and has to accept the same command-line flags. | [Decision 1](decisions/0001-an-oci-runtime-under-docker.md), [architecture](design/architecture.md#where-plaster-sits) |
 | seccomp notification | A Linux kernel feature that pauses a chosen system call and asks another process whether to allow it. plaster uses it to watch network connections. | [Decision 5](decisions/0005-watch-with-fanotify-and-seccomp-notification.md) |
 | TOML | A plain text format for settings, in which text is always in quotes and indentation means nothing. plaster's rule files are written in it. | [Decision 11](decisions/0011-the-rule-file-is-toml.md) |
 | Unix socket | A way for two programs on the same machine to talk, which appears as a file and never goes over the network. plastermon connects to plaster through one. | [Architecture](design/architecture.md#the-protocol) |
