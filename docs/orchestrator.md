@@ -33,12 +33,15 @@ Do these in order. Finish each task's whole journey before starting the next, un
 
 1. **Look.** List open issues and open pull requests. Note anything claimed with no activity for 48 hours, and release it: swap `claimed` back to `ready` and say so in a comment.
 2. **Pick.** An issue can be made `ready` when the architect has set its risk and environment labels, everything it is "blocked by" is closed, and its environment is `env:cloud` or `env:any`. Leave `env:mac` issues alone: they wait for the owner's machine.
+   - **Read it against the repository as it is now.** Issues are written ahead of time and go out of date. Run its "How to check" commands on `develop` as far as they can run before the work exists. If an instruction cannot work, label the issue `needs-decision`, say what is wrong and what you recommend, and do not mark it `ready`.
+   - **Run tasks side by side only when their "May touch" lists share no file.** Two tasks that change the same file run one after the other. plaster and plastermon are separate packages so that they can run at the same time.
 3. **Mark it `ready`**, then start a builder with the brief below.
 4. **When the builder's pull request is open**, start a reviewer with the brief below. The reviewer must be a different agent from the builder.
 5. **Decide.**
    - High risk, by the rule in `AGENTS.md`: label the pull request `needs-architect`, comment why, and stop work on it.
    - Reviewer found problems: send them back to the builder. After two rounds without agreement, label the issue `needs-decision` and stop.
    - Routine and the reviewer is satisfied: merge into `develop` with a merge commit.
+   - Whatever the verdict, never merge while the automatic checks on the pull request are failing or still running. If they fail for a reason that is not the change itself, say so on the pull request and label it `needs-architect`.
 6. **Close the issue** once its pull request is merged. Merging does not close it.
 7. **Report**, in the form below.
 
@@ -67,9 +70,10 @@ Give it exactly this, with the number filled in.
 > 2. Cut the branch `task/<number>-<short-name>` from `develop`.
 > 3. Do what "Done when" asks, and touch only what "May touch" lists. If the task needs more, stop and comment.
 > 4. If the task has any Blood code, load `skills/blood/SKILL.md` from the Blood repository first, and read the nearest example in `examples/`.
-> 5. Run every check in "How to check".
-> 6. Open a pull request into `develop` that names the issue and says what was done, how it was checked, and what was not checked.
-> 7. Do not merge it. Report back with the pull request number.
+> 5. Fix the lines of `README.md` and `docs/` that your change makes untrue, and only those. List them in the pull request. This is always inside "May touch".
+> 6. Run every check in "How to check". Build the program too: `blood check` alone misses some mistakes.
+> 7. Open a pull request into `develop` that names the issue and says what was done, how it was checked, and what was not checked.
+> 8. Do not merge it. Report back with the pull request number.
 
 ## Brief for a reviewer
 
@@ -81,7 +85,8 @@ Give it exactly this, with the number filled in.
 > 3. Each check in "How to check" passes when you run it yourself.
 > 4. The pull request says what was not checked, and that list is honest.
 > 5. Docs follow the writing rules, and any doc the change made untrue is fixed.
-> 6. Whether the change is high risk by rule 6 of `AGENTS.md`, whatever the issue's label says.
+> 6. Whether the change is high risk by rule 6 of `AGENTS.md`, whatever the issue's label says. If the issue claims the "one kernel call in the settled shape" exception, say for each of its conditions whether it holds.
+> 7. Try to break it, and say which of these you did: remove or change a line and see whether a test fails; start the program in an unusual state, such as a signal ignored, no arguments, or as an ordinary user; make a kernel call fail with `strace` fault injection. A line whose removal no test notices is a finding.
 >
 > Comment your verdict on the pull request, starting `[<name>] Reviewed:`. Say "satisfied" or list what must change. Do not merge.
 

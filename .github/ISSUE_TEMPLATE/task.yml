@@ -23,7 +23,7 @@ body:
     id: may-touch
     attributes:
       label: May touch
-      description: The files or folders this task is allowed to change.
+      description: The files or folders this task is allowed to change. Lines of README.md and docs/ that the change makes untrue are always allowed and need not be listed.
     validations:
       required: true
   - type: textarea
