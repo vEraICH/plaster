@@ -10,4 +10,5 @@ One row for each time this example was run against a version of Blood. Newest fi
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
+| 2026-12-31 | 0.0.28 | Linux x86-64, kernel 6.18 | Same commands, after the example was changed so the service pushes a notice ([decision 12](../../docs/decisions/0012-plaster-pushes-and-plaster-writes.md)) | Passed. Two refusals on the way: a channel is linear, so it cannot be a field of the request handler, and it must be released before any line that can leave the function early. |
 | 2026-12-31 | 0.0.28 | Linux x86-64, kernel 6.18 | `blood check`, `blood test` (3 passed), both programs built and run together by `drive.py` | Passed. The only refusal was `@derive(Clone)` on a plain struct: Blood gives those a `clone` already. |

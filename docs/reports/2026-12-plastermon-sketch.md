@@ -1,6 +1,6 @@
 # A first plastermon sketch
 
-Report, 31 December 2026. By the architect. Status: what was run. Nothing here is decided.
+Report, 31 December 2026. By the architect. Status: what was run. The two questions at the end were decided the same day as [decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md), and the example was then changed to push. See [Update: push](#update-push).
 
 ## Question
 
@@ -80,6 +80,20 @@ Each has the architect's suggestion.
 
 1. **Push or ask?** The sketch asks three times a second. Suggestion: plaster pushes a short "something is new" notice down the same socket, and the monitor then asks for the list. Asking alone wastes work on an idle host and adds up to a third of a second of delay.
 2. **Who writes a host rule to disk: plastermon or plaster?** Suggestion: plaster writes, on plastermon's request, so one program owns the file and file permissions stay simple.
+
+## Update: push
+
+Later on 31 December 2026, after decision 12, the example was changed so that nothing runs on a timer.
+
+- **The service speaks first.** A timer in the stand-in adds the third item and sends `pending.changed`, a JSON-RPC notification, which is a message with no id that expects no reply.
+- **The monitor has two background tasks.** A reader waits on the socket and passes on every line. A carrier waits on one queue that receives both the screen's answers and the reader's lines. A reply is handled the same way as a pushed notice: as a line that arrives when it arrives.
+- **The same run gave the same result.** The third item appeared on the open screen with nothing pressed, both answers reached the service, and the rule was on disk. 3 tests passed. With no service, the screen still shows "lost the connection to plaster".
+
+The diagram and the "asks three times a second" limit above describe the first version. The example in the repository is the push version.
+
+Still true after the change: the sketch's monitor writes the rule file itself. Decision 12 gives that job to plaster, and the stand-in service has no rule file yet.
+
+One thing to watch: the stand-in's timer and its request loop both write to the same socket. Each message is one small write, which was enough here. Real plaster needs one writer per socket, as the monitor already has.
 
 ## What was not tried
 
