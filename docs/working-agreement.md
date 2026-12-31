@@ -39,6 +39,7 @@ Until the Orchestrator exists, the architect writes documentation and research i
   - the rule file format
   - the command-line interface
   - CI configuration
+  - what a package is allowed to use: `caps`, `test_caps`, or a dependency that needs capabilities
   - anything outside the scope of its issue
 - When unsure, the Orchestrator escalates.
 
