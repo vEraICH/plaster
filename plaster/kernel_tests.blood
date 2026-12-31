@@ -204,3 +204,11 @@ test "a text with a zero byte in it is refused, not cut short" {
         assert refusal("/no/such/program", ["program"], ["A=1\0"]) == "EINVAL"
     }
 }
+
+test "the table C reads ends in a zero" {
+    provide { std.mem.Arena } {
+        let table = c_table(["a", "b"])?
+        assert table.len() == 3
+        assert table[2] == 0
+    }
+}
