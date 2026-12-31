@@ -10,7 +10,7 @@ plaster is what we call a band-aid in Thai. It is small, quick to apply, and it 
 
 This plaster is a container runtime that learns what your app needs, and asks before anything new happens. It is written in [Blood](https://blood-lang.org).
 
-> **Status: early building.** The design is written down and the first code exists: `plaster --version` runs, and nothing more yet. It cannot start a container. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
+> **Status: early building.** The design is written down and the first code exists: `plaster --version` prints the version and `plaster probe` reports what the kernel on this machine allows. It cannot start a container yet. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
 
 ## Why
 
@@ -65,7 +65,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster only prints its version. Install Blood once, naming the version:
+Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster has two commands, `--version` and `probe`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -79,7 +79,14 @@ Then, from the top folder of this repository:
 blood check && blood lint && blood test
 blood build plaster.main -o ./plaster-bin
 ./plaster-bin --version
+./plaster-bin probe
 ```
+
+Some tests make real kernel calls and need root. Those are tagged `root`:
+
+- `blood test --skip-tag root` leaves them out.
+- `blood test --tag root` runs only them.
+- Plain `blood test` as an ordinary user skips them and still passes. `blood test --show-output` shows which were skipped.
 
 ## How this project is built
 
