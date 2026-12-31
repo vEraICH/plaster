@@ -11,7 +11,8 @@ Before designing plaster, two things had to be known. Can a Blood program call t
 - Yes for the first step. A Blood program called `unshare` through FFI and created new hostname, mount, network and user namespaces.
 - A Blood program has one thread when `main` starts. That removes the problem that forces `runc`, written in Go, to do its namespace setup in C.
 - The cloud workspace used here can create namespaces, so much more can be tested in the cloud than was assumed.
-- Nothing here starts a container yet. See "What was not tried".
+- A follow-up probe forked a child inside new namespaces. The child was process 1 there, with its own hostname.
+- Nothing here is a container yet: the child still saw the host's files. See "What was not tried".
 
 ## What was run
 
@@ -99,6 +100,25 @@ new user namespace, C shim, errno: 0
 threads at end of main: 1
 ```
 
+## Follow-up the same day: fork and exec
+
+The biggest item left open above was whether a Blood program can fork a child and have it become another program. A second probe answered it.
+
+The probe created new process, hostname and mount namespaces with `unshare`, called `fork` from Blood, and in the child ran a shell that printed its process ID and changed the hostname. The parent waited for it with `waitpid`.
+
+```
+inside: pid=1
+plaster-child
+parent: child wait status 0
+```
+
+The child was process 1 in its own namespace and had its own hostname. The host's hostname was unchanged afterwards.
+
+Two things were learned on the way:
+
+- **Blood refuses to pass a plain `str` to C.** The compiler said to use `std.ffi.CStr`, with a `c"..."` literal for fixed text. This is a safety feature, and it means `execve`'s argument list needs deliberate work. In the probe, the `execve` call itself was made from a four-line C function. Building the argument list in Blood was not tried.
+- **Blood's own standard library forks on Linux.** `std/sys/process/linux_chdir.blood` declares `fork`, `execve` and `_exit` and uses them as a fallback when starting a process. So forking from Blood has a precedent inside the language's own code.
+
 ## What was read
 
 From the Blood repository at the commit current on 31 December 2026: the FFI, effects, packages and testing guides, the targets page, and the `std/sys` and `std/os` folders.
@@ -115,7 +135,7 @@ From the Blood repository at the commit current on 31 December 2026: the FFI, ef
 
 ## What this means for the design
 
-1. The riskiest unknown, "can Blood make these kernel calls at all", is answered for `unshare`. The next unknowns are `fork` or `clone` followed by `execve`, and `pivot_root`.
+1. The riskiest unknown, "can Blood make these kernel calls at all", is answered for `unshare`, `fork` and `waitpid`. The next unknowns are `execve` with arguments built in Blood, and `pivot_root`.
 2. plaster needs one small module that declares the kernel calls, and it is the only place that should touch FFI. Everything above it can be tested with a fake.
 3. Because a Blood program is single-threaded at start, plaster can try to do namespace setup in Blood itself. A C file remains available if that turns out not to work.
 4. Pin the compiler version in `package.blood`. Blood went from 0.0.19 to 0.0.28 in nine days.
@@ -123,7 +143,8 @@ From the Blood repository at the commit current on 31 December 2026: the FFI, ef
 
 ## What was not tried
 
-- `fork` or `clone`, then `execve`, from Blood. This is the real test of whether Blood's runtime tolerates forking.
+- Calling `execve` with an argument list built in Blood. The follow-up probe used a small C function for that one call.
+- `clone` with namespace flags, as an alternative to `unshare` followed by `fork`.
 - `pivot_root`, mounting `/proc`, setting a hostname, or writing cgroup limits from Blood.
 - Watching a process: seccomp notifications, fanotify or BPF. Only their presence in the kernel was checked.
 - Running under Docker, or comparing behaviour with `runc`.

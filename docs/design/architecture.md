@@ -1,0 +1,121 @@
+# Architecture
+
+Status: design, version 1, 31 December 2026. By the architect. It will change as the milestones teach us things; when it does, change this page in the same pull request.
+
+Read the [manifesto](../manifesto.md) first. This page says how plaster is put together to do what the manifesto promises.
+
+## Where plaster sits
+
+```
+docker CLI          what a person types
+Docker engine       pulls images, sets up networks and volumes
+plaster             creates one container, and watches it      <- this project
+Linux kernel        does the isolating and the observing
+```
+
+The engine calls plaster the same way it calls `runc`: it hands over a folder (the bundle) holding the unpacked image and a `config.json`, and runs commands such as `create`, `start`, `kill` and `delete`. See [decision 1](../decisions/0001-an-oci-runtime-under-docker.md).
+
+One fact shapes the command line. Docker's engine does not call a runtime through the OCI specification alone. It calls it with `runc`'s own command-line flags. Other runtimes that plug into Docker accept the same flags, and plaster has to as well. Which flags are needed is to be confirmed in milestone 2 by recording what the engine actually sends.
+
+## The processes at run time
+
+Three processes matter, and they live for different lengths of time.
+
+| Process | Lives | Job |
+|---|---|---|
+| `plaster create`, `plaster start` and the other commands | Milliseconds each | Read the bundle, set things up, exit |
+| The container's first process | As long as the app | Starts as plaster's own code, prepares its world, then turns into the app |
+| The watcher | As long as the app | Receives what the kernel reports about the app, applies rules, writes the report |
+
+`create` and `start` are separate commands, so the container's first process has to pause between them. It waits on a named pipe that `start` opens, the same approach `runc` uses.
+
+The watcher has to outlive the command that launched it. The engine's helper process adopts orphaned processes, so a watcher left behind by `plaster create` stays alive under it. This is to be confirmed in milestone 3.
+
+## The parts
+
+plaster is one Blood package that builds one binary. Inside it, the code is split so that only one part touches the kernel directly.
+
+| Part | Does | Touches the kernel |
+|---|---|---|
+| `cli` | Reads the command line and calls the right part | No |
+| `spec` | Reads `config.json` into typed values | No |
+| `state` | Keeps each container's status on disk between commands | Files only |
+| `kernel` | Declares every kernel and C function plaster calls | Yes. The only part that uses FFI |
+| `launch` | The create and start sequence: namespaces, root folder, identity, then the app | Through `kernel` |
+| `cgroup` | Writes resource limits | Files only |
+| `watch` | The watcher process | Through `kernel` |
+| `rules` | The rule file, and deciding whether an action is covered by a rule | No |
+| `report` | Turns recorded actions into a report a person can read, and compares two reports | No |
+| `ask` | Puts a question to a person in manual mode | Terminal only |
+
+### The `kernel` part
+
+Blood lets a package declare C functions as a service, and lets a test replace a service with a fake. plaster uses that as its main structural rule:
+
+- Every kernel call is declared in `kernel`, as a service.
+- Every other part asks for that service by name. Nothing else declares C functions.
+- Tests provide a fake `kernel` that records what was asked of it. So the logic of `launch`, `watch` and `cgroup` can be tested on any machine, including a Mac, without root.
+- The real `kernel` is tested separately, on Linux, by tests that create real namespaces.
+
+This is the same idea plaster applies to containers: code says what it needs, and gets nothing else.
+
+Blood first, C as a fallback. A kernel call is made from Blood unless there is a stated reason it cannot be. Where C is used, it is one small function per need, in a file beside `kernel`, with a comment saying why Blood could not do it. See [decision 4](../decisions/0004-kernel-calls-in-one-part-blood-first.md).
+
+### The create sequence
+
+What `launch` does for `plaster create`, in order:
+
+1. Read `config.json`.
+2. Start a child process inside new namespaces.
+3. In the child: set the hostname, mount what the container needs, and swap the root folder to the bundle's.
+4. Put the child in its cgroup and write the limits.
+5. Install the kernel filter that reports to the watcher, and start the watcher.
+6. The child waits on the named pipe.
+
+`plaster start` opens the pipe. The child then replaces itself with the app.
+
+Everything protective happens before the app's first instruction. Once the app runs, plaster cannot change the walls from outside.
+
+## Watching
+
+The watcher needs the kernel to tell it when the app opens a file, connects to the network or starts a program. Linux offers three ways, and each fits differently.
+
+| Mechanism | What it gives | Fit |
+|---|---|---|
+| seccomp notification | The kernel pauses chosen system calls and asks a supervisor process to allow or refuse each | Matches "ask before anything new happens" exactly. Each paused call costs time, so it suits rare calls (connect, start a program) better than frequent ones (open a file) |
+| fanotify | The kernel reports file opens on a mount, and can ask permission for each | Suits files. Says nothing about the network |
+| eBPF | Small programs loaded into the kernel that report anything | Most flexible and lowest overhead. Needs a loader and its own toolchain, which is a lot to drive from Blood |
+
+Working assumption for milestone 3: seccomp notification for network and program starts, fanotify for files, and no eBPF. This is not decided. Milestone 3 begins with a research task that tries the first two from Blood and reports before anything is built on them.
+
+One limit to state now: for telemetry, reading what a paused call was about to do is reliable enough. For enforcement it has known gaps, because a program can change the memory the supervisor just read. The manifesto's order, telemetry first and wall second, fits what the kernel can honestly promise.
+
+## What is fixed for now
+
+- **Linux only**, x86-64 and ARM64. On macOS, plaster runs inside a Linux virtual machine.
+- **Started as root.** Running without root is left for later.
+- **cgroup version 2 first.** Version 1 only if a test environment needs it.
+- **The compiler version is pinned** in `package.blood`. Upgrading is a task of its own.
+- **One binary**, statically linked if the musl build works.
+
+## Milestones
+
+Each milestone ends with something a person can run.
+
+| Milestone | Ends with | Proves |
+|---|---|---|
+| 1. A container runs | `plaster run` starts a program in a bundle, isolated, and its behaviour matches `runc` on a checklist | Blood can do the kernel work |
+| 2. Docker can call it | `docker run --runtime=plaster hello-world` works | plaster fits where `runc` sits |
+| 3. Observe mode | A readable report of what a container did | Watching works, and which mechanism to keep |
+| 4. Rules, manual and auto modes | plaster asks, remembers, and can refuse | The harness idea holds |
+| 5. Dry run | A container whose writes and network calls are simulated | The loop from the seeds is complete |
+
+Milestone 1 is written as issues. Later milestones are written when the one before them ends, because each depends on what the last one found.
+
+## Open questions
+
+- Can `execve`'s argument list be built in Blood, or does that one call stay in C?
+- Does the watcher survive under the engine's helper process as expected?
+- Which watching mechanism is kept, and what does it cost in speed?
+- In production, with no rule and nobody to ask: let it through, or block it? This is the manifesto's open decision, and it belongs to the owner.
+- How does plaster behave on ARM Linux, where Blood is less tested?
