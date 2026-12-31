@@ -1,0 +1,115 @@
+namespace plaster.spec
+
+/// Puts the bytes of a sample file at `/bundle/config.json` in an in-memory file system and loads
+/// it from there. Only the sample itself comes from the real disk.
+priv fn load_sample(name: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    // Tests run from the repository root or from inside `plaster/`.
+    let folder = if std.sys.Fs.exists("package.blood")? { "spec_samples" } else { "plaster/spec_samples" }
+    let sample = std.sys.Fs.read("${folder}/${name}")?
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bundle")?
+        std.sys.Fs.write("/bundle/config.json", sample)?
+        load("/bundle")?
+    }
+}
+
+/// Why a sample is refused, or "no error".
+priv fn sample_refusal(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { let _ = load_sample(name)?; "no error" } catch {
+        Error.Missing { field } => "missing ${field}",
+        Error.Malformed { reason } => reason,
+        _ => ?,
+    }
+}
+
+/// Why `text` is refused, or "no error".
+priv fn refusal(text: str) -> str {
+    try { let _ = parse(text)?; "no error" } catch {
+        Error.Missing { field } => "missing ${field}",
+        Error.Malformed { reason } => "malformed: ${reason}",
+    }
+}
+
+test "the default file from runc spec is read" {
+    provide { std.sys.SystemFs } {
+        assert load_sample("runc-default.json")? == Spec {
+            oci_version: "1.3.0",
+            process: Process {
+                args: ["sh"],
+                env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TERM=xterm"],
+                cwd: "/",
+            },
+            root: Root { path: "rootfs", readonly: true },
+            hostname: .Some("runc"),
+            namespaces: [.Pid, .Network, .Ipc, .Uts, .Mount],
+        }
+    }
+}
+
+test "a sample with a missing required field names the field" {
+    provide { std.sys.SystemFs } {
+        assert sample_refusal("missing-args.json")? == "missing process.args"
+        assert sample_refusal("missing-root-path.json")? == "missing root.path"
+    }
+}
+
+test "the malformed sample is an error that says where" {
+    provide { std.sys.SystemFs } {
+        assert sample_refusal("malformed.json")? == "field `args`: expected `,` or `]`, found Token.End at 5:1 (byte 56)"
+    }
+}
+
+test "a bundle with no config.json is an error" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bundle")?
+        let found = try { let _ = load("/bundle")?; true } catch {
+            std.sys.IoError { .. } => false,
+            Error.Missing { .. } => true,
+            Error.Malformed { .. } => true,
+        }
+        assert !found
+    }
+}
+
+test "optional fields may be left out" {
+    let spec = parse("{\"ociVersion\":\"1.0.0\",\"process\":{\"args\":[\"/app\",\"-v\"],\"cwd\":\"/srv\"},\"root\":{\"path\":\"/r\"}}")?
+    assert spec.process.args == ["/app", "-v"]
+    assert spec.process.env.is_empty()
+    assert !spec.root.readonly
+    assert spec.hostname.is_none()
+    assert spec.namespaces.is_empty()
+}
+
+test "every missing or empty required field is named in full" {
+    let cases: Vec<(str, str)> = [
+        ("{}", "process.args"),
+        ("{\"process\":{\"args\":[]}}", "process.args"),
+        ("{\"process\":{\"args\":[\"a\"]}}", "ociVersion"),
+        ("{\"ociVersion\":\"1.0.0\",\"process\":{\"args\":[\"a\"]}}", "process.cwd"),
+        ("{\"ociVersion\":\"1.0.0\",\"process\":{\"args\":[\"a\"],\"cwd\":\"/\"}}", "root.path"),
+        ("{\"ociVersion\":\"1.0.0\",\"process\":{\"args\":[\"a\"],\"cwd\":\"/\"},\"root\":{\"path\":\"\"}}", "root.path"),
+    ]
+    for (text, field) in cases {
+        assert refusal(text) == "missing ${field}"
+    }
+}
+
+test "text that is not usable JSON is refused, whatever is wrong with it" {
+    let cases: Vec<str> = [
+        "",
+        "not json",
+        "[]",
+        "{} extra",
+        "{\"process\":{\"args\":\"sh\"}}",
+        "{\"linux\":{\"namespaces\":[{\"type\":\"moon\"}]}}",
+    ]
+    for text in cases {
+        assert refusal(text).starts_with("malformed: ")
+    }
+}
+
+test "very deep nesting in a skipped field is refused, not a crash" {
+    let text = "{\"extra\":"
+    for _i in 0..100000 { text.push("[") }
+    assert refusal(text).starts_with("malformed: ")
+}
