@@ -28,7 +28,7 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 3. **One issue, one branch:** `task/<number>-<short-name>`, cut from `develop`.
 4. **Stay inside "May touch".** If the task needs more, stop and comment. Do not widen it yourself.
 5. **Open a pull request into `develop`** that names the issue and says what was done, how it was checked and what was not checked.
-6. **Respect risk.** A pull request is high risk if its issue is `risk:high`, or if it touches FFI or unsafe code, kernel calls, the rule file format, the command-line interface, CI configuration, or anything outside its issue's scope. High risk means: label it `needs-architect` and stop. It is merged only after the architect's verdict.
+6. **Respect risk.** A pull request is high risk if its issue is `risk:high`, or if it touches FFI or unsafe code, kernel calls, the rule file format, the command-line interface, CI configuration, what a package is allowed to use (`caps`, `test_caps`, or a dependency that needs capabilities), or anything outside its issue's scope. High risk means: label it `needs-architect` and stop. It is merged only after the architect's verdict.
 7. **Stuck or unsure:** label the issue `needs-decision`, comment the question with your recommended option first, and stop.
 8. **Never** push to `main` or `develop`, merge your own pull request, change repository settings, tag, publish, or handle secrets.
 
@@ -36,6 +36,7 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 
 - **Session name (rule 2).** Every agent may be signed in as the same GitHub account, so the comment text is the only thing that tells two claims apart. Pick a short name for your session and use it in every comment you write on the issue.
 - **Opening a new issue.** Any agent may open an issue for something it found. Give it one kind label, and `needs-decision` if the owner must choose something. Do not label it `ready`: the architect decides whether it becomes a task, and sets its risk and environment.
+- **Capabilities (rule 6).** A package's `caps` line says which parts of the machine it may use. plaster asks for only what it needs, as it asks of a container. A pull request that widens that, or adds a dependency that needs any, says so and gives the reason for each new capability.
 - **Writing Blood.** Blood is new and pre-alpha, and no model knows it well. Load `skills/blood/SKILL.md` from the [Blood repository](https://github.com/anomalyco/blood) before writing any. Do not write it from memory.
 
 ## Who does what
