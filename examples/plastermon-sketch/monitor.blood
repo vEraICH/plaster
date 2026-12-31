@@ -1,0 +1,235 @@
+/// A first sketch of plastermon: a terminal screen showing what the service is really holding.
+///
+/// Two things run at once. The screen draws and takes key presses. A background task owns the
+/// socket: it carries answers to the service, asks what is waiting a few times a second, and
+/// tells the screen when something new has arrived. The screen never touches the socket, so
+/// a slow service can never freeze it.
+namespace sketch.monitor
+
+const ASK_EVERY_NS: u64 = 300_000_000
+
+/// What can happen to the screen. Copyable, so it is cheap to pass around.
+@derive(Copy)
+enum Msg {
+    Always(u64),
+    Once(u64),
+    Refuse(u64),
+    /// The task has put new items in the arrivals channel.
+    Arrived,
+    /// The task lost the service.
+    Lost,
+}
+
+struct Row {
+    item: sketch.Pending
+    verdict: str
+}
+
+struct State {
+    rows: Vec<Row>
+    lost: bool
+}
+
+fn waiting(s: State) -> u64 {
+    let n: u64 = 0
+    for row in s.rows {
+        if row.verdict == "" { n += 1 }
+    }
+    n
+}
+
+fn draw(s: State, mut v: tui.View<Msg>) {
+    v.col(tui.Box { padding: .all(1) }) { mut v =>
+        v.text("plastermon: ${waiting(s)} waiting for an answer", .{ bold: true })
+        if s.lost { v.text("lost the connection to plaster") }
+        v.text("")
+        for row in s.rows {
+            v.text("${row.item.container}: ${row.item.action} ${row.item.target}")
+            if row.verdict == "" {
+                v.row(tui.Box {}) { mut v =>
+                    v.button("always-${row.item.id}", "Always allow", .Always(row.item.id))
+                    v.text("  ")
+                    v.button("once-${row.item.id}", "Allow once", .Once(row.item.id))
+                    v.text("  ")
+                    v.button("refuse-${row.item.id}", "Refuse", .Refuse(row.item.id))
+                }
+            } else {
+                v.text("  -> ${row.verdict}", .{ dim: true })
+            }
+            v.text("")
+        }
+        v.text("Tab moves, Enter chooses, q quits", .{ dim: true })
+    }
+}
+
+/// Pure: records an answer on the screen's own copy.
+fn decide(mut s: State, id: u64, verdict: str) {
+    for row in mut s.rows {
+        if row.item.id == id { row.verdict = verdict.clone() }
+    }
+}
+
+/// Pure: adds items the screen has not seen yet.
+fn take_in(mut s: State, mut fresh: Vec<sketch.Pending>) {
+    for item in fresh {
+        let known = false
+        for row in s.rows {
+            if row.item.id == item.id { known = true }
+        }
+        if !known { s.rows.push(Row { item: item.clone(), verdict: "" }) }
+    }
+}
+
+fn update(mut s: State, msg: Msg, arrivals: std.sync.Channel<sketch.Pending>, answers: std.sync.Channel<sketch.Decision>) -> tui.Action {
+    match msg {
+        .Always(id) => {
+            decide(mut s, id, "always allow")
+            let _ = answers.send(sketch.Decision { id: id, verdict: "always allow" })
+        },
+        .Once(id) => {
+            decide(mut s, id, "allow once")
+            let _ = answers.send(sketch.Decision { id: id, verdict: "allow once" })
+        },
+        .Refuse(id) => {
+            decide(mut s, id, "refuse")
+            let _ = answers.send(sketch.Decision { id: id, verdict: "refuse" })
+        },
+        .Arrived => {
+            let fresh: Vec<sketch.Pending> = []
+            let _ = arrivals.drain(mut fresh)
+            take_in(mut s, mut fresh)
+        },
+        .Lost => { s.lost = true },
+    }
+    .Redraw
+}
+
+fn on_key(ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) { .Quit } else { .None }
+}
+
+fn exchange(conn: std.os.Fd, request: [u8]) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    sketch.send_message(conn, request)?
+    sketch.read_message(conn)?
+}
+
+/// Writes an "always allow" answer into the rule file on disk, keeping what is there.
+fn remember(item: sketch.Pending) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, toml.Error, toml.EditError } {
+    let text = if std.sys.Fs.exists(sketch.RULES)? { std.sys.Fs.read_text(sketch.RULES)? } else { "# Rules added by the plastermon sketch.\n" }
+    std.sys.write_text(sketch.RULES, sketch.add_allow_rule(text, item)?)?
+}
+
+/// The background task's work, for as long as the screen is open.
+fn carry(
+    conn: std.os.Fd,
+    inbox: std.sync.Sink<Msg>,
+    arrivals: std.sync.Channel<sketch.Pending>,
+    answers: std.sync.Channel<sketch.Decision>,
+    waker: terminal.Waker,
+) needs { std.sys.Net, std.sys.Fs, terminal.TermWakeSys } fails { std.sys.IoError, jsonrpc.Error } {
+    let client = jsonrpc.Client.new()
+    let seen: Vec<sketch.Pending> = []
+    loop {
+        // Wait for an answer from the screen, but not for long: no answer means go and ask.
+        match answers.recv_timeout(ASK_EVERY_NS) {
+            .Ok(decision) => {
+                if decision.verdict == "always allow" {
+                    for item in seen {
+                        if item.id == decision.id { let _ = remember(item.clone()) catch { _ => () } }
+                    }
+                }
+                let _: bool = client.request<sketch.Decision, bool>("pending.answer", decision, { req => exchange(conn, req)? })?
+            },
+            .Err(why) => if why == .Closed { break },
+        }
+        let open: Vec<sketch.Pending> = client.request<sketch.Nothing, Vec<sketch.Pending>>("pending.list", sketch.Nothing {}, { req => exchange(conn, req)? })?
+        let news = false
+        for item in open {
+            let known = false
+            for old in seen {
+                if old.id == item.id { known = true }
+            }
+            if !known {
+                seen.push(item.clone())
+                let _ = arrivals.send(item.clone())
+                news = true
+            }
+        }
+        if news {
+            // Put the message in first, then wake the screen.
+            let _ = inbox.send(Msg.Arrived)
+            let _ = waker.wake()
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let config = tui.RunConfig { title: "plastermon" }
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        let waker = wake.waker()
+        let inbox = std.sync.Channel.new<Msg>(16)
+        let to_screen = inbox.sink()
+        let arrivals = std.sync.Channel.new<sketch.Pending>(64)
+        let answers = std.sync.Channel.new<sketch.Decision>(64)
+
+        let state = State { rows: [], lost: false }
+        let status: i32 = 1
+        scope {
+            let task = fork {
+                let reached: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.connect(sketch.SOCKET)
+                match move reached {
+                    .Ok(conn) => {
+                        let _ = carry(conn, to_screen, arrivals, answers, waker) catch { _ => () }
+                        let _ = std.sys.Net.close(move conn) catch { _ => () }
+                    },
+                    .Err(_) => (),
+                }
+                let _ = to_screen.send(Msg.Lost)
+                let _ = waker.wake()
+                0u8
+            }
+            status = tui.run(
+                mut rt, mut state, config, wake, inbox,
+                { mut s, mut v => draw(s, mut v) },
+                { mut s, move msg => update(mut s, msg, arrivals, answers) },
+                { _, ev, _ => on_key(ev) },
+            )
+            // Closing the answers channel tells the task to stop.
+            answers.close()
+            inbox.close()
+            let _ = std.tasks.Task.join(move task)
+        }
+        std.sync.Sink.release<Msg>(move to_screen)
+        terminal.WakeChannel.close(move wake)
+        std.sync.Channel.release(inbox)
+        std.sync.Channel.release(arrivals)
+        std.sync.Channel.release(answers)
+        if status == 0 { 0 } else { 1 }
+    }
+}
+
+test "an arrival appears on the screen and can be answered" {
+    let state = State { rows: [], lost: false }
+    let app = tui.TestApp.new<Msg>(72, 16)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("0 waiting")
+    let fresh: Vec<sketch.Pending> = [sketch.Pending { id: 3, container: "web-api", action: "connect", target: "198.51.100.7:53" }]
+    take_in(mut state, mut fresh)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("1 waiting")
+    assert app.contains("198.51.100.7:53")
+    decide(mut state, 3, "refuse")
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("-> refuse")
+}
+
+test "the same item arriving twice is shown once" {
+    let state = State { rows: [], lost: false }
+    let a: Vec<sketch.Pending> = [sketch.Pending { id: 1, container: "c", action: "open", target: "/x" }]
+    let b: Vec<sketch.Pending> = [sketch.Pending { id: 1, container: "c", action: "open", target: "/x" }]
+    take_in(mut state, mut a)
+    take_in(mut state, mut b)
+    assert state.rows.len() == 1
+}
