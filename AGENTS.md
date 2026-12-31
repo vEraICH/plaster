@@ -2,7 +2,7 @@
 
 Read this before doing anything in this repository. It applies to every agent in every environment, and to people too.
 
-plaster is a container runtime, written in Blood, that learns what your app needs and asks before anything new happens. It is at the design stage: there is no code yet.
+plaster is a container runtime, written in Blood, that learns what your app needs and asks before anything new happens. It is at the start of building: the design is written down, and the first code is in `plaster/`. It cannot start a container yet.
 
 The north star is the [manifesto](docs/manifesto.md). When a choice is unclear, it decides. Roles and machines are in the [working agreement](docs/working-agreement.md), and everything else is indexed in [docs/README.md](docs/README.md).
 
