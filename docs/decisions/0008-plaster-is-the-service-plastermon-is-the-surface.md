@@ -30,6 +30,8 @@
 
 ## Still open
 
+The first two points below were settled the same day by [decision 9](0009-plastermon-lives-here-and-has-two-forms.md).
+
 - Whether plastermon is a terminal program, a local web page, or both.
 - Whether it lives in this repository or its own.
 - The protocol between the two. JSON-RPC over a local socket is the working idea, because MCP is built on JSON-RPC, which would make an adapter for AI assistants thin.

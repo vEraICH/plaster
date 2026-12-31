@@ -33,7 +33,7 @@ The watcher has to outlive the command that launched it. The engine's helper pro
 
 ## The parts
 
-plaster is one Blood package that builds one binary. Inside it, the code is split so that only one part touches the kernel directly.
+plaster is one Blood package, in a workspace, that builds one binary. Inside it, the code is split so that only one part touches the kernel directly.
 
 | Part | Does | Touches the kernel |
 |---|---|---|
@@ -113,6 +113,8 @@ Telemetry for dashboards and alerts does not go through plastermon. It leaves pl
 
 When plastermon is not running, plaster carries on. With no rule and nobody to ask, the container's own setting decides ([decision 7](../decisions/0007-no-rule-and-nobody-to-ask.md)), and what was new waits to be reviewed.
 
+plastermon lives in this repository and has two forms on one protocol: a terminal program, built first, and a local web page ([decision 9](../decisions/0009-plastermon-lives-here-and-has-two-forms.md)). The repository is a Blood workspace holding plaster, plastermon, and a small shared package for the protocol's types.
+
 plastermon works on the same machine first. A person elsewhere can already reach it by logging into the host. A direct connection from another machine is left for later.
 
 ## What is fixed for now
@@ -142,7 +144,7 @@ Milestone 1 is written as issues. Later milestones are written when the one befo
 - Can `execve`'s argument list be built in Blood, or does that one call stay in C?
 - Does the watcher survive under the engine's helper process as expected?
 - Do the two watching mechanisms behave the same on a real container with several mounts, and on ARM?
-- What form plastermon takes, and the protocol between it and plaster.
+- The protocol between plaster and plastermon.
 - Who may connect to plaster's socket.
 - Which TLS does plaster use to reach a remote collector?
 - How does plaster behave on ARM Linux, where Blood is less tested?
