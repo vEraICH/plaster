@@ -63,6 +63,24 @@ The roadmap will change as we learn what Blood can do.
 
 plaster targets Linux, because containers are a Linux kernel feature. On macOS it runs inside a Linux virtual machine such as [Colima](https://github.com/abiosoft/colima).
 
+## Building
+
+Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster only prints its version. Install Blood once, naming the version:
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version 0.0.28
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Then, from the top folder of this repository:
+
+```sh
+blood check && blood lint && blood test
+blood build plaster.main -o ./plaster-bin
+./plaster-bin --version
+```
+
 ## How this project is built
 
 Design and direction are set by the owner together with an AI architect. Implementation is done by AI agents working from GitHub issues, and every change goes through a pull request. The reasoning behind the project is in the [manifesto](docs/manifesto.md), and the rest of the documentation is indexed in [`docs/`](docs/README.md).

@@ -1,0 +1,28 @@
+/// Reads the command line and calls the right part of plaster.
+namespace plaster.cli
+
+const USAGE: str = "usage: plaster --version"
+
+/// What the command line asks for.
+@derive(Copy, std.Eq)
+enum Command { Version, Unknown }
+
+/// Pure: text in, a command out.
+fn parse(args: Vec<str>) -> Command {
+    if args.len() == 1 && args[0] == "--version" { .Version } else { .Unknown }
+}
+
+/// Does what `args` asks and returns the exit status: 0 for success, 2 for arguments plaster
+/// does not know.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match parse(args) {
+        .Version => {
+            std.sys.Stdio.write_out("plaster ${plaster.VERSION}\n")?
+            0
+        },
+        .Unknown => {
+            std.sys.Stdio.eprintln(USAGE)
+            2
+        },
+    }
+}

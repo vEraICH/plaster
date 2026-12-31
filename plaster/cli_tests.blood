@@ -1,0 +1,29 @@
+namespace plaster.cli
+
+test "--version prints the name and version on standard output" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["--version"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "plaster ${plaster.VERSION}\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "any other arguments print one line of usage on standard error" {
+    let cases: Vec<Vec<str>> = [[], ["--help"], ["version"], [""], ["--version", "extra"]]
+    for args in cases {
+        provide { std.sys.Stdio.Capture } {
+            assert run(args)? == 2
+            assert std.sys.Stdio.Capture.stdout_text()? == ""
+            assert std.sys.Stdio.Capture.stderr_text()? == "usage: plaster --version\n"
+        }
+    }
+}
+
+test "the version matches package.blood" {
+    provide { std.sys.SystemFs } {
+        // Tests run from the repository root or from inside `plaster/`.
+        let here = std.sys.Fs.exists("package.blood")?
+        let manifest = std.sys.Fs.read_text(if here { "package.blood" } else { "plaster/package.blood" })?
+        assert manifest.contains("\n    version: \"${plaster.VERSION}\"\n")
+    }
+}
