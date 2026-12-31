@@ -20,6 +20,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`reports/2026-12-rules-in-toml.md`](reports/2026-12-rules-in-toml.md) | A rule file in TOML: read, decided from, and added to by a program with a person's comments kept |
 | [`reports/2026-12-plastermon-sketch.md`](reports/2026-12-plastermon-sketch.md) | The screen, the socket and the rule file in one program, with a question arriving while the screen is open |
 | [`reports/2026-12-rule-patterns.md`](reports/2026-12-rule-patterns.md) | Patterns in rules: one rule for a folder or an address range, how many questions that saves, and a proposal |
+| [`reports/2026-12-container-in-blood.md`](reports/2026-12-container-in-blood.md) | A whole container started and watched from Blood with no C, and what that means for milestone 1 |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders

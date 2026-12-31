@@ -1,0 +1,155 @@
+/// A whole container, started and watched by Blood, with no C in the runtime.
+///
+/// The parent asks the kernel to report every file opened in the container's root folder,
+/// then starts a child. The child steps into its own namespaces, makes that folder its root
+/// so the host's files are gone from view, and becomes the app. Afterwards the parent prints
+/// what the app touched.
+namespace box
+
+/// The container's root folder, built by prepare.sh.
+const ROOT: str = "/tmp/plaster-box"
+
+// Numbers from the Linux headers. Each is named so the code below reads as words.
+const NEW_PID_HOSTNAME_IPC: i32 = 738197504        // CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC
+const NEW_MOUNTS: i32 = 131072                     // CLONE_NEWNS
+const PRIVATE_EVERYWHERE: u64 = 278528             // MS_REC | MS_PRIVATE
+const BIND_EVERYTHING: u64 = 20480                 // MS_BIND | MS_REC
+const DETACH: i32 = 2                              // MNT_DETACH
+const PIVOT_ROOT: i64 = 155                        // the call's number on x86-64. On ARM it is 41.
+const REPORT_ONLY_DONT_WAIT: u32 = 3               // FAN_CLASS_NOTIF | FAN_CLOEXEC | FAN_NONBLOCK
+const WHOLE_FILE_SYSTEM: u32 = 257                 // FAN_MARK_ADD | FAN_MARK_FILESYSTEM
+const OPENED_OR_RAN: u64 = 4128                    // FAN_OPEN | FAN_OPEN_EXEC
+const RAN: u64 = 4096                              // FAN_OPEN_EXEC
+const NO_FOLDER: i32 = -100                        // AT_FDCWD
+const EVENT_BYTES: u64 = 24
+
+/// One report from the kernel: `struct fanotify_event_metadata`.
+@repr(C) @derive(Copy)
+struct Event {
+    event_len: u32
+    vers: u8
+    reserved: u8
+    metadata_len: u16
+    mask: u64
+    fd: i32
+    pid: i32
+}
+
+extern service Kernel {
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    /// `Option<CStr>` lets Blood pass C's "nothing here" (NULL) by writing `.None`.
+    fn mount(source: Option<std.ffi.CStr>, target: std.ffi.CStr, kind: Option<std.ffi.CStr>, flags: u64, data: Option<std.ffi.CStr>) -> i32 fails { std.os.Errno } = "mount"
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
+    /// libc has no pivot_root function, so it goes through the general `syscall` door.
+    fn pivot_root(number: i64, ...new_root: std.ffi.CStr, put_old: std.ffi.CStr) -> i64 fails { std.os.Errno } = "syscall"
+    fn umount2(target: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "umount2"
+    fn sethostname(name: [u8]) -> i32 fails { std.os.Errno } = "sethostname"
+    /// `@ptr` passes a list as a bare pointer, which is what C's argument table is.
+    fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn exit_now(code: i32) = "_exit"
+    fn fanotify_init(flags: u32, event_flags: u32) -> i32 fails { std.os.Errno } = "fanotify_init"
+    fn fanotify_mark(fd: i32, flags: u32, mask: u64, folder: i32, path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "fanotify_mark"
+    fn read_event(fd: i32, mut event: Event, count: u64) -> i64 fails { std.os.Errno } = "read"
+    fn readlink(path: std.ffi.CStr, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+/// Builds the table C expects: one pointer per word, then a zero to mark the end.
+fn c_table(words: Vec<str>) -> Vec<u64> needs { std.mem.Arena } fails { std.Malformed } {
+    let table: Vec<u64> = []
+    for word in words {
+        table.push(std.ffi.CStr.from_str(word)?.as_ptr())
+    }
+    table.push(0)
+    table
+}
+
+/// Runs in the child. If it returns at all, something failed: on success the app has
+/// replaced this program.
+fn become_the_app(program: str, arguments: Vec<str>) needs { Kernel, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    let root = std.ffi.CStr.from_str(ROOT)?
+    // A private set of mounts: nothing done below leaks out to the host.
+    let _ = Kernel.unshare(NEW_MOUNTS)?
+    let _ = Kernel.mount(.None, c"/", .None, PRIVATE_EVERYWHERE, .None)?
+    // The new root must be a mount of its own, so it is mounted onto itself.
+    let _ = Kernel.mount(.Some(root), root, .None, BIND_EVERYTHING, .None)?
+    let _ = Kernel.chdir(root)?
+    // Swap roots. The old root lands on top of the new one, and is then let go.
+    let _ = Kernel.pivot_root(PIVOT_ROOT, c".", c".")?
+    let _ = Kernel.umount2(c".", DETACH)?
+    let _ = Kernel.chdir(c"/")?
+    let _ = Kernel.sethostname("plaster-box")?
+    let argv = c_table(arguments)?
+    let envp = c_table(["PATH=/bin"])?
+    let _ = Kernel.execve(std.ffi.CStr.from_str(program)?, argv, envp)?
+}
+
+/// The path a file descriptor points at, as the parent sees it.
+fn path_of(fd: i32) -> str needs { Kernel, std.mem.Arena } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let link = std.ffi.CStr.from_str("/proc/self/fd/${fd}") catch { _ => return "?" }
+    let n = Kernel.readlink(link, mut buf) catch { _ => return "?" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { _ => "?" }
+}
+
+/// Pure: the path as the app knows it, without the host's folder in front.
+fn as_the_app_sees_it(host_path: str) -> str {
+    if host_path == ROOT { return "/" }
+    if host_path.starts_with("${ROOT}/") { return host_path[ROOT.len()..host_path.len()] }
+    host_path.clone()
+}
+
+/// Prints what the kernel reported, one line for each file the app touched.
+fn report(watch: i32) needs { Kernel, std.mem.Arena, std.sys.Stdio } fails { std.sys.IoError } {
+    let event = Event { event_len: 0, vers: 0, reserved: 0, metadata_len: 0, mask: 0, fd: 0, pid: 0 }
+    loop {
+        // The watch was opened "don't wait", so an empty queue is a failure, and we stop.
+        let got = Kernel.read_event(watch, mut event, EVENT_BYTES) catch { _ => break }
+        if got < EVENT_BYTES.to_i64() { break }
+        let what = if (event.mask & RAN) != 0 { "ran   " } else { "opened" }
+        std.sys.Stdio.write_out("plaster saw: ${what} ${as_the_app_sees_it(path_of(event.fd))}\n")?
+        let _ = Kernel.close(event.fd)
+    }
+}
+
+fn run() needs { Kernel, std.mem.Arena, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    // Ask the kernel to report every open on the root folder's file system. Report only:
+    // the app is never made to wait.
+    let watch = Kernel.fanotify_init(REPORT_ONLY_DONT_WAIT, 0)?
+    let _ = Kernel.fanotify_mark(watch, WHOLE_FILE_SYSTEM, OPENED_OR_RAN, NO_FOLDER, std.ffi.CStr.from_str(ROOT)?)?
+
+    // New namespaces apply to children, so this comes before `fork`.
+    let _ = Kernel.unshare(NEW_PID_HOSTNAME_IPC)?
+    let pid = Kernel.fork()?
+    if pid == 0 {
+        let _ = become_the_app("/bin/inside", ["inside", "--greeting", "hello world"]) catch { _ => () }
+        Kernel.exit_now(126)
+    }
+    let status: i32 = 0
+    let _ = Kernel.waitpid(pid, mut status, 0)?
+    std.sys.Stdio.write_out("\nplaster: the app ended with wait status ${status}\n")?
+    report(watch)?
+    let _ = Kernel.close(watch)
+}
+
+pub fn main() {
+    provide { std.sys.Host, Kernel, std.mem.Arena } {
+        let _ = run() catch { _ => { let _ = std.sys.Stdio.write_out("plaster: stopped. Did you run prepare.sh, as root?\n") catch { _ => () } } }
+    }
+}
+
+test "paths are shown as the app sees them" {
+    assert as_the_app_sees_it("/tmp/plaster-box/etc/motd") == "/etc/motd"
+    assert as_the_app_sees_it("/tmp/plaster-box") == "/"
+    assert as_the_app_sees_it("/tmp/plaster-boxes/x") == "/tmp/plaster-boxes/x"
+}
+
+test "the argument table ends with a zero" {
+    provide { std.mem.Arena } {
+        let table = c_table(["a", "b"])?
+        assert table.len() == 3
+        assert table[0] != 0 && table[2] == 0
+    }
+}
