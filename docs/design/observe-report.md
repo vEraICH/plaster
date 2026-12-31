@@ -61,6 +61,22 @@ behaviour changed between image 77be03d and 4f2a91c
   - read /app/legacy.conf
 ```
 
+## How the report reaches a person
+
+Nobody watches plaster's own output. Docker's engine starts it in the background, and `docker run` shows only the app's output. So the watcher writes a record of the run, and everything a person sees is read from that record.
+
+| Channel | Who it serves | Status |
+|---|---|---|
+| The record, a file on the host | Everything below | The default. Needs no setup |
+| `plaster report` on the console | Someone logged into the host | Planned for milestone 3 |
+| OpenTelemetry export | Devops, in the tools they already use, such as Grafana | Recommended next. See [the report](../reports/2026-12-opentelemetry-from-blood.md) |
+| A comment on a pull request | The developer | Later |
+| An AI agent reading the record | The AI-native direction | Later |
+
+A devops person does not read reports on a quiet day. What reaches them should be "this container did something it never did before", sent as an OpenTelemetry log record that their own alerting picks up. The console report is for looking closer afterwards.
+
+When plaster later has to ask a question in manual mode, the question needs a channel too. That is not designed yet.
+
 ## What the watcher has to collect for this
 
 | Section | Needs | From |
@@ -77,6 +93,8 @@ Two of these have not been tried yet: telling a read from a write in a fanotify 
 ## Open questions
 
 - Where the record of a run is kept, and for how long.
+- Whether OpenTelemetry export is adopted. The owner raised it and a first test worked; it is not yet a decision.
+- How a question in manual mode reaches a person, and how the answer comes back.
 - How a container is named across runs, so that "last time" means something. Docker gives each run a new ID.
 - Whether to show names for addresses.
 - What counts as the same folder when grouping: a fixed depth, or wherever the files cluster.

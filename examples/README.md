@@ -11,8 +11,9 @@ Checked with Blood 0.0.28 on Linux x86-64, as root.
 | [`ask-before-connect`](ask-before-connect/) | A Blood supervisor the kernel asks before a child may connect to the network. It allows one address and refuses another |
 | [`ask-before-open`](ask-before-open/) | A Blood supervisor the kernel asks before a child may open a file. It allows one file and refuses another |
 | [`watch-cost`](watch-cost/) | Two C programs that measure what being watched costs an app |
+| [`report-through-opentelemetry`](report-through-opentelemetry/) | Sends a log record and a trace span in the OpenTelemetry standard to a receiver on the same machine |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md). The last three belong to [the watching report](../docs/reports/2026-12-watching-from-blood.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), and the last to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md).
 
 ## Running them
 
@@ -134,6 +135,16 @@ Kernel.exec_sh(c"echo inside ...")
 
 Blood's own `str` is not a C string, and the compiler refuses to pass one to C. `std.ffi.CStr` is the C kind, and `c"..."` writes one directly.
 
+The OpenTelemetry example needs no root and no Linux-only feature. It needs two terminals:
+
+```sh
+cd examples/report-through-opentelemetry
+python3 receiver.py 2      # first terminal: a stand-in collector that prints what arrives
+blood run                  # second terminal
+```
+
+The first `blood run` downloads Blood's own packages named in `package.lock`.
+
 ## More, from the watching examples
 
 Read `ask-before-connect/main.blood` next. It adds four ideas.
@@ -187,6 +198,41 @@ std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { _ => "?" }
 ```
 
 `mut buf: [u8]` reaches C as a pointer and a length. Afterwards, `buf[0..n]` is the part C filled, and `from_utf8_slice` turns those bytes into text, failing if they are not valid text.
+
+## More, from the OpenTelemetry example
+
+`report-through-opentelemetry` is the first example that uses other packages. Two ideas are new.
+
+### A dependency is given only the access you grant it
+
+```blood
+deps: [
+    Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
+    Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+]
+grants: [
+    Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+]
+```
+
+`caps` lists what a package may touch: the clock, files, the network and so on. A package you depend on gets none of these unless your `package.blood` says so, and the same goes for the packages it depends on, through `grants`. `blood pkg add NAME --dry-run` prints exactly the lines to add. `blood pkg lock` then writes `package.lock`, which pins each package to an exact version.
+
+So this file answers, for a whole program, "which code can reach the network?". plaster wants to answer the same question for a container.
+
+### A function that only builds a value needs nothing
+
+```blood
+fn new_connection(time: u64, address: str, port: i64) -> otel.LogRecord {
+    otel.LogRecord {
+        time_unix_nano: time,
+        severity_number: .Warn,
+        event_name: "plaster.behaviour.new",
+        ...
+    }
+}
+```
+
+Building the record is separate from sending it. `new_connection` has no `needs`, so its test runs with no network and no clock. Only `send_log`, which calls it, needs `http.Client`. Fields left out of a struct take their defaults.
 
 ## Where to go next
 

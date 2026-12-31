@@ -12,6 +12,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`design/seeds.md`](design/seeds.md) | The four ideas the project grew from, and how three of them became the permission harness |
 | [`reports/2026-12-blood-first-contact.md`](reports/2026-12-blood-first-contact.md) | What Blood offers a container runtime, and the first kernel calls made from it |
 | [`reports/2026-12-watching-from-blood.md`](reports/2026-12-watching-from-blood.md) | The kernel's two ways of watching, driven from Blood, and what they cost |
+| [`reports/2026-12-opentelemetry-from-blood.md`](reports/2026-12-opentelemetry-from-blood.md) | Sending plaster-style telemetry in the OpenTelemetry standard, and where its AI conventions stand |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders
