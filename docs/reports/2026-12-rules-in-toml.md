@@ -1,6 +1,6 @@
 # A rule file in TOML
 
-Report, 31 December 2026. By the architect. Status: what was read and what was run. The rule file format is not decided. This report ends with a proposal for the owner.
+Report, 31 December 2026. By the architect. Status: what was read and what was run. The owner accepted the proposal at the end the same day, as [decision 11](../decisions/0011-the-rule-file-is-toml.md).
 
 ## Question
 
@@ -81,7 +81,7 @@ The program is about 650 KB and the `toml` package needs no access to anything: 
 
 ## Proposal for the owner
 
-Not decided. Each is the architect's suggestion.
+Each was the architect's suggestion. The owner accepted all four: see [decision 11](../decisions/0011-the-rule-file-is-toml.md).
 
 1. **The rule file is TOML.**
 2. **Rules are a list of `[[rule]]` items**, not named sections. A list reads top to bottom like a firewall table and nobody has to invent a name for each rule.
