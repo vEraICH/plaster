@@ -1,0 +1,40 @@
+/// Starts a child process inside new namespaces. Inside, the child is process 1 and has its own
+/// hostname. This is the first half of what a container runtime does.
+namespace forkprobe
+
+extern service Kernel {
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    /// `mut status: i32` passes a pointer, so C can write the child's exit status into it.
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    /// `std.ffi.CStr` is a C string. Blood refuses to pass an ordinary `str` to C.
+    fn exec_sh(script: std.ffi.CStr) -> i32 = "probe_exec_sh"
+    fn exit_now(code: i32) = "_exit"
+}
+
+/// New process, hostname and mount namespaces: 536870912 + 67108864 + 131072.
+const NEW_PID_HOSTNAME_MOUNT: i32 = 604110848
+
+fn run_child() -> i32 needs { Kernel } fails { std.os.Errno } {
+    let _ = Kernel.unshare(NEW_PID_HOSTNAME_MOUNT)?
+    // `fork` returns twice: 0 in the child, and the child's process ID in the parent.
+    let pid = Kernel.fork()?
+    if pid == 0 {
+        // The child. `c"..."` is a C string literal. `$$$$` is how to write `$$` in Blood text,
+        // because `$` starts an interpolation; the shell then sees `$$`, its own process ID.
+        let _ = Kernel.exec_sh(c"echo inside: pid=$$$$ && hostname plaster-child && hostname")
+        // Only reached if the shell could not be started.
+        Kernel.exit_now(127)
+    }
+    // The parent. `let` values cannot be reassigned, but `mut status` lends it to C to fill in.
+    let status: i32 = 0
+    let _ = Kernel.waitpid(pid, mut status, 0)?
+    status
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Kernel } {
+        let status = run_child() catch { e => { std.sys.Stdio.write_out("kernel refused: ${e.name()}\n")?; -1 } }
+        std.sys.Stdio.write_out("parent: child wait status ${status}\n")?
+    }
+}

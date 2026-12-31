@@ -44,6 +44,8 @@ The same workspace was also checked with ordinary Linux tools, without Blood:
 
 ### The probe
 
+Both probes are in the repository as runnable examples, with notes for reading them: [`examples/`](../../examples/README.md).
+
 `package.blood`:
 
 ```blood

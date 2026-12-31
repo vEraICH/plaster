@@ -1,0 +1,43 @@
+/// Asks the Linux kernel a few questions through FFI and prints the answers.
+namespace probe
+
+/// The C functions this program may call. Two come from libc, two from `shim.c`.
+/// Each name on the right of `=` must also be listed under `ffi` in `package.blood`.
+extern service Kernel {
+    fn getpid() -> i32 = "getpid"
+    /// `fails { std.os.Errno }`: when C returns a negative number, Blood turns it into a failure
+    /// that carries the kernel's error code.
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn shim_unshare(flags: i32) -> i32 = "probe_unshare"
+    fn threads() -> i32 = "probe_thread_count"
+}
+
+/// Flags for `unshare`, from the Linux header `sched.h`.
+const NEW_MOUNT: i32 = 131072
+const NEW_HOSTNAME: i32 = 67108864
+const NEW_USER: i32 = 268435456
+const NEW_NETWORK: i32 = 1073741824
+
+/// `needs { Kernel }`: this function may call the kernel, and its caller must supply it.
+fn try_unshare(flags: i32) -> str needs { Kernel } {
+    try { let _ = Kernel.unshare(flags)?; "allowed" } catch { e => "refused (${e.name()})" }
+}
+
+/// `main` supplies `Kernel` itself with `provide`, so `Kernel` is not in its `needs`.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Kernel } {
+        std.sys.Stdio.write_out("pid ${Kernel.getpid()}, threads at start of main: ${Kernel.threads()}\n")?
+        std.sys.Stdio.write_out("new hostname namespace, libc from Blood: ${try_unshare(NEW_HOSTNAME)}\n")?
+        std.sys.Stdio.write_out("new mount namespace, libc from Blood: ${try_unshare(NEW_MOUNT)}\n")?
+        std.sys.Stdio.write_out("new network namespace, C shim, errno: ${Kernel.shim_unshare(NEW_NETWORK)}\n")?
+        std.sys.Stdio.write_out("new user namespace, C shim, errno: ${Kernel.shim_unshare(NEW_USER)}\n")?
+        std.sys.Stdio.write_out("threads at end of main: ${Kernel.threads()}\n")?
+    }
+}
+
+test "libc answers through FFI" {
+    provide { Kernel } {
+        assert Kernel.getpid() > 0
+        assert Kernel.threads() > 0
+    }
+}
