@@ -1,6 +1,6 @@
 # Architecture
 
-Status: design, version 2, 31 December 2026. By the architect. It will change as the milestones teach us things; when it does, change this page in the same pull request.
+Status: design, version 3, 31 December 2026. By the architect. It will change as the milestones teach us things; when it does, change this page in the same pull request.
 
 Read the [manifesto](../manifesto.md) first. This page says how plaster is put together to do what the manifesto promises.
 
@@ -45,8 +45,10 @@ plaster is one Blood package that builds one binary. Inside it, the code is spli
 | `cgroup` | Writes resource limits | Files only |
 | `watch` | The watcher process | Through `kernel` |
 | `rules` | The rule file, and deciding whether an action is covered by a rule | No |
-| `report` | Turns recorded actions into a report a person can read, and compares two reports | No |
-| `ask` | Puts a question to a person in manual mode | Terminal only |
+| `record` | Writes what the watcher saw to a file, and exports it through OpenTelemetry | Files and network |
+| `serve` | Answers plastermon over a local socket: the record, what is new, and questions waiting for an answer | Socket only |
+
+plaster has no part that talks to a person. That is plastermon's job, a separate program described below. See [decision 8](../decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md).
 
 ### The `kernel` part
 
@@ -96,6 +98,23 @@ One limit to state plainly: a network answer is based on an address read from th
 
 What the report will look like, and so what the watcher must collect, is sketched in [the observe-mode report](observe-report.md).
 
+## plastermon
+
+plastermon is the one place a person interacts with plaster. It connects to plaster's `serve` part over a local socket.
+
+| A person wants to | plastermon does |
+|---|---|
+| See what a container did | Shows the report, read from plaster's record |
+| See what changed since last time | Lists what is new |
+| Decide about something new | Takes the answer, allow once, always allow or refuse, and has the rule written |
+| Answer a live question, in manual mode | Shows it while the app is paused, with the time left |
+
+Telemetry for dashboards and alerts does not go through plastermon. It leaves plaster through OpenTelemetry, which is one-way ([decision 6](../decisions/0006-report-through-opentelemetry.md)). plastermon is the two-way channel.
+
+When plastermon is not running, plaster carries on. With no rule and nobody to ask, the container's own setting decides ([decision 7](../decisions/0007-no-rule-and-nobody-to-ask.md)), and what was new waits to be reviewed.
+
+plastermon works on the same machine first. A person elsewhere can already reach it by logging into the host. A direct connection from another machine is left for later.
+
 ## What is fixed for now
 
 - **Linux only**, x86-64 and ARM64. On macOS, plaster runs inside a Linux virtual machine.
@@ -113,7 +132,7 @@ Each milestone ends with something a person can run.
 | 1. A container runs | `plaster run` starts a program in a bundle, isolated, and its behaviour matches `runc` on a checklist | Blood can do the kernel work |
 | 2. Docker can call it | `docker run --runtime=plaster hello-world` works | plaster fits where `runc` sits |
 | 3. Observe mode | A readable report of what a container did | Watching works, and which mechanism to keep |
-| 4. Rules, manual and auto modes | plaster asks, remembers, and can refuse | The harness idea holds |
+| 4. plastermon and rules | A person reviews what is new in plastermon, and plaster remembers and can refuse | The harness idea holds |
 | 5. Dry run | A container whose writes and network calls are simulated | The loop from the seeds is complete |
 
 Milestone 1 is written as issues. Later milestones are written when the one before them ends, because each depends on what the last one found.
@@ -123,6 +142,7 @@ Milestone 1 is written as issues. Later milestones are written when the one befo
 - Can `execve`'s argument list be built in Blood, or does that one call stay in C?
 - Does the watcher survive under the engine's helper process as expected?
 - Do the two watching mechanisms behave the same on a real container with several mounts, and on ARM?
-- Where does a person answer plaster's questions, and how does the answer come back?
+- What form plastermon takes, and the protocol between it and plaster.
+- Who may connect to plaster's socket.
 - Which TLS does plaster use to reach a remote collector?
 - How does plaster behave on ARM Linux, where Blood is less tested?

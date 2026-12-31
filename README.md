@@ -49,7 +49,7 @@ Over time the rules describe what the app needs. That is telemetry on day one, a
 - [ ] **Milestone 1:** prove that Blood can make the Linux kernel calls plaster depends on.
 - [ ] A minimal OCI runtime that can start a container under Docker.
 - [ ] Observe mode: a readable report of what a container did.
-- [ ] Rules, then manual and auto modes.
+- [ ] plastermon, a separate program where a person reviews what is new and answers plaster, and rules.
 
 The roadmap will change as we learn what Blood can do.
 

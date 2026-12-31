@@ -66,7 +66,7 @@ The same harness that supervises an app can supervise an AI agent. An agent is a
 - Which actions count as red flags by default.
 - The format of the rule file, and whether it travels with the image.
 - ~~Which kernel mechanism does the watching, and whether Blood can drive it.~~ Decided: fanotify for files and seccomp notification for the network, both driven from Blood. See [decision 5](decisions/0005-watch-with-fanotify-and-seccomp-notification.md).
-- Where a person answers plaster's questions.
+- ~~Where a person answers plaster's questions.~~ Decided: in plastermon, a separate program. See [decision 8](decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md).
 
 ## A note on the name
 
