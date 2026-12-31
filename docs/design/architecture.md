@@ -168,9 +168,10 @@ plastermon works on the same machine first. A person elsewhere can already reach
 | Who writes host rules | plaster, when plastermon sends an answer | [Decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md) |
 | How a file changes | A rule is added at the end, or a whole rule is deleted. Never rewritten | Decision 11 |
 | A file that cannot be read | The container does not start | Decision 11 |
-| A rule's keys | `container`, `action`, `target`, `verdict` | Proposed in [the patterns report](../reports/2026-12-rule-patterns.md) |
-| Patterns | For files: an exact path, `*` inside one name, `/**` for a folder and everything under it. For the network: an exact address and port, any port, an address range, any address | Proposed in the same report |
-| When rules disagree | A refusal wins | Proposed in decision 10 and the patterns report |
+| A rule's keys | `container`, `action`, `target`, `verdict` | [Decision 13](../decisions/0013-rule-keys-and-patterns.md) |
+| Patterns | For files: an exact path, `*` inside one name, `/**` for a folder and everything under it. For the network: an exact address and port, any port, an address range, any address | Decision 13 |
+| When rules disagree | A refusal wins | Decision 13 |
+| How wide a new rule is | The person picks in plastermon. Nothing widens by itself | Decision 13 |
 
 plaster sees network addresses, not names, because that is what the kernel reports. A rule cannot name a website.
 
@@ -217,6 +218,7 @@ Answered since version 3:
 
 - `execve`'s argument list can be built in Blood. No C is needed.
 - The protocol's shape is known and has run. Only the message names are open.
+- A rule's keys and patterns are decided ([decision 13](../decisions/0013-rule-keys-and-patterns.md)).
 
 Still open:
 
@@ -224,7 +226,6 @@ Still open:
 - Do the two watching mechanisms behave the same on a real container, whose root folder Docker builds from layers, and on ARM?
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?
-- The owner's decision on rule keys and patterns.
 - How a container is matched to its project's rules, and whether rules travel inside the image.
 - The names of the protocol's messages; what plastermon does when plaster goes away and comes back; more than one plastermon at once.
 - Whether plaster refuses a connection to its socket from another user, or only records who it was.

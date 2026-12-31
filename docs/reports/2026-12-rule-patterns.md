@@ -1,6 +1,6 @@
 # Patterns in rules
 
-Report, 31 December 2026. By the architect. Status: a design proposal with a tested example. Nothing here is decided.
+Report, 31 December 2026. By the architect. Status: a design proposal with a tested example. The owner accepted the proposal the same day, as [decision 13](../decisions/0013-rule-keys-and-patterns.md).
 
 ## Question
 
@@ -68,7 +68,7 @@ The 12 things were: one call to a payment provider, three database connections i
 
 ## Proposal for the owner
 
-Each is the architect's suggestion.
+Each was the architect's suggestion, and the owner accepted all four as [decision 13](../decisions/0013-rule-keys-and-patterns.md).
 
 1. **A rule has four keys**: `container`, `action`, `target`, `verdict`. `action` is `connect`, `open` or `exec`. `verdict` is `allow` or `refuse`.
 2. **The pattern forms above**, and no others for now.
