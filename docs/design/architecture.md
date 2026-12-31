@@ -123,5 +123,6 @@ Milestone 1 is written as issues. Later milestones are written when the one befo
 - Can `execve`'s argument list be built in Blood, or does that one call stay in C?
 - Does the watcher survive under the engine's helper process as expected?
 - Do the two watching mechanisms behave the same on a real container with several mounts, and on ARM?
-- In production, with no rule and nobody to ask: let it through, or block it? This is the manifesto's open decision, and it belongs to the owner.
+- Where does a person answer plaster's questions, and how does the answer come back?
+- Which TLS does plaster use to reach a remote collector?
 - How does plaster behave on ARM Linux, where Blood is less tested?

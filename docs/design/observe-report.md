@@ -69,7 +69,7 @@ Nobody watches plaster's own output. Docker's engine starts it in the background
 |---|---|---|
 | The record, a file on the host | Everything below | The default. Needs no setup |
 | `plaster report` on the console | Someone logged into the host | Planned for milestone 3 |
-| OpenTelemetry export | Devops, in the tools they already use, such as Grafana | Recommended next. See [the report](../reports/2026-12-opentelemetry-from-blood.md) |
+| OpenTelemetry export | Devops, in the tools they already use, such as Grafana | Decided. See [decision 6](../decisions/0006-report-through-opentelemetry.md) |
 | A comment on a pull request | The developer | Later |
 | An AI agent reading the record | The AI-native direction | Later |
 
@@ -93,7 +93,7 @@ Two of these have not been tried yet: telling a read from a write in a fanotify 
 ## Open questions
 
 - Where the record of a run is kept, and for how long.
-- Whether OpenTelemetry export is adopted. The owner raised it and a first test worked; it is not yet a decision.
+- Which TLS plaster uses to reach a remote collector. See [decision 6](../decisions/0006-report-through-opentelemetry.md).
 - How a question in manual mode reaches a person, and how the answer comes back.
 - How a container is named across runs, so that "last time" means something. Docker gives each run a new ID.
 - Whether to show names for addresses.

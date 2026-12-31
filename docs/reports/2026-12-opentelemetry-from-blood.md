@@ -1,6 +1,6 @@
 # Reporting through OpenTelemetry from Blood
 
-Report, 31 December 2026. By the architect. Status: what was read and what was run. It recommends a direction and does not decide it.
+Report, 31 December 2026. By the architect. Status: what was read and what was run. The owner's decision that followed is [decision 6](../decisions/0006-report-through-opentelemetry.md), which differs from this report in allowing remote collectors.
 
 ## Question
 
