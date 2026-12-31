@@ -14,8 +14,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`report-through-opentelemetry`](report-through-opentelemetry/) | Sends a log record and a trace span in the OpenTelemetry standard to a receiver on the same machine |
 | [`service-and-surface`](service-and-surface/) | Two programs, a stand-in for plaster and one for plastermon, that talk JSON-RPC over a local socket |
 | [`review-screen`](review-screen/) | A terminal screen that lists what is waiting for an answer, with buttons to answer it |
+| [`rules-in-toml`](rules-in-toml/) | Reads a rule file in TOML, decides from it, and adds a rule while keeping a person's comments |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), and the last two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), and the last to [the rule file report](../docs/reports/2026-12-rules-in-toml.md).
 
 ## Running them
 
@@ -332,6 +333,58 @@ assert app.contains("-> always allow")
 ### A package you name in code must be in `deps`
 
 `review-screen` uses `tui`, which is built on `terminal` and `ui.tokens`. Because `main.blood` names those two itself (`terminal.KEY_ENTER`, `ui.tokens.Theme.Dark`), they must be listed in `deps` as well. Blood 0.0.28's own first-program text for `tui` leaves them out, and `blood check` says exactly what to add.
+
+## More, from the rule file example
+
+`rules-in-toml` needs no root and runs anywhere with `blood run`.
+
+### A block of text starts on the line after `"""`
+
+```blood
+const SAMPLE: str = """
+# Rules for the web-api container.
+[[rule]]
+container = "web-api"
+"""
+```
+
+Three quotes open a block string. Its text begins on the next line, and Blood refuses text on the same line as the opening quotes.
+
+### A missing value has a fallback with `??`
+
+```blood
+for item in doc.get_array("rule") ?? [] {
+    let target = item.get_str("target") ?? ""
+```
+
+`get_str` returns an `Option`: a value, or nothing. `??` supplies what to use when there is nothing.
+
+### An enum names every possible answer
+
+```blood
+@derive(Copy, std.Eq)
+enum Verdict { Allow, Refuse, Ask }
+```
+
+`decide` returns a `Verdict`, and a `match` on it must cover all three. If plaster ever gains a fourth answer, the compiler points at every place that has to handle it.
+
+### A value given away is gone
+
+```blood
+let grown = add(SAMPLE, Rule { target: odd.clone(), ... })?
+assert rules[2].target == odd
+```
+
+Putting `odd` into the struct moves it there, and the compiler refuses a later use of `odd`. `.clone()` makes a copy to give away. This is the same ownership rule that made the socket example close its socket.
+
+### Let the package do the quoting
+
+```blood
+let grown = "${text.trim_end()}\n\n[[rule]]\n"
+let a = toml.set_string_with(grown, "rule[${at}].container", rule.container, toml.Spec.V1_1)?
+```
+
+The example never builds `target = "..."` by joining text. It hands the value to the `toml` package, which escapes it. The test "a target with a quote in it cannot break the file" tries to smuggle a second `verdict` line in through a file name, and fails to.
 
 ## When Blood is upgraded
 

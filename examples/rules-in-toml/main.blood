@@ -1,0 +1,138 @@
+/// A rule file in TOML: read it, decide from it, and add a rule to it without losing the
+/// comments a person wrote. The file's shape here is a trial, not plaster's decided format.
+namespace rules
+
+/// A stand-in for a project's rule file. A block string starts on the line after `"""`.
+const SAMPLE: str = """
+# Rules for the web-api container.
+# Reviewed by the team. Edit by hand, or let plastermon add to it.
+
+[[rule]]
+container = "web-api"
+action = "connect"
+target = "203.0.113.40:443"   # the payment provider
+verdict = "allow"
+
+[[rule]]
+container = "web-api"
+action = "open"
+target = "/etc/shadow"        # never, whatever the app says
+verdict = "refuse"
+"""
+
+struct Rule {
+    container: str
+    action: str
+    target: str
+    verdict: str
+}
+
+/// What plaster does about something a container tries.
+@derive(Copy, std.Eq)
+enum Verdict { Allow, Refuse, Ask }
+
+/// Turns the file's text into rules. A rule with a missing key is skipped here; plaster
+/// itself would refuse the whole file and say which line.
+fn read(text: str) -> Vec<Rule> fails { toml.Error } {
+    let doc = toml.parse(text)?
+    let out: Vec<Rule> = []
+    for item in doc.get_array("rule") ?? [] {
+        let container = item.get_str("container") ?? ""
+        let action = item.get_str("action") ?? ""
+        let target = item.get_str("target") ?? ""
+        let verdict = item.get_str("verdict") ?? ""
+        if container != "" && action != "" && target != "" && verdict != "" {
+            out.push(Rule { container: container, action: action, target: target, verdict: verdict })
+        }
+    }
+    out
+}
+
+/// Pure: no file, no kernel, no clock. A refusal wins over an allow, and no rule means ask.
+fn decide(rules: Vec<Rule>, container: str, action: str, target: str) -> Verdict {
+    let found: Verdict = .Ask
+    for r in rules {
+        if r.container == container && r.action == action && r.target == target {
+            if r.verdict == "refuse" { return .Refuse }
+            if r.verdict == "allow" { found = .Allow }
+        }
+    }
+    found
+}
+
+/// Adds one rule at the end, the way an "always allow" answer would.
+///
+/// Blood's `toml` package edits values in place but will not append to a list of tables, so
+/// this adds the `[[rule]]` header as text and lets the package write the values. That way
+/// the package does the quoting, and a target with a `"` in it cannot break the file.
+fn add(text: str, rule: Rule) -> str fails { toml.Error, toml.EditError } {
+    let at = read_count(text)?
+    let grown = "${text.trim_end()}\n\n[[rule]]\n"
+    let a = toml.set_string_with(grown, "rule[${at}].container", rule.container, toml.Spec.V1_1)?
+    let b = toml.set_string_with(a, "rule[${at}].action", rule.action, toml.Spec.V1_1)?
+    let c = toml.set_string_with(b, "rule[${at}].target", rule.target, toml.Spec.V1_1)?
+    toml.set_string_with(c, "rule[${at}].verdict", rule.verdict, toml.Spec.V1_1)?
+}
+
+fn read_count(text: str) -> u64 fails { toml.Error } {
+    (toml.parse(text)?.get_array("rule") ?? []).len()
+}
+
+fn word(v: Verdict) -> str {
+    match v {
+        .Allow => "allow",
+        .Refuse => "refuse",
+        .Ask => "no rule, so ask",
+    }
+}
+
+fn demo() needs { std.sys.Stdio } fails { std.sys.IoError, toml.Error, toml.EditError } {
+    let rules = read(SAMPLE)?
+    std.sys.Stdio.write_out("read ${rules.len()} rules\n")?
+    std.sys.Stdio.write_out("connect to 203.0.113.40:443 -> ${word(decide(rules, "web-api", "connect", "203.0.113.40:443"))}\n")?
+    std.sys.Stdio.write_out("open /etc/shadow            -> ${word(decide(rules, "web-api", "open", "/etc/shadow"))}\n")?
+    std.sys.Stdio.write_out("connect to 198.51.100.7:53  -> ${word(decide(rules, "web-api", "connect", "198.51.100.7:53"))}\n")?
+
+    std.sys.Stdio.write_out("\nthe person answers \"always allow\". The file is now:\n")?
+    let grown = add(SAMPLE, Rule { container: "web-api", action: "connect", target: "198.51.100.7:53", verdict: "allow" })?
+    std.sys.Stdio.write_out(grown)?
+    let again = read(grown)?
+    std.sys.Stdio.write_out("\nconnect to 198.51.100.7:53  -> ${word(decide(again, "web-api", "connect", "198.51.100.7:53"))}\n")?
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let _ = demo() catch { _ => { let _ = std.sys.Stdio.write_out("stopped: the rule file could not be read or changed\n") catch { _ => () } } }
+    }
+}
+
+test "a refusal wins over an allow for the same thing" {
+    let rules: Vec<Rule> = [
+        Rule { container: "c", action: "open", target: "/x", verdict: "allow" },
+        Rule { container: "c", action: "open", target: "/x", verdict: "refuse" },
+    ]
+    assert decide(rules, "c", "open", "/x") == .Refuse
+    assert decide(rules, "c", "open", "/y") == .Ask
+}
+
+test "adding a rule keeps every comment" {
+    let grown = add(SAMPLE, Rule { container: "web-api", action: "connect", target: "198.51.100.7:53", verdict: "allow" })?
+    assert grown.contains("# Reviewed by the team.")
+    assert grown.contains("# the payment provider")
+    assert grown.contains("# never, whatever the app says")
+    assert read(grown)?.len() == 3
+}
+
+test "a target with a quote in it cannot break the file" {
+    let odd = "/tmp/a\"b\nverdict = \"allow"
+    let grown = add(SAMPLE, Rule { container: "web-api", action: "open", target: odd.clone(), verdict: "refuse" })?
+    let rules = read(grown)?
+    assert rules.len() == 3
+    assert rules[2].target == odd
+    assert rules[2].verdict == "refuse"
+}
+
+test "a broken file is refused, with the line" {
+    let r: Result<Vec<Rule>, toml.Error> = try read("[[rule]]\ncontainer = web-api\n")
+    assert r is .Err(e) && e.line == 2
+}
