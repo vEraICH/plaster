@@ -44,7 +44,7 @@ plaster is one Blood package, in a workspace, that builds one binary. Inside it,
 | `launch` | The create and start sequence: namespaces, root folder, identity, then the app | Through `kernel` |
 | `cgroup` | Writes resource limits | Files only |
 | `watch` | The watcher process | Through `kernel` |
-| `rules` | The rule file, and deciding whether an action is covered by a rule | No |
+| `rules` | Reads the project's rules and the host's rules, and decides whether an action is covered ([decision 10](../decisions/0010-rules-live-in-the-project-and-on-the-host.md)) | Files only |
 | `record` | Writes what the watcher saw to a file, and exports it through OpenTelemetry | Files and network |
 | `serve` | Answers plastermon over a local socket: the record, what is new, and questions waiting for an answer | Socket only |
 

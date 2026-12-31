@@ -30,7 +30,7 @@
 
 ## Still open
 
-The first two points below were settled the same day by [decision 9](0009-plastermon-lives-here-and-has-two-forms.md).
+The first two points below were settled the same day by [decision 9](0009-plastermon-lives-here-and-has-two-forms.md), and where a rule is written by [decision 10](0010-rules-live-in-the-project-and-on-the-host.md).
 
 - Whether plastermon is a terminal program, a local web page, or both.
 - Whether it lives in this repository or its own.
