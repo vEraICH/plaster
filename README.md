@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/plaster.svg" alt="plaster" width="160">
+<img src="assets/brand/mark.svg" alt="plaster" width="160">
 
 # plaster
 
