@@ -1,6 +1,6 @@
 # System overview
 
-Approved by the owner on 31 December 2026. It shows the design as decided up to [decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md). Almost nothing here is built yet: plaster prints its version and no more.
+Approved by the owner on 31 December 2026. It shows the design as decided up to [decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md). This is the design. Almost none of it is built: plaster prints its version and reports what the kernel allows, and no more.
 
 This page is the source. When the design changes, change the diagram source and the tables here first, then redraw the two pictures: [`assets/system-overview.svg`](../assets/system-overview.svg), shown below, and [`assets/system-overview.pdf`](../assets/system-overview.pdf), which adds the reading notes.
 
