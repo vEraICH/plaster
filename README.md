@@ -61,6 +61,10 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 Design and direction are set by the owner together with an AI architect. Implementation is done by AI agents working from GitHub issues, and every change goes through a pull request. The reasoning behind the project is in the [manifesto](docs/manifesto.md), and the rest of the documentation is indexed in [`docs/`](docs/README.md).
 
+## Contributing
+
+plaster is experimental. Issues are welcome: ideas, use cases, corrections. Pull requests from outside are not accepted yet. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 MIT

@@ -1,17 +1,29 @@
 # plaster docs
 
-For people and agents working on plaster itself. To learn what plaster is, start with the [project README](../README.md).
+For people and agents working on plaster itself. To learn what plaster is, start with the [project README](../README.md). The rules for working here are in [AGENTS.md](../AGENTS.md).
 
 | Page | Covers |
 | --- | --- |
 | [`manifesto.md`](manifesto.md) | Why plaster exists, what it is and is not, what we believe, and the decisions still open |
-| [`working-agreement.md`](working-agreement.md) | Roles, how issues and pull requests flow, how risk is decided, and which machine does what |
-| [`seeds.md`](seeds.md) | The four ideas the project grew from, and how three of them became the permission harness |
-| [`competitors.md`](competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
+| [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
+| [`decisions/`](decisions/) | Numbered records of decisions that have been made, one page each |
+| [`design/seeds.md`](design/seeds.md) | The four ideas the project grew from, and how three of them became the permission harness |
+| [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
+
+## Folders
+
+| Folder | Holds | File names |
+| --- | --- | --- |
+| `decisions/` | What was decided, why, and what was not tried | `0001-short-name.md`, numbered in order |
+| `design/` | How something is meant to work, before and while it is built | `short-name.md` |
+| `research/` | Input for a design: what others do, what was read. Not a decision | `YYYY-MM-DD-short-name.md` |
+| `reports/` | What happened when something was run or tested | `YYYY-MM-short-name.md` |
+
+`reports/` is created when the first report is written.
 
 ## Conventions
 
 - File names are lowercase with hyphens.
-- Each page states its status in its first lines: `normative` (follow it), `approved` (agreed direction), `living notes` or `research snapshot` (context, may be out of date).
-- When a decision changes, change the page in the same pull request as the work it affects.
+- Each page says what it is in its first lines: a status, or a date and who decided.
+- When a decision changes, add a new decision page. Do not rewrite an old one.
 - The product name is always written `plaster`, in lowercase.
