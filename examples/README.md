@@ -14,8 +14,12 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`report-through-opentelemetry`](report-through-opentelemetry/) | Sends a log record and a trace span in the OpenTelemetry standard to a receiver on the same machine |
 | [`service-and-surface`](service-and-surface/) | Two programs, a stand-in for plaster and one for plastermon, that talk JSON-RPC over a local socket |
 | [`review-screen`](review-screen/) | A terminal screen that lists what is waiting for an answer, with buttons to answer it |
+| [`rules-in-toml`](rules-in-toml/) | Reads a rule file in TOML, decides from it, and adds a rule while keeping a person's comments |
+| [`plastermon-sketch`](plastermon-sketch/) | The earlier pieces joined: a terminal screen fed by a service over a socket, with new questions arriving while it is open |
+| [`rule-patterns`](rule-patterns/) | Matches a rule against folders, kinds of file and ranges of network addresses, and counts how many questions patterns save |
+| [`container-in-blood`](container-in-blood/) | A whole container from Blood with no C: namespaces, its own root folder, a program started with arguments, and a report of the files it touched |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), and the last two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), and the last to [the container report](../docs/reports/2026-12-container-in-blood.md).
 
 ## Running them
 
@@ -65,7 +69,7 @@ ffi: Ffi {
 }
 ```
 
-If the code calls a C function that is not in `symbols`, `blood check` refuses it. So one glance at `package.blood` shows everything a program can reach outside Blood.
+If the code calls a C function that is not in `symbols`, the build refuses it: `blood build` and `blood run` stop and name the function. `blood check` alone does not catch it, so build before saying a change works. One glance at `package.blood` still shows everything a program can reach outside Blood.
 
 ### C functions are declared as a service
 
@@ -333,6 +337,243 @@ assert app.contains("-> always allow")
 
 `review-screen` uses `tui`, which is built on `terminal` and `ui.tokens`. Because `main.blood` names those two itself (`terminal.KEY_ENTER`, `ui.tokens.Theme.Dark`), they must be listed in `deps` as well. Blood 0.0.28's own first-program text for `tui` leaves them out, and `blood check` says exactly what to add.
 
+## More, from the rule file example
+
+`rules-in-toml` needs no root and runs anywhere with `blood run`.
+
+### A block of text starts on the line after `"""`
+
+```blood
+const SAMPLE: str = """
+# Rules for the web-api container.
+[[rule]]
+container = "web-api"
+"""
+```
+
+Three quotes open a block string. Its text begins on the next line, and Blood refuses text on the same line as the opening quotes.
+
+### A missing value has a fallback with `??`
+
+```blood
+for item in doc.get_array("rule") ?? [] {
+    let target = item.get_str("target") ?? ""
+```
+
+`get_str` returns an `Option`: a value, or nothing. `??` supplies what to use when there is nothing.
+
+### An enum names every possible answer
+
+```blood
+@derive(Copy, std.Eq)
+enum Verdict { Allow, Refuse, Ask }
+```
+
+`decide` returns a `Verdict`, and a `match` on it must cover all three. If plaster ever gains a fourth answer, the compiler points at every place that has to handle it.
+
+### A value given away is gone
+
+```blood
+let grown = add(SAMPLE, Rule { target: odd.clone(), ... })?
+assert rules[2].target == odd
+```
+
+Putting `odd` into the struct moves it there, and the compiler refuses a later use of `odd`. `.clone()` makes a copy to give away. This is the same ownership rule that made the socket example close its socket.
+
+### Let the package do the quoting
+
+```blood
+let grown = "${text.trim_end()}\n\n[[rule]]\n"
+let a = toml.set_string_with(grown, "rule[${at}].container", rule.container, toml.Spec.V1_1)?
+```
+
+The example never builds `target = "..."` by joining text. It hands the value to the `toml` package, which escapes it. The test "a target with a quote in it cannot break the file" tries to smuggle a second `verdict` line in through a file name, and fails to.
+
+## More, from the plastermon sketch
+
+`plastermon-sketch` needs no root. It uses two terminals:
+
+```sh
+cd examples/plastermon-sketch
+blood run sketch.service.main     # first terminal: waits for a monitor
+blood run sketch.monitor.main     # second terminal: the screen. Tab, Enter, q
+```
+
+After a couple of seconds the service pushes a notice and a third item appears on the screen by itself. Or let `drive.py` play the person: build both programs with `blood build`, then run `python3 drive.py <service> <monitor>`.
+
+It writes two files under `/tmp`: the socket, which the service removes, and `plaster-sketch-rules.toml`, which it leaves for you to read.
+
+### Two things can run at once
+
+```blood
+scope {
+    let task = fork {
+        ... talk to the service ...
+    }
+    status = tui.run(...)
+    answers.close()
+    let _ = std.tasks.Task.join(move task)
+}
+```
+
+`fork` starts a task that runs alongside the code after it. `scope` is a fence: nothing started inside can outlive it, so the program cannot leave a stray task behind. `join` waits for the task to finish.
+
+### Tasks talk through channels
+
+```blood
+let events = std.sync.Channel.new<Event>(64)
+let _ = events.send(Event.Answer(sketch.Decision { id: id, verdict: "refuse" }))
+match events.recv()? { ... }
+```
+
+A channel is a queue with a sender at one end and a receiver at the other. The tasks share no data. `recv` sleeps until a message arrives, so nothing here runs on a timer.
+
+### One queue for everything that can wake a task
+
+```blood
+enum Event {
+    Answer(sketch.Decision),
+    Line(str),
+    Gone,
+}
+```
+
+The carrier task has two things to wait for: an answer from the screen, and a line from the service. A task can only sleep on one queue, so both are put into one, as variants of one enum. The screen sends `Answer`, the reader task sends `Line`, and the carrier's `match` handles whichever comes first.
+
+### A reply is just another line
+
+The carrier never sends a request and then waits for its reply. It sends, and goes back to sleep. The reply arrives later as a `Line`, the same way a pushed notice does:
+
+```blood
+.Line(text) => match jsonrpc.parse_message(text)? {
+    .Notification { notification } => ...   // plaster pushed: something changed
+    .Response { response } => ...           // the answer to something we asked
+```
+
+That is what lets the service speak first. A notification is a message with no id, so no reply is expected.
+
+### One owner for each direction of the socket
+
+The reader task is the only one that reads the socket, and the carrier is the only one that writes to it. The screen touches neither, so a slow or dead service cannot freeze it: the screen just shows "lost the connection to plaster".
+
+### Send first, then wake
+
+```blood
+let _ = inbox.send(Msg.Arrived)
+let _ = waker.wake()
+```
+
+The screen sleeps until a key is pressed. `waker.wake()` is how a task taps it on the shoulder. The message goes in before the wake, so the screen always finds something when it looks.
+
+### Stopping: close a queue, cancel a wait
+
+```blood
+events.close()
+std.tasks.Task.cancel(move reader)
+let _ = std.tasks.Task.join(move carrier)
+```
+
+When the person quits, closing the queue makes the carrier's `recv` fail, which ends its loop. The reader is asleep inside the socket, where a closed queue cannot reach it, so it is cancelled.
+
+### A linear value cannot hide inside an ordinary one
+
+A channel is linear, like a socket: it must be released. Blood refused to let the service's request handler hold one as a field, because the `jsonrpc` server needs a handler it is free to drop. So the channel stays outside, and the service's loop moves new items across before each request.
+
+## More, from the rule patterns example
+
+`rule-patterns` needs nothing: no root, no other package, no file. Run it with `blood run`.
+
+### A package with no dependencies can touch nothing
+
+Its `package.blood` has no `deps` and no `ffi`. Every function except `main` has no `needs`. So the whole matching logic is provably unable to read a file, open a socket or call C. For the code that decides what a container may do, that is worth having.
+
+### Text is compared as bytes when you need to walk it
+
+```blood
+let p = std.bytes.of_str(pattern)
+if p[pi] == '*' { ... }
+```
+
+Blood will not let you index a `str` by position, because one character can be several bytes. `std.bytes.of_str` gives the bytes, which can be indexed and compared with a character like `'*'`.
+
+### A slice of text
+
+```blood
+let folder = pattern[0..pattern.len() - 3]
+```
+
+`text[a..b]` is the part from position `a` up to, not including, `b`.
+
+### `catch` can leave the function
+
+```blood
+let base = address_number(range[0]) catch { _ => return false }
+```
+
+If the pattern cannot be read, the function answers "no match" at once. A pattern that cannot be understood must never be treated as "matches everything".
+
+### Shifting bits to compare address ranges
+
+```blood
+(base >> (32 - bits)) == (addr >> (32 - bits))
+```
+
+`10.0.0.0/8` means "the first 8 bits must be the same". An address is 32 bits, so shifting both numbers right by 24 leaves only those first 8 to compare.
+
+## More, from the container example
+
+`container-in-blood` needs Linux and root. It is the closest example to plaster itself.
+
+```sh
+cd examples/container-in-blood
+./prepare.sh      # builds the container's root folder under /tmp/plaster-box
+blood run
+./cleanup.sh      # removes it
+```
+
+Three files matter. `main.blood` is the runtime. `inside.c` is the app that runs in the container; it is C only because it stands for somebody else's program. `prepare.sh` builds the root folder, which in real life Docker does by unpacking an image.
+
+### No shim: every kernel call is declared in Blood
+
+Earlier examples kept a `shim.c` for the awkward calls. This one has none. Its `package.blood` lists fifteen libc functions and no `c_sources`.
+
+### C's "nothing here" is `.None`
+
+```blood
+fn mount(source: Option<std.ffi.CStr>, target: std.ffi.CStr, kind: Option<std.ffi.CStr>, flags: u64, data: Option<std.ffi.CStr>) -> i32 fails { std.os.Errno } = "mount"
+Kernel.mount(.None, c"/", .None, PRIVATE_EVERYWHERE, .None)?
+```
+
+C code passes NULL to mean "no value". Blood has no NULL. A parameter that may be empty is an `Option`, and the call says `.None` or `.Some(x)`.
+
+### A list as a bare pointer
+
+```blood
+fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
+```
+
+A list normally reaches C as two values, a pointer and a length. `@ptr` sends the pointer alone, which is what C's argument table wants: a row of pointers ending in zero. `c_table` builds that row.
+
+### Text made at run time needs an arena to become a C string
+
+```blood
+table.push(std.ffi.CStr.from_str(word)?.as_ptr())
+```
+
+`c"..."` only works for text written in the source. For text made while running, `CStr.from_str` copies it into an *arena*, a block of memory that is freed all at once when its scope ends. That is why these functions say `needs { std.mem.Arena }`, and why `main` provides one.
+
+### A call libc does not name
+
+```blood
+fn pivot_root(number: i64, ...new_root: std.ffi.CStr, put_old: std.ffi.CStr) -> i64 fails { std.os.Errno } = "syscall"
+```
+
+libc has no `pivot_root` function. Its `syscall` function reaches any kernel call by number. The number differs between kinds of processor: 155 on x86-64, 41 on ARM.
+
+### The order that makes a container
+
+Read `run` and `become_the_app` top to bottom. The order is the lesson: start the watch, make new namespaces, fork, and then in the child make the mounts private, swap the root, set the hostname, and become the app.
+
 ## When Blood is upgraded
 
 The examples are the upgrade guide. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
@@ -343,6 +584,8 @@ For each example, on the new version:
 2. Run what the last row of its **Checked** table says was run.
 3. Add a row at the top of the table: the date, the new version, the machine, and the result.
 4. If something broke, the row says what the compiler refused and what the fix was, and the fix goes in the same pull request. If the lesson in this guide changed, fix the guide too.
+
+Blood ships its own upgrade notes with each version: run `blood guide upgrading`, or read `docs/guide/upgrading.md` in the Blood repository. Read them before step 1.
 
 Old rows stay. Read top to bottom, a table is that example's history across Blood versions, and the rows that say "broke" are the list of breaking changes plaster has to follow.
 

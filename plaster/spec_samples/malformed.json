@@ -1,0 +1,4 @@
+{
+	"ociVersion": "1.3.0",
+	"process": {
+		"args": ["sh"

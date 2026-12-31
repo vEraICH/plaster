@@ -1,0 +1,214 @@
+namespace plaster.kernel
+
+/// One call made to the fake.
+@derive(std.Eq, std.Show)
+pub enum Call {
+    Unshare { flags: i32 },
+    Fork,
+    Execve { path: str, args: Vec<str>, env: Vec<str> },
+    Waitpid { pid: i32 },
+    Exit { code: u8 },
+    Sethostname { name: str },
+    Getpid,
+    Geteuid,
+}
+
+/// What the fake answers.
+@derive(Copy)
+pub struct Answers {
+    pub unshare: Option<std.os.Errno>,
+    /// 0 plays the child, and any other number plays the parent.
+    pub fork: Result<i32, std.os.Errno>,
+    /// `.None` plays a program that was started, although the fake then returns.
+    pub execve: Option<std.os.Errno>,
+    pub waitpid: Result<Ending, std.os.Errno>,
+    /// 0 plays root, and any other number plays an ordinary user.
+    pub geteuid: u32,
+}
+
+/// Lets a test read what was called, in order.
+pub service Calls {
+    fn made() -> Vec<Call>;
+}
+
+/// A kernel that touches nothing: it records each call and gives back `answers`.
+pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
+    let log: std.sync.Shared<std.sync.Mutex<Vec<Call>>> = std.sync.Shared.new_mutex<Vec<Call>>([])
+    fn unshare(flags: i32) fails { std.os.Errno } {
+        record(log, .Unshare { flags })
+        if answers.unshare is .Some(error) { fail error }
+    }
+    fn fork() -> i32 fails { std.os.Errno } {
+        record(log, .Fork)
+        answers.fork?
+    }
+    fn execve(path: str, args: Vec<str>, env: Vec<str>) fails { std.os.Errno } {
+        record(log, .Execve { path: path.clone(), args: args.clone(), env: env.clone() })
+        if answers.execve is .Some(error) { fail error }
+    }
+    fn waitpid(pid: i32) -> Ending fails { std.os.Errno } {
+        record(log, .Waitpid { pid })
+        answers.waitpid?
+    }
+    fn exit(code: u8) { record(log, .Exit { code }) }
+    fn sethostname(name: str) fails { std.os.Errno } { record(log, .Sethostname { name: name.clone() }) }
+    fn getpid() -> i32 {
+        record(log, .Getpid)
+        1
+    }
+    fn geteuid() -> u32 {
+        record(log, .Geteuid)
+        answers.geteuid
+    }
+    fn made() -> Vec<Call> { std.sync.Shared.with_mutex(log) { mut calls => calls.clone() } }
+}
+
+priv fn record(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, move call: Call) {
+    std.sync.Shared.with_mutex(log) { mut calls => calls.push(call) }
+}
+
+/// A kernel that allows everything, seen from the parent, as root.
+pub fn allowing() -> Answers {
+    Answers { unshare: .None, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), geteuid: 0 }
+}
+
+/// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
+/// kernel call that needs root. Put `@tag("root")` on the same test: the two go together, so that
+/// `blood test --skip-tag root` leaves these tests out and `--tag root` runs only them.
+///
+/// Without root it prints one line that says why, and answers true.
+/// `blood test` hides what a passing test prints, unless it is given `--show-output`.
+pub fn skipped_without_root(name: str) -> bool needs { Kernel, std.sys.Stdio } fails { std.sys.IoError } {
+    if Kernel.geteuid() == 0 { return false }
+    std.sys.Stdio.write_out("skipped: \"${name}\" needs root\n")?
+    true
+}
+
+test "the wait status is read as an exit code or a signal" {
+    assert ending(0) == .Exited { code: 0 }
+    assert ending(256) == .Exited { code: 1 }
+    assert ending(65280) == .Exited { code: 255 }
+    assert ending(9) == .Killed { signal: 9 }
+    // 128 is set when the signal also left a memory dump.
+    assert ending(139) == .Killed { signal: 11 }
+}
+
+test "the fake records every call in order" {
+    provide { Kernel.Fake(allowing()) } {
+        Kernel.unshare(NEW_IPC)?
+        assert Kernel.fork()? == 7
+        Kernel.execve("/bin/app", ["app", "-v"], ["A=1"])?
+        assert Kernel.waitpid(7)? == .Exited { code: 0 }
+        Kernel.sethostname("box")?
+        assert Kernel.getpid() == 1
+        assert Kernel.geteuid() == 0
+        Kernel.exit(3)
+        assert Calls.made() == [
+            .Unshare { flags: NEW_IPC },
+            .Fork,
+            .Execve { path: "/bin/app", args: ["app", "-v"], env: ["A=1"] },
+            .Waitpid { pid: 7 },
+            .Sethostname { name: "box" },
+            .Getpid,
+            .Geteuid,
+            .Exit { code: 3 },
+        ]
+    }
+}
+
+test "a test that needs root is skipped without it, and says so" {
+    let answers = Answers { geteuid: 1000, ..allowing() }
+    provide { Kernel.Fake(answers), std.sys.Stdio.Capture } {
+        assert skipped_without_root("some test")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "skipped: \"some test\" needs root\n"
+        assert Calls.made() == [.Geteuid]
+    }
+}
+
+test "a test that needs root runs as root, and nothing is printed" {
+    provide { Kernel.Fake(allowing()), std.sys.Stdio.Capture } {
+        assert !skipped_without_root("some test")?
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+/// Runs in a forked child: sets a hostname in a new namespace and reads it back. Answers the
+/// child's exit code: 0 when it worked, the kernel's error code when a call was refused, or 255
+/// when the calls passed but did nothing.
+priv fn rename_as_child(parent: i32) -> u8 needs { Kernel, std.sys.Env } {
+    try {
+        Kernel.unshare(NEW_HOSTNAME)?
+        Kernel.sethostname("plaster-test")?
+        if Kernel.getpid() != parent && std.sys.Env.hostname()? == "plaster-test" { 0 } else { 255 }
+    } catch {
+        std.os.Errno { code } => code.to_u8(),
+        std.sys.IoError { .. } => 255,
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "a hostname set in a new namespace does not reach the parent" {
+    provide { Kernel.Live, std.sys.SystemEnv, std.sys.SystemStdio } {
+        if skipped_without_root("a hostname set in a new namespace does not reach the parent")? { return }
+        let before = std.sys.Env.hostname()?
+        assert before != "plaster-test"
+        let parent = Kernel.getpid()
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(rename_as_child(parent)) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+        assert std.sys.Env.hostname()? == before
+    }
+}
+
+/// Runs in a forked child: becomes a shell that exits 0 only if it got exactly these two arguments
+/// and this environment. Answers an exit code only if the shell could not be started: the kernel's
+/// error code, or 255 when the call returned without one.
+priv fn become_checking_shell() -> u8 needs { Kernel } {
+    // `HOME` is set for whoever runs the tests, and must not be passed on.
+    let script = r#"[ $# = 2 ] && [ "$1" = one ] && [ "$2" = "two words" ] && [ "$GREETING" = "hello = there" ] && [ -z "${HOME+set}" ]"#
+    try {
+        Kernel.execve("/bin/sh", ["/bin/sh", "-c", script, "sh", "one", "two words"], ["GREETING=hello = there"])?
+        255
+    } catch { std.os.Errno { code } => code.to_u8() }
+}
+
+@target(os: "linux")
+test "a child becomes a program that gets its arguments and environment" {
+    provide { Kernel.Live } {
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(become_checking_shell()) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+/// The name of the error that `execve` fails with, or nothing if it does not fail.
+priv fn refusal(path: str, args: Vec<str>, env: Vec<str>) -> str needs { Kernel } {
+    try { Kernel.execve(path, args, env)?; "" } catch { error => error.name() }
+}
+
+@target(os: "linux")
+test "a program that does not exist is refused with the kernel's error name" {
+    provide { Kernel.Live } {
+        assert refusal("/no/such/program", ["program"], []) == "ENOENT"
+    }
+}
+
+@target(os: "linux")
+test "a text with a zero byte in it is refused, not cut short" {
+    provide { Kernel.Live } {
+        // Without the check, C would read each of these as the text before the zero byte, and the
+        // answer would be ENOENT.
+        assert refusal("/no/such\0/program", ["program"], []) == "EINVAL"
+        assert refusal("/no/such/program", ["pro\0gram"], []) == "EINVAL"
+        assert refusal("/no/such/program", ["program"], ["A=1\0"]) == "EINVAL"
+    }
+}
+
+test "the table C reads ends in a zero" {
+    provide { std.mem.Arena } {
+        let table = c_table(["a", "b"])?
+        assert table.len() == 3
+        assert table[2] == 0
+    }
+}

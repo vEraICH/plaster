@@ -6,7 +6,11 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | --- | --- |
 | [`manifesto.md`](manifesto.md) | Why plaster exists, what it is and is not, what we believe, and the decisions still open |
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
-| [`assets/plaster.svg`](assets/plaster.svg) | The logo: a plaster with a blood drop as the hole in its pad. One flat red, in the style of the Blood project's logo |
+| [`orchestrator.md`](orchestrator.md) | How the Orchestrator carries out the rules: one pass, the briefs for builders and reviewers, and its first-run check |
+| [`glossary.md`](glossary.md) | The terms these docs use, each explained in one or two plain sentences |
+| [`assets/plaster.svg`](assets/plaster.svg) | The logo: a grey shipping container seen from a corner, with a red plaster on its roof and a blood drop in the plaster's pad. The red and the drawing style follow the Blood project's logo |
+| [`design/system-overview.md`](design/system-overview.md) | One picture of the whole system, as a diagram in text with tables of the parts and connections. Agents read this one |
+| [`assets/system-overview.svg`](assets/system-overview.svg), [`.pdf`](assets/system-overview.pdf) | The same picture as drawn files: the SVG is shown in the overview page, the PDF is sized for a phone and adds reading notes |
 | [`decisions/`](decisions/) | Numbered records of decisions that have been made, one page each |
 | [`design/architecture.md`](design/architecture.md) | Where plaster sits, its processes and parts, how it watches, and the milestones |
 | [`design/observe-report.md`](design/observe-report.md) | A sketch of the report a person reads after a container has run |
@@ -15,6 +19,11 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`reports/2026-12-watching-from-blood.md`](reports/2026-12-watching-from-blood.md) | The kernel's two ways of watching, driven from Blood, and what they cost |
 | [`reports/2026-12-opentelemetry-from-blood.md`](reports/2026-12-opentelemetry-from-blood.md) | Sending plaster-style telemetry in the OpenTelemetry standard, and where its AI conventions stand |
 | [`reports/2026-12-plastermon-from-blood.md`](reports/2026-12-plastermon-from-blood.md) | A service and a surface talking over a local socket, a terminal screen, and the other Blood packages plastermon and the rule file can use |
+| [`reports/2026-12-rules-in-toml.md`](reports/2026-12-rules-in-toml.md) | A rule file in TOML: read, decided from, and added to by a program with a person's comments kept |
+| [`reports/2026-12-plastermon-sketch.md`](reports/2026-12-plastermon-sketch.md) | The screen, the socket and the rule file in one program, with a question arriving while the screen is open |
+| [`reports/2026-12-rule-patterns.md`](reports/2026-12-rule-patterns.md) | Patterns in rules: one rule for a folder or an address range, how many questions that saves, and a proposal |
+| [`reports/2026-12-container-in-blood.md`](reports/2026-12-container-in-blood.md) | A whole container started and watched from Blood with no C, and what that means for milestone 1 |
+| [`reports/2026-12-first-trial-of-the-team.md`](reports/2026-12-first-trial-of-the-team.md) | What happened when the Orchestrator, builders and reviewers first worked on plaster: what worked, what Blood taught them, and what it means for planning |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders

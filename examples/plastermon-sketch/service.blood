@@ -1,0 +1,112 @@
+/// A stand-in for plaster. It holds what is waiting for an answer and serves it to a monitor.
+///
+/// To imitate a container doing something new while a person is watching, a timer adds a
+/// third item after a pause and pushes a notice to the monitor. Nobody asked for that notice:
+/// that is the point (decision 12).
+namespace sketch.service
+
+const PAUSE_BEFORE_THE_NEW_ITEM_MS: i64 = 2500
+
+priv struct Waiting {
+    items: Vec<sketch.Pending>
+    decided: Vec<sketch.Decision>
+}
+
+fn is_decided(h: Waiting, id: u64) -> bool {
+    for d in h.decided {
+        if d.id == id { return true }
+    }
+    false
+}
+
+impl jsonrpc.Handler for Waiting {
+    fn call(mut h: Self, req: jsonrpc.RequestView, mut out: jsonrpc.ResultWriter) fails { jsonrpc.RpcError } {
+        if req.method_eq("pending.list") {
+            let open: Vec<sketch.Pending> = []
+            for item in h.items {
+                if !is_decided(h, item.id) { open.push(item.clone()) }
+            }
+            out.value<Vec<sketch.Pending>>(open)
+            return
+        }
+        if req.method_eq("pending.answer") {
+            let decision: sketch.Decision = req.decode_params<sketch.Decision>()?
+            h.decided.push(move decision)
+            out.bool(true)
+            return
+        }
+        fail jsonrpc.RpcError.method_not_found()
+    }
+
+    fn notify(mut h: Self, req: jsonrpc.RequestView) {}
+}
+
+fn talk(conn: std.os.Fd) needs { std.sys.Net, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let fresh = std.sync.Channel.new<sketch.Pending>(16)
+    let server = jsonrpc.Server.new(Waiting {
+        items: [
+            sketch.Pending { id: 1, container: "web-api", action: "connect", target: "203.0.113.40:443" },
+            sketch.Pending { id: 2, container: "web-api", action: "open", target: "/app/cache/index" },
+        ],
+        decided: [],
+    })
+    let outcome: Result<(), std.sys.IoError> = .Ok(())
+    scope {
+        let timer = fork {
+            std.time.sleep(std.time.millis(PAUSE_BEFORE_THE_NEW_ITEM_MS))
+            let _ = fresh.send(sketch.Pending { id: 3, container: "web-api", action: "connect", target: "198.51.100.7:53" })
+            // A notification is a message with no id: it expects no reply.
+            let note = jsonrpc.encode_notification(jsonrpc.Notification.new("pending.changed")) catch { _ => "" }
+            let _ = sketch.send_message(conn, note) catch { _ => () }
+            0u8
+        }
+        outcome = try answer_requests(conn, mut server, fresh)
+        std.tasks.Task.cancel(move timer)
+    }
+    std.sync.Channel.release(fresh)
+    for d in server.handler().decided {
+        std.sys.Stdio.write_out("service: item ${d.id} -> ${d.verdict}\n")?
+    }
+    if outcome is .Err(e) { fail e }
+}
+
+fn answer_requests(conn: std.os.Fd, mut server: jsonrpc.Server<Waiting>, fresh: std.sync.Channel<sketch.Pending>) needs { std.sys.Net } fails { std.sys.IoError } {
+    loop {
+        let request = sketch.read_message(conn)?
+        if request.is_empty() { break }
+        // Take in anything the timer added before answering. The server owns its handler,
+        // so the handler is taken out, changed, and put back.
+        let arrived: Vec<sketch.Pending> = []
+        if fresh.drain(mut arrived) > 0 {
+            let holder = jsonrpc.Server.into_handler(move server)
+            for item in arrived { holder.items.push(item.clone()) }
+            server = jsonrpc.Server.new(move holder)
+        }
+        if server.handle_bytes(request.view_of()) is .Some(reply) {
+            sketch.send_message(conn, reply.view_of())?
+        }
+    }
+}
+
+fn one_monitor(listener: std.os.Fd) needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("service: waiting for a monitor on ${sketch.SOCKET}\n")?
+    let conn = std.sys.Unix.accept(listener)?
+    let outcome: Result<(), std.sys.IoError> = try talk(conn)
+    std.sys.Net.close(move conn)?
+    if outcome is .Err(e) { fail e }
+}
+
+fn serve() needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.remove(sketch.SOCKET) catch { _ => () }
+    let listener = std.sys.Unix.listen_with_mode(sketch.SOCKET, 8, 0o600u32)?
+    let outcome: Result<(), std.sys.IoError> = try one_monitor(listener)
+    std.sys.Net.close(move listener)?
+    let _ = std.sys.Fs.remove(sketch.SOCKET) catch { _ => () }
+    if outcome is .Err(e) { fail e }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let _ = serve() catch { _ => { let _ = std.sys.Stdio.write_out("service: stopped on an error\n") catch { _ => () } } }
+    }
+}

@@ -64,7 +64,7 @@ The same harness that supervises an app can supervise an AI agent. An agent is a
 
 - ~~In production, with no rule and nobody to ask: let it through, or block it?~~ Decided: a setting per container, letting through by default. See [decision 7](decisions/0007-no-rule-and-nobody-to-ask.md).
 - Which actions count as red flags by default.
-- The format of the rule file, and whether it travels with the image. Where rules live is decided: in the project and on the host. See [decision 10](decisions/0010-rules-live-in-the-project-and-on-the-host.md).
+- Whether the rule file travels with the image. Where rules live is decided: in the project and on the host ([decision 10](decisions/0010-rules-live-in-the-project-and-on-the-host.md)). The format is decided: TOML ([decision 11](decisions/0011-the-rule-file-is-toml.md)), with four keys and a small set of patterns ([decision 13](decisions/0013-rule-keys-and-patterns.md)).
 - ~~Which kernel mechanism does the watching, and whether Blood can drive it.~~ Decided: fanotify for files and seccomp notification for the network, both driven from Blood. See [decision 5](decisions/0005-watch-with-fanotify-and-seccomp-notification.md).
 - ~~Where a person answers plaster's questions.~~ Decided: in plastermon, a separate program. See [decision 8](decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md).
 

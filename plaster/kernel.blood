@@ -1,0 +1,113 @@
+/// The kernel calls plaster makes. This is the only file that declares C functions: other parts
+/// ask for `Kernel`, and tests give them a fake.
+namespace plaster.kernel
+
+/// The Linux kernel, as far as plaster uses it. A refused call fails with the kernel's error code.
+pub service Kernel {
+    /// Moves this process into new namespaces, one for each `NEW_` flag set in `flags`. With
+    /// `NEW_PROCESS`, the children move and this process stays.
+    fn unshare(flags: i32) fails { std.os.Errno };
+    /// Splits this process in two. Answers 0 in the child, and the child's number in the parent.
+    fn fork() -> i32 fails { std.os.Errno };
+    /// Replaces this process with the program at `path`. `args` starts with the program's own name,
+    /// and each entry of `env` is written `NAME=value`. The program gets only what `env` lists.
+    /// `PATH` is not searched. The real kernel returns from this only to fail; a fake may just return.
+    ///
+    /// A zero byte ends a text in C, so any text that holds one is refused with `EINVAL`, not cut short.
+    fn execve(path: str, args: Vec<str>, env: Vec<str>) fails { std.os.Errno };
+    /// Waits for the child `pid` to end and answers how it ended.
+    fn waitpid(pid: i32) -> Ending fails { std.os.Errno };
+    /// Ends this process at once. The real kernel never returns from this; a fake does.
+    fn exit(code: u8);
+    fn sethostname(name: str) fails { std.os.Errno };
+    fn getpid() -> i32;
+    /// The user this process acts as. 0 is root.
+    fn geteuid() -> u32;
+}
+
+/// How a child process ended.
+@derive(Copy, std.Eq, std.Show)
+pub enum Ending {
+    /// It ended by itself, with this exit code.
+    Exited { code: u8 },
+    /// A signal with this number ended it.
+    Killed { signal: u8 },
+}
+
+// Flags for `unshare`, from the Linux header `sched.h`.
+pub const NEW_MOUNT: i32 = 0x00020000     // CLONE_NEWNS
+pub const NEW_HOSTNAME: i32 = 0x04000000  // CLONE_NEWUTS
+pub const NEW_IPC: i32 = 0x08000000       // CLONE_NEWIPC
+pub const NEW_USER: i32 = 0x10000000      // CLONE_NEWUSER
+pub const NEW_PROCESS: i32 = 0x20000000   // CLONE_NEWPID
+pub const NEW_NETWORK: i32 = 0x40000000   // CLONE_NEWNET
+
+/// The real kernel.
+pub layer Kernel.Live = { Libc, Kernel.ThroughLibc }
+
+/// The C functions, all from libc. Each name on the right of `=` is also listed under `ffi` in
+/// `package.blood`. With `fails { std.os.Errno }`, a negative answer becomes a failure.
+priv extern service Libc {
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    /// `@ptr` passes a list as a bare pointer, which is what C's argument table is.
+    fn execve(path: std.ffi.CStr, @ptr args: [u64], @ptr env: [u64]) -> i32 fails { std.os.Errno } = "execve"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn exit(code: i32) = "_exit"
+    fn sethostname(name: [u8]) -> i32 fails { std.os.Errno } = "sethostname"
+    fn getpid() -> i32 = "getpid"
+    fn geteuid() -> u32 = "geteuid"
+}
+
+priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
+    fn unshare(flags: i32) fails { std.os.Errno } {
+        let _ = Libc.unshare(flags)?
+    }
+    fn fork() -> i32 fails { std.os.Errno } {
+        Libc.fork()?
+    }
+    fn execve(path: str, args: Vec<str>, env: Vec<str>) fails { std.os.Errno } {
+        // The arena holds the C copies of every text until the call is over.
+        provide { std.mem.Arena } {
+            let _ = Libc.execve(c_text(path)?, c_table(args)?, c_table(env)?)?
+        }
+    }
+    fn waitpid(pid: i32) -> Ending fails { std.os.Errno } {
+        let status: i32 = 0
+        let _ = Libc.waitpid(pid, mut status, 0)?
+        ending(status)
+    }
+    fn exit(code: u8) {
+        Libc.exit(code.to_i32())
+    }
+    fn sethostname(name: str) fails { std.os.Errno } {
+        let _ = Libc.sethostname(name)?
+    }
+    fn getpid() -> i32 {
+        Libc.getpid()
+    }
+    fn geteuid() -> u32 {
+        Libc.geteuid()
+    }
+}
+
+/// The list C expects: the address of each text, then a zero to mark the end. The addresses are good
+/// only as long as the arena is.
+priv fn c_table(texts: Vec<str>) -> Vec<u64> needs { std.mem.Arena } fails { std.os.Errno } {
+    let table: Vec<u64> = Vec.with_capacity(texts.len() + 1)
+    for text in texts { table.push(c_text(text)?.as_ptr()) }
+    table.push(0)
+    table
+}
+
+/// A copy of `text` in the arena, ended by a zero byte as C expects.
+priv fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { std.os.Errno } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+}
+
+/// Pure: reads the status number `waitpid` fills in. The low 7 bits hold the signal that ended the
+/// child, or 0 if it ended by itself. The next byte up holds the exit code.
+priv fn ending(status: i32) -> Ending {
+    let signal = (status & 0x7f).to_u8()
+    if signal != 0 { .Killed { signal } } else { .Exited { code: ((status >> 8) & 0xff).to_u8() } }
+}

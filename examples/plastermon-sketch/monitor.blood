@@ -1,0 +1,285 @@
+/// A first sketch of plastermon: a terminal screen showing what the service is really holding.
+///
+/// Three things run at once, and none of them runs on a timer:
+///   the screen    draws and takes key presses;
+///   the reader    waits on the socket and passes on every line the service sends;
+///   the carrier   waits for events, from the screen (an answer) or the reader (a line).
+/// The screen never touches the socket, so a slow service can never freeze it.
+namespace sketch.monitor
+
+/// Everything the carrier can be woken by, in one queue.
+enum Event {
+    Answer(sketch.Decision),
+    Line(str),
+    Gone,
+}
+
+/// What can happen to the screen. Copyable, so it is cheap to pass around.
+@derive(Copy)
+enum Msg {
+    Always(u64),
+    Once(u64),
+    Refuse(u64),
+    /// The task has put new items in the arrivals channel.
+    Arrived,
+    /// The task lost the service.
+    Lost,
+}
+
+struct Row {
+    item: sketch.Pending
+    verdict: str
+}
+
+struct State {
+    rows: Vec<Row>
+    lost: bool
+}
+
+fn waiting(s: State) -> u64 {
+    let n: u64 = 0
+    for row in s.rows {
+        if row.verdict == "" { n += 1 }
+    }
+    n
+}
+
+fn draw(s: State, mut v: tui.View<Msg>) {
+    v.col(tui.Box { padding: .all(1) }) { mut v =>
+        v.text("plastermon: ${waiting(s)} waiting for an answer", .{ bold: true })
+        if s.lost { v.text("lost the connection to plaster") }
+        v.text("")
+        for row in s.rows {
+            v.text("${row.item.container}: ${row.item.action} ${row.item.target}")
+            if row.verdict == "" {
+                v.row(tui.Box {}) { mut v =>
+                    v.button("always-${row.item.id}", "Always allow", .Always(row.item.id))
+                    v.text("  ")
+                    v.button("once-${row.item.id}", "Allow once", .Once(row.item.id))
+                    v.text("  ")
+                    v.button("refuse-${row.item.id}", "Refuse", .Refuse(row.item.id))
+                }
+            } else {
+                v.text("  -> ${row.verdict}", .{ dim: true })
+            }
+            v.text("")
+        }
+        v.text("Tab moves, Enter chooses, q quits", .{ dim: true })
+    }
+}
+
+/// Pure: records an answer on the screen's own copy.
+fn decide(mut s: State, id: u64, verdict: str) {
+    for row in mut s.rows {
+        if row.item.id == id { row.verdict = verdict.clone() }
+    }
+}
+
+/// Pure: adds items the screen has not seen yet.
+fn take_in(mut s: State, mut fresh: Vec<sketch.Pending>) {
+    for item in fresh {
+        let known = false
+        for row in s.rows {
+            if row.item.id == item.id { known = true }
+        }
+        if !known { s.rows.push(Row { item: item.clone(), verdict: "" }) }
+    }
+}
+
+fn update(mut s: State, msg: Msg, arrivals: std.sync.Channel<sketch.Pending>, events: std.sync.Channel<Event>) -> tui.Action {
+    match msg {
+        .Always(id) => {
+            decide(mut s, id, "always allow")
+            let _ = events.send(Event.Answer(sketch.Decision { id: id, verdict: "always allow" }))
+        },
+        .Once(id) => {
+            decide(mut s, id, "allow once")
+            let _ = events.send(Event.Answer(sketch.Decision { id: id, verdict: "allow once" }))
+        },
+        .Refuse(id) => {
+            decide(mut s, id, "refuse")
+            let _ = events.send(Event.Answer(sketch.Decision { id: id, verdict: "refuse" }))
+        },
+        .Arrived => {
+            let fresh: Vec<sketch.Pending> = []
+            let _ = arrivals.drain(mut fresh)
+            take_in(mut s, mut fresh)
+        },
+        .Lost => { s.lost = true },
+    }
+    .Redraw
+}
+
+fn on_key(ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) { .Quit } else { .None }
+}
+
+/// Writes an "always allow" answer into the rule file on disk, keeping what is there.
+/// In the real product plaster does this when plastermon asks (decision 12). The stand-in
+/// service has no rule file yet, so the sketch still writes it here.
+fn remember(item: sketch.Pending) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, toml.Error, toml.EditError } {
+    let text = if std.sys.Fs.exists(sketch.RULES)? { std.sys.Fs.read_text(sketch.RULES)? } else { "# Rules added by the plastermon sketch.\n" }
+    std.sys.write_text(sketch.RULES, sketch.add_allow_rule(text, item)?)?
+}
+
+/// The reader: every line the service sends becomes an event. It blocks until there is one.
+fn listen(conn: std.os.Fd, events: std.sync.Channel<Event>) needs { std.sys.Net } {
+    loop {
+        let line: Result<std.bytes.Bytes, std.sys.IoError> = try sketch.read_message(conn)
+        match line {
+            .Ok(bytes) => {
+                if bytes.is_empty() { break }
+                let text = bytes.to_str() catch { _ => "" }
+                let _ = events.send(Event.Line(text))
+            },
+            .Err(_) => break,
+        }
+    }
+    let _ = events.send(Event.Gone)
+}
+
+/// The carrier: sends requests and acts on what comes back. It never waits for a reply; a
+/// reply is just another line that arrives later.
+fn carry(
+    conn: std.os.Fd,
+    events: std.sync.Channel<Event>,
+    inbox: std.sync.Sink<Msg>,
+    arrivals: std.sync.Channel<sketch.Pending>,
+    waker: terminal.Waker,
+) needs { std.sys.Net, std.sys.Fs, terminal.TermWakeSys } fails { std.sys.IoError, jsonrpc.Error, std.sync.ChannelClosed } {
+    let client = jsonrpc.Client.new()
+    let seen: Vec<sketch.Pending> = []
+    ask_for_the_list(conn, mut client)?
+    loop {
+        match events.recv()? {
+            .Answer(decision) => {
+                if decision.verdict == "always allow" {
+                    for item in seen {
+                        if item.id == decision.id { let _ = remember(item.clone()) catch { _ => () } }
+                    }
+                }
+                let (_, request) = client.call<sketch.Decision>("pending.answer", decision)?
+                sketch.send_message(conn, request)?
+            },
+            .Line(text) => match jsonrpc.parse_message(text)? {
+                // The push: plaster says something changed, so go and ask what.
+                .Notification { notification } => if notification.method == "pending.changed" { ask_for_the_list(conn, mut client)? },
+                .Response { response } => {
+                    client.clear_pending()
+                    if response.outcome is .Result { raw } && raw.starts_with("[") {
+                        let open: Vec<sketch.Pending> = std.json.decode<Vec<sketch.Pending>>(raw) catch { _ => [] }
+                        let news = false
+                        for item in open {
+                            let known = false
+                            for old in seen {
+                                if old.id == item.id { known = true }
+                            }
+                            if !known {
+                                seen.push(item.clone())
+                                let _ = arrivals.send(item.clone())
+                                news = true
+                            }
+                        }
+                        if news {
+                            // Put the message in first, then wake the screen.
+                            let _ = inbox.send(Msg.Arrived)
+                            let _ = waker.wake()
+                        }
+                    }
+                },
+                .Request { request } => (),
+            },
+            .Gone => break,
+        }
+    }
+}
+
+fn ask_for_the_list(conn: std.os.Fd, mut client: jsonrpc.Client) needs { std.sys.Net } fails { std.sys.IoError, jsonrpc.Error } {
+    let (_, request) = client.call<sketch.Nothing>("pending.list", sketch.Nothing {})?
+    sketch.send_message(conn, request)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let config = tui.RunConfig { title: "plastermon" }
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        let waker = wake.waker()
+        let inbox = std.sync.Channel.new<Msg>(16)
+        let to_screen = inbox.sink()
+        let arrivals = std.sync.Channel.new<sketch.Pending>(64)
+        let events = std.sync.Channel.new<Event>(64)
+
+        let state = State { rows: [], lost: false }
+        let status: i32 = 1
+        let reached: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.connect(sketch.SOCKET)
+        match move reached {
+            .Ok(conn) => {
+                scope {
+                    let reader = fork {
+                        listen(conn, events)
+                        0u8
+                    }
+                    let carrier = fork {
+                        let _ = carry(conn, events, to_screen, arrivals, waker) catch { _ => () }
+                        let _ = to_screen.send(Msg.Lost)
+                        let _ = waker.wake()
+                        0u8
+                    }
+                    status = tui.run(
+                        mut rt, mut state, config, wake, inbox,
+                        { mut s, mut v => draw(s, mut v) },
+                        { mut s, move msg => update(mut s, msg, arrivals, events) },
+                        { _, ev, _ => on_key(ev) },
+                    )
+                    // Closing the events queue stops the carrier. The reader is waiting on the
+                    // socket, so it is cancelled.
+                    events.close()
+                    inbox.close()
+                    std.tasks.Task.cancel(move reader)
+                    let _ = std.tasks.Task.join(move carrier)
+                }
+                let _ = std.sys.Net.close(move conn) catch { _ => () }
+            },
+            .Err(_) => {
+                state.lost = true
+                status = tui.run(
+                    mut rt, mut state, config, wake, inbox,
+                    { mut s, mut v => draw(s, mut v) },
+                    { mut s, move msg => update(mut s, msg, arrivals, events) },
+                    { _, ev, _ => on_key(ev) },
+                )
+            },
+        }
+        std.sync.Sink.release<Msg>(move to_screen)
+        terminal.WakeChannel.close(move wake)
+        std.sync.Channel.release(inbox)
+        std.sync.Channel.release(arrivals)
+        std.sync.Channel.release(events)
+        if status == 0 { 0 } else { 1 }
+    }
+}
+
+test "an arrival appears on the screen and can be answered" {
+    let state = State { rows: [], lost: false }
+    let app = tui.TestApp.new<Msg>(72, 16)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("0 waiting")
+    let fresh: Vec<sketch.Pending> = [sketch.Pending { id: 3, container: "web-api", action: "connect", target: "198.51.100.7:53" }]
+    take_in(mut state, mut fresh)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("1 waiting")
+    assert app.contains("198.51.100.7:53")
+    decide(mut state, 3, "refuse")
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("-> refuse")
+}
+
+test "the same item arriving twice is shown once" {
+    let state = State { rows: [], lost: false }
+    let a: Vec<sketch.Pending> = [sketch.Pending { id: 1, container: "c", action: "open", target: "/x" }]
+    let b: Vec<sketch.Pending> = [sketch.Pending { id: 1, container: "c", action: "open", target: "/x" }]
+    take_in(mut state, mut a)
+    take_in(mut state, mut b)
+    assert state.rows.len() == 1
+}

@@ -1,6 +1,8 @@
 # Architecture
 
-Status: design, version 3, 31 December 2026. By the architect. It will change as the milestones teach us things; when it does, change this page in the same pull request.
+For one picture of the whole system, see the [system overview](system-overview.md).
+
+Status: design, version 4, 31 December 2026. By the architect. Version 4 adds decisions 11 and 12, the protocol, and what the research examples showed. It will change as the milestones teach us things; when it does, change this page in the same pull request.
 
 Read the [manifesto](../manifesto.md) first. This page says how plaster is put together to do what the manifesto promises.
 
@@ -43,10 +45,10 @@ plaster is one Blood package, in a workspace, that builds one binary. Inside it,
 | `kernel` | Declares every kernel and C function plaster calls | Yes. The only part that uses FFI |
 | `launch` | The create and start sequence: namespaces, root folder, identity, then the app | Through `kernel` |
 | `cgroup` | Writes resource limits | Files only |
-| `watch` | The watcher process | Through `kernel` |
-| `rules` | Reads the project's rules and the host's rules, and decides whether an action is covered ([decision 10](../decisions/0010-rules-live-in-the-project-and-on-the-host.md)) | Files only |
+| `watch` | The watcher process. It turns each path the kernel reports, which is the host's view, back into the path the app used, before any rule is matched | Through `kernel` |
+| `rules` | Reads the project's rules and the host's rules, and decides whether an action is covered ([decision 10](../decisions/0010-rules-live-in-the-project-and-on-the-host.md)). The files are TOML, and one that cannot be read stops the container from starting ([decision 11](../decisions/0011-the-rule-file-is-toml.md)). It also writes a host rule when plastermon sends an answer ([decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md)). Matching is pure code with no access to anything | Files only |
 | `record` | Writes what the watcher saw to a file, and exports it through OpenTelemetry | Files and network |
-| `serve` | Answers plastermon over a local socket: the record, what is new, and questions waiting for an answer | Socket only |
+| `serve` | Talks to plastermon over a local socket: the record, what is new, and questions waiting for an answer. It pushes a notice when something is new ([decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md)) | Socket only |
 
 plaster has no part that talks to a person. That is plastermon's job, a separate program described below. See [decision 8](../decisions/0008-plaster-is-the-service-plastermon-is-the-surface.md).
 
@@ -60,6 +62,10 @@ Blood lets a package declare C functions as a service, and lets a test replace a
 - The real `kernel` is tested separately, on Linux, by tests that create real namespaces.
 
 This is the same idea plaster applies to containers: code says what it needs, and gets nothing else.
+
+The research so far has needed no C. One example starts a whole container, with its own namespaces and root folder and a program with arguments, and watches its files, from Blood alone. See [the container report](../reports/2026-12-container-in-blood.md). The one piece still done in C in an example is installing the network filter.
+
+A few kernel calls have no libc name and are reached by number, and the number differs between x86-64 and ARM. `kernel` chooses by processor, and nothing outside `kernel` sees a number.
 
 Blood first, C as a fallback. A kernel call is made from Blood unless there is a stated reason it cannot be. Where C is used, it is one small function per need, in a file beside `kernel`, with a comment saying why Blood could not do it. See [decision 4](../decisions/0004-kernel-calls-in-one-part-blood-first.md).
 
@@ -75,6 +81,10 @@ What `launch` does for `plaster create`, in order:
 6. The child waits on the named pipe.
 
 `plaster start` opens the pipe. The child then replaces itself with the app.
+
+The order inside the child has been run in an example: make the mounts private, mount the root folder onto itself, change into it, swap roots, let the old root go, set the hostname, then become the app.
+
+The child does very little between `fork` and becoming the app: kernel calls, and copying a few words. Anything larger must take the same care, because the child starts as a copy of a program that may have other tasks running.
 
 Everything protective happens before the app's first instruction. Once the app runs, plaster cannot change the walls from outside.
 
@@ -96,6 +106,11 @@ Both seccomp notification and fanotify have now been driven from a supervisor wr
 
 One limit to state plainly: a network answer is based on an address read from the app's memory, and a hostile program could change it afterwards. For telemetry, and as a guard against mistakes, this is reliable enough. It is not a wall against a program that is trying to cheat. The manifesto's order, telemetry first and wall second, fits what the kernel can honestly promise.
 
+Two things the container example taught about files:
+
+- **The watch is set up from outside.** The parent marks the root folder's file system before the child exists, and the child's own mount changes do not hide it.
+- **Opening a folder is not reported** unless an extra flag is set. Whether plaster wants those reports is open.
+
 What the report will look like, and so what the watcher must collect, is sketched in [the observe-mode report](observe-report.md).
 
 ## plastermon
@@ -106,7 +121,7 @@ plastermon is the one place a person interacts with plaster. It connects to plas
 |---|---|
 | See what a container did | Shows the report, read from plaster's record |
 | See what changed since last time | Lists what is new |
-| Decide about something new | Takes the answer, allow once, always allow or refuse, and has the rule written |
+| Decide about something new | Takes the answer, allow once, always allow or refuse, and sends it to plaster, which writes the rule. plastermon offers a wider rule, such as the whole folder, and never widens by itself |
 | Answer a live question, in manual mode | Shows it while the app is paused, with the time left |
 
 Telemetry for dashboards and alerts does not go through plastermon. It leaves plaster through OpenTelemetry, which is one-way ([decision 6](../decisions/0006-report-through-opentelemetry.md)). plastermon is the two-way channel.
@@ -115,14 +130,72 @@ When plastermon is not running, plaster carries on. With no rule and nobody to a
 
 plastermon lives in this repository and has two forms on one protocol: a terminal program, built first, and a local web page ([decision 9](../decisions/0009-plastermon-lives-here-and-has-two-forms.md)). The repository is a Blood workspace holding plaster, plastermon, and a small shared package for the protocol's types.
 
+### How plastermon is built
+
+The sketch example settled a shape that works ([the sketch report](../reports/2026-12-plastermon-sketch.md)):
+
+| Piece | Does | Waits on |
+|---|---|---|
+| The screen | Draws, and takes key presses | The keyboard |
+| The reader | Reads every line plaster sends and passes it on | The socket |
+| The carrier | Sends requests, and acts on answers from the screen and lines from the reader | One queue fed by both |
+
+Nothing runs on a timer. The screen never touches the socket, so a slow or dead plaster cannot freeze it.
+
+### The protocol
+
+| Point | Choice | Status |
+|---|---|---|
+| Messages | JSON-RPC 2.0 | Tried in two examples |
+| Framing | One message per line | Tried |
+| Transport | A Unix socket on the same machine, created for its owner only | Tried |
+| Who is connected | The kernel reports the user at the other end. plaster records who gave each answer | Reading it was tried. Refusing on it was not |
+| Direction | Both. plastermon sends requests and gets replies. plaster also sends notices that expect no reply | Tried. [Decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md) |
+| Message names | `pending.list`, `pending.answer`, `pending.changed` in the sketch | Not decided |
+
+The message shapes, the framing and the rule-file reader live in the shared package, so plaster and plastermon cannot drift apart.
+
+An AI agent can later be given the same protocol through a thin MCP adapter. Blood ships an MCP server core built on the same JSON-RPC package. Not designed.
+
 plastermon works on the same machine first. A person elsewhere can already reach it by logging into the host. A direct connection from another machine is left for later.
+
+## Rules
+
+| Point | Choice | Status |
+|---|---|---|
+| Where | The project's git repository, and the host | [Decision 10](../decisions/0010-rules-live-in-the-project-and-on-the-host.md) |
+| Format | TOML, a list of `[[rule]]` items | [Decision 11](../decisions/0011-the-rule-file-is-toml.md) |
+| Who writes host rules | plaster, when plastermon sends an answer | [Decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md) |
+| How a file changes | A rule is added at the end, or a whole rule is deleted. Never rewritten | Decision 11 |
+| A file that cannot be read | The container does not start | Decision 11 |
+| A rule's keys | `container`, `action`, `target`, `verdict` | [Decision 13](../decisions/0013-rule-keys-and-patterns.md) |
+| Patterns | For files: an exact path, `*` inside one name, `/**` for a folder and everything under it. For the network: an exact address and port, any port, an address range, any address | Decision 13 |
+| When rules disagree | A refusal wins | Decision 13 |
+| How wide a new rule is | The person picks in plastermon. Nothing widens by itself | Decision 13 |
+
+plaster sees network addresses, not names, because that is what the kernel reports. A rule cannot name a website.
+
+## What the research has shown
+
+Each row is a small program in [`examples/`](../../examples/README.md) that ran, with a report. They are evidence and patterns to follow. None is plaster's code.
+
+| Question | Answer | Example |
+|---|---|---|
+| Can Blood make kernel calls? | Yes, directly and through a small C file | `kernel-probe`, `fork-in-namespaces` |
+| Can Blood start a whole container with no C? | Yes | `container-in-blood` |
+| Can a Blood supervisor be asked before a connection or a file open? | Yes. About 26 microseconds per question | `ask-before-connect`, `ask-before-open`, `watch-cost` |
+| Can Blood send OpenTelemetry? | Yes, to a stand-in receiver | `report-through-opentelemetry` |
+| Can two Blood programs talk over a local socket? | Yes, both ways, with a pushed notice | `service-and-surface`, `plastermon-sketch` |
+| Can Blood draw and test a terminal screen? | Yes | `review-screen`, `plastermon-sketch` |
+| Can a program edit a rule file and keep a person's comments? | Yes | `rules-in-toml` |
+| Do patterns cut the number of questions? | From 8 to 1 on a made-up morning of 12 events | `rule-patterns` |
 
 ## What is fixed for now
 
 - **Linux only**, x86-64 and ARM64. On macOS, plaster runs inside a Linux virtual machine.
 - **Started as root.** Running without root is left for later.
 - **cgroup version 2 first.** Version 1 only if a test environment needs it.
-- **The compiler version is pinned** in `package.blood`. Upgrading is a task of its own.
+- **The compiler version is pinned** in `workspace.blood`, for every package in the workspace. Each example pins its own in its `package.blood`. Upgrading is a task of its own.
 - **One binary**, statically linked if the musl build works.
 
 ## Milestones
@@ -141,10 +214,20 @@ Milestone 1 is written as issues. Later milestones are written when the one befo
 
 ## Open questions
 
-- Can `execve`'s argument list be built in Blood, or does that one call stay in C?
+Answered since version 3:
+
+- `execve`'s argument list can be built in Blood. No C is needed.
+- The protocol's shape is known and has run. Only the message names are open.
+- A rule's keys and patterns are decided ([decision 13](../decisions/0013-rule-keys-and-patterns.md)).
+
+Still open:
+
 - Does the watcher survive under the engine's helper process as expected?
-- Do the two watching mechanisms behave the same on a real container with several mounts, and on ARM?
-- The protocol between plaster and plastermon.
-- Who may connect to plaster's socket.
+- Do the two watching mechanisms behave the same on a real container, whose root folder Docker builds from layers, and on ARM?
+- Can the network filter be installed from Blood, as everything else in the container example was?
+- Does plaster want reports of folders being opened?
+- How a container is matched to its project's rules, and whether rules travel inside the image.
+- The names of the protocol's messages; what plastermon does when plaster goes away and comes back; more than one plastermon at once.
+- Whether plaster refuses a connection to its socket from another user, or only records who it was.
 - Which TLS does plaster use to reach a remote collector?
 - How does plaster behave on ARM Linux, where Blood is less tested?
