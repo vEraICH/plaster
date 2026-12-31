@@ -10,7 +10,7 @@ plaster is what we call a band-aid in Thai. It is small, quick to apply, and it 
 
 This plaster is a container runtime that learns what your app needs, and asks before anything new happens. It is written in [Blood](https://blood-lang.org).
 
-> **Status: design stage.** There is no working code yet. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
+> **Status: early building.** The design is written down and the first code exists: `plaster --version` runs, and nothing more yet. It cannot start a container. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
 
 ## Why
 

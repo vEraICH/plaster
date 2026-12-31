@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for looking. plaster is an experiment at the design stage, and for now it takes **issues only**.
+Thank you for looking. plaster is an experiment at the start of building, and for now it takes **issues only**.
 
 ## What is welcome now
 

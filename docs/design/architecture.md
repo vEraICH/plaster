@@ -195,7 +195,7 @@ Each row is a small program in [`examples/`](../../examples/README.md) that ran,
 - **Linux only**, x86-64 and ARM64. On macOS, plaster runs inside a Linux virtual machine.
 - **Started as root.** Running without root is left for later.
 - **cgroup version 2 first.** Version 1 only if a test environment needs it.
-- **The compiler version is pinned** in `package.blood`. Upgrading is a task of its own.
+- **The compiler version is pinned** in `workspace.blood`, for every package in the workspace. Each example pins its own in its `package.blood`. Upgrading is a task of its own.
 - **One binary**, statically linked if the musl build works.
 
 ## Milestones
