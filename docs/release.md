@@ -2,9 +2,29 @@
 
 Agreed by the owner and the architect on 1 January 2027, as [decision 15](decisions/0015-how-a-version-is-released.md). The versions themselves are in [the road map](roadmap.md).
 
-## Before 0.1.0: no release
+## Before 0.1.0: no release, but each version is marked
 
-A 0.0.x version is a building step. It ends when its milestone has no open issue and its last check passes. Then the version number in the code moves to the next one. There is no tag and nothing to download. The owner merges `develop` into `main` whenever the owner likes.
+A 0.0.x version is a building step. Nothing is published and there is nothing to download. But each one is marked, so that `main` moves forward one known version at a time. The owner asked for this on 1 January 2027.
+
+A version has ended when all of these hold:
+
+- its milestone has no open issue;
+- the version number in the code is that version;
+- the automatic checks pass on `develop` at that commit.
+
+Then:
+
+| Step | What happens | Who |
+|---|---|---|
+| 1. Marked | An annotated tag, such as `v0.0.1`, on that commit of `develop`. A branch `version/0.0.1` at the same commit, so that later work on `develop` does not slip in | Orchestrator |
+| 2. Offered | A pull request from `version/0.0.1` into `main`, titled with the version. It says what the version can do, what was checked and on which machines, and what was not | Orchestrator |
+| 3. **The owner is told** | The Orchestrator tells the owner directly that the pull request waits, with its number, and writes the same in its log | Orchestrator |
+| 4. **Merged** | The owner merges it, or says no. `main` is the owner's | **Owner** |
+| 5. Next | The version number on `develop` moves on, as the first task of the next version. The `version/` branch is removed once merged | Architect writes the task |
+
+- **This is the one tag an agent may make.** Only the Orchestrator, only for a version before 0.1.0, only when the three conditions hold. It never moves or deletes a tag. A wrong tag is reported to the owner and left alone.
+- **A tag here is a mark, not a release.** No GitHub release is published, and the changelog still says there is none.
+- **Nobody but the owner merges into `main`.** If the owner says no, the pull request is closed, the reason is written in the log, and the tag stays as a record of what was offered.
 
 ## From 0.1.0: seven steps
 
@@ -24,7 +44,7 @@ A 0.0.x version is a building step. It ends when its milestone has no open issue
 - **Nothing after step 4 happens without it.** If the owner is away, the release waits.
 - **A no is recorded.** The release issue says why, the work goes back to `develop`, and the release starts again at step 1.
 - **A failed check in step 2 stops the release.** There is no "just this once". That is what makes a version number mean something.
-- **No agent tags, publishes or merges into `main`.** That is rule 8 of [`AGENTS.md`](../AGENTS.md).
+- **From 0.1.0, no agent tags, publishes or merges into `main`.** That is rule 8 of [`AGENTS.md`](../AGENTS.md). The Orchestrator's tag for a version before 0.1.0 is the one exception, above.
 - **A patch version, such as 0.1.1, takes the same seven steps**, straight from `develop`. A separate branch for an old version is made only when an old version must be fixed while a new one is being built.
 
 ## What people download

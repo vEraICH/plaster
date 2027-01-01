@@ -29,3 +29,11 @@
 
 - [Decision 14](0014-road-map-by-version.md) said "a release is a merge into `main` with a tag". That stays true, with the owner's approval in front of it, and only from 0.1.0.
 - A `CHANGELOG.md` exists from now on.
+
+## Added the same day: versions before 0.1.0 are marked
+
+The owner asked that each 0.0.x version gets a tag, made by the Orchestrator, and a pull request into `main` that the owner merges. The Orchestrator tells the owner when it waits. There is still no release before 0.1.0: the tag is a mark, and nothing is published.
+
+Why: `main` is the owner's, and it should move forward one known version at a time, not whenever `develop` happens to be merged. A tag gives each of those moves a name.
+
+This is the one exception to "no agent tags" in rule 8 of `AGENTS.md`. From 0.1.0 on, the owner tags.
