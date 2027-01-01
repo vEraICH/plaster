@@ -74,7 +74,7 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     }
     fn waitpid(pid: i32) -> Ending fails { std.os.Errno } {
         let status: i32 = 0
-        let _ = Libc.waitpid(pid, mut status, 0)?
+        let _ = until_not_interrupted() { try Libc.waitpid(pid, mut status, 0) }?
         ending(status)
     }
     fn exit(code: u8) {
@@ -88,6 +88,17 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     }
     fn geteuid() -> u32 {
         Libc.geteuid()
+    }
+}
+
+/// Makes `call` again for as long as it fails with `EINTR`, because a signal that arrives during a
+/// wait interrupts the wait and says nothing about the child. Any other failure is passed on.
+priv fn until_not_interrupted(call: () -> Result<i32, std.os.Errno>) -> i32 fails { std.os.Errno } {
+    loop {
+        match call() {
+            .Ok(answer) => return answer,
+            .Err(error) => if error.code != std.os.EINTR { fail error },
+        }
     }
 }
 
