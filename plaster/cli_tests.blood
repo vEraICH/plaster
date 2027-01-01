@@ -62,3 +62,14 @@ test "the version matches package.blood" {
         assert manifest.contains("\n    version: \"${plaster.VERSION}\"\n")
     }
 }
+
+test "plaster, plastermon and protocol share one version" {
+    provide { std.sys.SystemFs } {
+        // Tests run from the repository root or from inside any package's folder.
+        let top = if std.sys.Fs.exists("plaster/package.blood")? { "" } else { "../" }
+        for name in ["plaster", "plastermon", "protocol"] {
+            let manifest = std.sys.Fs.read_text("$top$name/package.blood")?
+            assert manifest.contains("\n    version: \"${plaster.VERSION}\"\n")
+        }
+    }
+}
