@@ -34,6 +34,7 @@ END
     # 32-bit ARM has five calls of its own, far above the others: arch/arm/include/uapi/asm/unistd.h.
     echo "6 breakpoint 983041"; echo "6 cacheflush 983042"; echo "6 usr26 983043"
     echo "6 usr32 983044"; echo "6 set_tls 983045"
+    echo "6 sync_file_range2 341"   # another name for arm_sync_file_range, and the one settings use
 } | awk '{ number[$2, $1] = $3; names[$2] = 1 }
     END { for (n in names) { line = n
         for (c = 2; c <= 6; c++) line = line " " ((n, c) in number ? number[n, c] : "-")

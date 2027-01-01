@@ -20,6 +20,8 @@ pub struct Instruction {
 pub enum Error {
     /// The setting uses a word this example does not know, or does not handle.
     NotHandled { word: str },
+    /// One entry has so many conditions that its jumps do not reach past it.
+    EntryTooLong { conditions: u64 },
     /// The kernel takes at most 4096 instructions.
     TooLong { length: u64 },
 }
@@ -109,6 +111,7 @@ const FAILED: u8 = 255                             // it does not: past the end 
 
 /// One condition. An argument has 64 bits and the register 32, so each half is looked at by itself.
 fn condition(wanted: syscallfilter.setting.Condition, wide: bool) -> Vec<Instruction> {
+    // `to_u32` keeps the low 32 bits and drops the rest without a word. So each half is cut out first.
     let at = AT_ARGUMENTS + 8 * wanted.index
     let by_bits = wanted.op == .MaskedEqual
     let value = if by_bits { wanted.value_two ?? 0 } else { wanted.value }
@@ -136,28 +139,33 @@ fn condition(wanted: syscallfilter.setting.Condition, wide: bool) -> Vec<Instruc
     block.push(step(LOAD, at))
     if by_bits { block.push(step(KEEP_BITS, (wanted.value & 0xffffffff).to_u32())) }
     block.push(Instruction { code: low_test, if_true: if_low, if_false: if_not_low, value: low })
-    land(mut block, PASSED)
+    let _ = land(mut block, PASSED)                // never too far: a condition has at most 6 instructions
     block
 }
 
-/// Makes every jump to `place` land just after the end of `block`.
-fn land(mut block: Vec<Instruction>, place: u8) {
+/// Makes every jump to `place` land just after the end of `block`. Answers false if one cannot reach
+/// it. `to_u8` would keep the low 8 bits of the distance and say nothing: the jump would then land
+/// inside the block, past conditions that were never looked at.
+fn land(mut block: Vec<Instruction>, place: u8) -> bool {
     for i in 0..block.len() {
         let one = block[i]
-        let distance = (block.len() - i - 1).to_u8()
-        if one.if_true == place { one.if_true = distance }
-        if one.if_false == place { one.if_false = distance }
+        if one.if_true != place && one.if_false != place { continue }
+        let distance = block.len() - i - 1
+        if distance > 255 { return false }
+        if one.if_true == place { one.if_true = distance.to_u8() }
+        if one.if_false == place { one.if_false = distance.to_u8() }
         block[i] = one
     }
+    true
 }
 
 /// One entry: if all conditions hold, `answer`. If one does not, go on after the block. This is the
 /// only kind of block that can be left at its end.
-fn entry_block(conditions: [syscallfilter.setting.Condition], answer: u32, wide: bool) -> Vec<Instruction> {
+fn entry_block(conditions: [syscallfilter.setting.Condition], answer: u32, wide: bool) -> Vec<Instruction> fails { Error } {
     let block: Vec<Instruction> = []
     for one in conditions { block.append_move(condition(one, wide)) }
     block.push(step(ANSWER, answer))
-    land(mut block, FAILED)
+    if !land(mut block, FAILED) { fail .EntryTooLong { conditions: conditions.len() } }
     block
 }
 
@@ -218,7 +226,7 @@ fn pieces_for(wanted: syscallfilter.setting.Setting, processor: Processor) -> Ve
             if settled.contains(number) { continue }
             let block = if conditions.is_empty() { [] } else { blocks.lookup(number) ?? [] }
             if conditions.is_empty() { let _ = settled.insert(number) }
-            block.append_move(entry_block(conditions, answer, processor.wide))
+            block.append_move(entry_block(conditions, answer, processor.wide)?)
             blocks.insert(number, block)
         }
     }
@@ -232,7 +240,8 @@ fn pieces_for(wanted: syscallfilter.setting.Setting, processor: Processor) -> Ve
         add(mut pieces, processor.first + number + 1, [step(ANSWER, otherwise)])
     }
     // A call newer than every call in the setting is unknown to whoever wrote it. "No such call" makes
-    // an app fall back to an older one. "Not permitted" would make it give up. `runc` does the same.
+    // an app fall back to an older one. "Not permitted" would make it give up. `runc` does it
+    // too, but not when the default is to trace.
     if otherwise & 0x7fff0000 != ALLOW & 0x7fff0000 && otherwise & 0x7fff0000 != LOG {
         add(mut pieces, processor.first + newest + 1, [step(ANSWER, REFUSE | NO_SUCH_CALL)])
     }
@@ -370,4 +379,38 @@ test "a long way is jumped over" {
 test "what is not handled is refused, not left out" {
     let entry = "{\"names\": [\"read\"], \"action\": \"SCMP_ACT_NOTIFY\"}"
     assert (try build(from_text(entry)?, X86_64)).is_err()
+}
+
+test "an entry too long for its jumps is refused, not cut short" {
+    // The first condition does not hold for 0. Its jump must reach past the whole entry. An "equal"
+    // takes 4 instructions and a "greater or equal" 5, so these reach 254, 255, 256 and 299.
+    for (equal, at_least, reach) in [(59u64, 3u64, 254u64), (63, 0, 255), (62, 1, 256), (74, 0, 299)] {
+        let conditions = "{\"index\": 0, \"value\": 65536, \"op\": \"SCMP_CMP_EQ\"}"
+        for _ in 0..equal { conditions.push(", {\"index\": 1, \"value\": 0, \"op\": \"SCMP_CMP_EQ\"}") }
+        for _ in 0..at_least { conditions.push(", {\"index\": 1, \"value\": 0, \"op\": \"SCMP_CMP_GE\"}") }
+        let wanted = from_text("{\"names\": [\"unshare\"], \"action\": \"SCMP_ACT_ALLOW\", \"args\": [${conditions}]}")?
+        let built = try build(wanted, X86_64)
+        assert built.is_ok() == (reach <= 255)
+        if built is .Ok(program) {
+            let (wrong, _) = decide(program, 0xc000003e, 272, [0])
+            let (right, _) = decide(program, 0xc000003e, 272, [65536])
+            assert wrong == REFUSE | 1 && right == ALLOW
+        }
+    }
+}
+
+test "a number too large for its field is refused, not cut short" {
+    // 4294967296 would be argument 0 if only its low 32 bits were kept.
+    let entry = "{\"names\": [\"read\"], \"action\": \"SCMP_ACT_ALLOW\", \"args\": [{\"index\": 4294967296, \"value\": 0, \"op\": \"SCMP_CMP_EQ\"}]}"
+    assert (try from_text(entry)).is_err()
+    for line in syscallfilter.numbers.TABLE.trim().lines() {
+        for word in line.split(" ")[1..] { assert word == "-" || std.num.parse_u64(word)? < X32.to_u64() }
+    }
+}
+
+test "a field that is not known is refused" {
+    // Left out in silence, `arg` for `args` would allow the call with no condition.
+    for field in ["\"arg\": []", "\"excludes\": {}", "\"args\": [{\"index\": 0, \"value\": 1, \"valuetwo\": 1, \"op\": \"SCMP_CMP_MASKED_EQ\"}]"] {
+        assert (try from_text("{\"names\": [\"read\"], \"action\": \"SCMP_ACT_ALLOW\", ${field}}")).is_err()
+    }
 }

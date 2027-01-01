@@ -708,7 +708,7 @@ The kernel wants a struct that *holds* the list's address. Blood passes lists to
 fn address_of(@ptr mut list: [filter.Instruction], byte: i32, count: u64) -> u64 = "memset"
 ```
 
-Asked to set 0 bytes, `memset` changes nothing. From then on Blood does not know that the address is in use, and it frees a list after its last use. So `install` uses the list once more after the call, in `keep`, which does nothing. Without that line the kernel could read memory that is no longer the list.
+Asked to set 0 bytes, `memset` changes nothing. From then on Blood does not know that the address is in use, and it may free a list after its last use. So `install` uses the list once more after the call, in `keep`, which does nothing. Here the caller holds the list as well, and the example also worked without that line. Blood's own guide recommends the habit, for the day when nobody else holds the list.
 
 ### Words in a file as an enum
 
@@ -716,7 +716,16 @@ Asked to set 0 bytes, `memset` changes nothing. From then on Blood does not know
 @std.Json(rename: "SCMP_CMP_EQ") Equal
 ```
 
-The file's word becomes a value with a readable name. A word that is not in the list makes reading fail. For a guard that is the right way round: skipping a condition would let more through than the setting says.
+The file's word becomes a value with a readable name. A word that is not in the list makes reading fail. `deny_unknown_fields: true` on a struct does the same for a field that is not listed. For a guard that is the right way round: skipping a condition would let more through than the setting says.
+
+### A number that does not fit is cut, in silence
+
+```blood
+if distance > 255 { return false }
+if one.if_true == place { one.if_true = distance.to_u8() }
+```
+
+Adding too much stops a Blood program. `to_u8` does not: it keeps the low 8 bits, and 300 becomes 44. Without the first line, a long jump landed in the wrong place, and the filter allowed what it should refuse. So look at every `to_u8`, `to_u16` and `to_u32`, and ask what happens when the number is too large.
 
 ## When Blood is upgraded
 

@@ -3,8 +3,12 @@
 namespace syscallfilter.setting
 
 /// `linux.seccomp`, in the file's own words.
+///
+/// In these three structs a field that is not listed makes the file unreadable. Left out in silence,
+/// `arg` written for `args` would allow a call with no condition. The OCI specification says to ignore
+/// what one does not know, so this is a choice of the example.
 @derive(std.Json)
-@std.Json(rename_all: "camelCase")
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
 pub struct Setting {
     /// What happens to a call that no entry names.
     pub default_action: str,
@@ -16,7 +20,7 @@ pub struct Setting {
 
 /// One entry: these calls, if all of `args` hold, get this action.
 @derive(std.Json)
-@std.Json(rename_all: "camelCase")
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
 pub struct Entry {
     pub names: Vec<str>,
     pub action: str,
@@ -27,7 +31,7 @@ pub struct Entry {
 /// A test of one argument of the call. `value_two` is used by `SCMP_CMP_MASKED_EQ` only: the bits of
 /// the argument that are set in `value` must be equal to it.
 @derive(Copy, std.Json)
-@std.Json(rename_all: "camelCase")
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
 pub struct Condition {
     pub index: u32,
     pub value: u64,

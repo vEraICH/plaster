@@ -432,6 +432,7 @@ symlink 88 83 88 - 83
 symlinkat 266 304 266 36 331
 sync 162 36 162 81 36
 sync_file_range 277 314 277 84 -
+sync_file_range2 - - - - 341
 syncfs 306 344 306 267 373
 sysfs 139 135 139 - 135
 sysinfo 99 116 99 179 116

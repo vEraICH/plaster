@@ -62,12 +62,14 @@ fn flags_for(words: Vec<str>) -> u64 fails { filter.Error } {
 fn install(mut program: Vec<filter.Instruction>, flags: u64, no_new_privileges: bool) needs { Kernel } fails { std.os.Errno } {
     if no_new_privileges { let _ = Kernel.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)? }
     let number = number_of("seccomp")
+    // `to_u16` would cut a longer one short. `build` has refused more than 4096.
     let told = Program { length: program.len().to_u16(), address: Kernel.address_of(mut program, 0, 0) }
     let _ = Kernel.install(number, SET_MODE_FILTER, flags, told)?
     keep(program)
 }
 
-/// Does nothing. Blood frees a list after its last use, and cannot see that the kernel still reads it.
+/// Does nothing but use the list once more. Blood may free a list after its last use, and cannot see
+/// that the kernel reads it. Here the caller holds it too, so this is a habit and not a need.
 fn keep(_list: Vec<filter.Instruction>) {}
 
 fn number_of(name: str) -> i64 {
@@ -122,8 +124,13 @@ fn describe(wanted: setting.Setting, program: [filter.Instruction]) needs { std.
     std.sys.Stdio.write_out("${unknown.len()} names are not calls of this processor: ${std.text.join(unknown, " ")}\n")?
 }
 
-fn run(args: Vec<str>) needs { Kernel, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, filter.Error } {
-    let file = std.json.decode_bytes<setting.File>(std.sys.Fs.read(args[0])?)?
+/// Reads the file's text. What is wrong with it is said in full, with its place.
+fn decode(bytes: Vec<u8>) -> setting.File fails { filter.Error } {
+    std.json.decode_bytes<setting.File>(bytes) catch { bad => fail filter.Error.NotHandled { word: bad.format_in(bytes) } }
+}
+
+fn run(args: Vec<str>) needs { Kernel, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, filter.Error } {
+    let file = decode(std.sys.Fs.read(args[0])?)?
     let wanted = file.linux.seccomp
     let no_new_privileges = (file.process ?? setting.Process { no_new_privileges: .None }).no_new_privileges ?? false
     let program = filter.build(wanted, this_processor())?
@@ -156,8 +163,9 @@ pub fn main() -> u8 {
         let why = try { run(args)?; return 0 } catch {
             std.os.Errno { code } => "the kernel answered error ${code}",
             filter.Error.NotHandled { word } => "this is not handled: ${word}",
+            filter.Error.EntryTooLong { conditions } => "an entry with ${conditions} conditions is too long",
             filter.Error.TooLong { length } => "${length} instructions are too many for the kernel",
-            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => "the file could not be read as a setting",
+            std.sys.IoError { .. } | std.Malformed { .. } => "the file could not be read",
         }
         std.sys.Stdio.eprintln("syscallfilter: ${why}")
         1
