@@ -93,6 +93,26 @@ test "the wait status is read as an exit code or a signal" {
     assert ending(139) == .Killed { signal: 11 }
 }
 
+test "an interrupted call is made again, until it answers" {
+    let calls: u64 = 0
+    let answer = until_not_interrupted() {
+        calls += 1
+        if calls < 3 { .Err(std.os.Errno { code: std.os.EINTR }) } else { .Ok(7) }
+    }?
+    assert answer == 7
+    assert calls == 3
+}
+
+test "a call that fails for another reason is not made again" {
+    let calls: u64 = 0
+    let result = try until_not_interrupted() {
+        calls += 1
+        .Err(std.os.Errno { code: std.os.ECHILD })
+    }
+    assert result == .Err(std.os.Errno { code: std.os.ECHILD })
+    assert calls == 1
+}
+
 test "the fake records every call in order" {
     provide { Kernel.Fake(allowing()) } {
         Kernel.unshare(NEW_IPC)?
