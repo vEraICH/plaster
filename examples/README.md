@@ -763,10 +763,16 @@ fn size(n: u64) -> u32 requires n <= MOST { n.to_u32() }
 ### Who is speaking
 
 ```blood
-if !systemd.is_empty() && came.sender != systemd { return .None }
+pub enum Speaker {
+    NotKnown
+    Address(str)
+    OnlyOne
+}
 ```
 
-Every user of the machine can send a message over the system bus, also one that says "the job is done". The bus writes the sender's address into each message, and the sender cannot change it. So the example asks the bus once which address is systemd's, and believes no other. The first version did not, and believed an ordinary user. Even now the last word is the kernel's: `is_inside` compares what it says about the child with the scope's folder.
+Every user of the machine can send a message over the system bus, also one that says "the job is done". The bus writes the sender's address into each message, and the sender cannot change it. So the example asks the bus once which address is systemd's, and takes an ended job from no other.
+
+Until the bus has answered, the address is `NotKnown`, and nobody is believed. On systemd's own socket nobody else can speak, and that is `OnlyOne`. An earlier version used an empty text for both. So it believed everybody until the address was known, and an ordinary user got in. With an enum, `match` asks what to do in each case, and none can be forgotten. Even now the last word is the kernel's: `is_inside` compares what it says about the child with the scope's folder.
 
 ### Cleaning up on every way out
 

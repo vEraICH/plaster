@@ -85,11 +85,18 @@ fn job_removed(sender: str) -> Message {
 }
 
 test "only systemd can say that a job has ended" {
-    assert ended_job(job_removed(":1.0"), ":1.0")? is .Some(("/job/9", "done"))
-    assert ended_job(job_removed(":1.66"), ":1.0")? is .None
+    let systemd = Speaker.Address(":1.0")
+    assert ended_job(job_removed(":1.0"), systemd)? is .Some(("/job/9", "done"))
+    assert ended_job(job_removed(":1.66"), systemd)? is .None
     // A user can claim no name, so the name itself is no proof on the bus.
-    assert ended_job(job_removed("org.freedesktop.systemd1"), ":1.0")? is .None
-    assert ended_job(job_removed(""), ":1.0")? is .None
+    assert ended_job(job_removed("org.freedesktop.systemd1"), systemd)? is .None
+    assert ended_job(job_removed(""), systemd)? is .None
     // On systemd's own socket there is nobody else.
-    assert ended_job(job_removed("org.freedesktop.systemd1"), "")? is .Some(_)
+    assert ended_job(job_removed("org.freedesktop.systemd1"), .OnlyOne)? is .Some(_)
+}
+
+test "before systemd's address is known, nobody can say it" {
+    for sender in ["", ":1.0", ":1.66", "org.freedesktop.systemd1", "org.freedesktop.DBus"] {
+        assert ended_job(job_removed(sender), .NotKnown)? is .None
+    }
 }

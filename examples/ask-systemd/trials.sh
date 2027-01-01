@@ -40,19 +40,25 @@ time.sleep(60)' & full=$!; sleep 1
 before=$SECONDS; timeout 30 "$ask" run --socket full system.slice:docker:full /bin/echo "MUST NOT RUN"; echo "after $((SECONDS - before)) seconds"
 kill $full
 
+# forge <mode>: user 65534 says that the job has ended, while between.py holds one question back.
+forge() {
+    rm -f go; python3 "$here/between.py" $1 & until [ -S $1 ]; do sleep 0.2; done
+    "$ask" run --socket $1 system.slice:docker:forged /bin/echo "the program ran" & forged=$!; sleep 1
+    # The newest connection is the example's. The next job has the number after the last one's.
+    newest=$(busctl list --no-legend | grep -o '^:1[.][0-9]*' | sort -t. -k2n | tail -2 | head -1)
+    /bin/sleep 1 & last=$(busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit \
+        'ssa(sv)a(sa(sv))' docker-probe.scope replace 1 PIDs au 1 $! 0 | grep -o '[0-9]*"' | tr -d '"'); next=$((last + 1))
+    busctl list --no-legend | grep "^$newest "
+    for job in $(seq $next $((next + 9))); do
+        setpriv --reuid 65534 --clear-groups busctl emit --destination="$newest" /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+            JobRemoved uoss $job /org/freedesktop/systemd1/job/$job docker-forged.scope word-from-nobody || echo "could not send"
+    done
+    touch go; wait $forged
+}
 title "an ordinary user says that the job has ended"
-python3 "$here/between.py" hold & sleep 1
-"$ask" run --socket hold system.slice:docker:forged /bin/echo "the program ran" & forged=$!; sleep 2
-# The newest connection is the example's. The next job has the number after the last one's.
-newest=$(busctl list --no-legend | grep -o '^:1[.][0-9]*' | sort -t. -k2n | tail -2 | head -1)
-/bin/sleep 1 & last=$(busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit \
-    'ssa(sv)a(sa(sv))' docker-probe.scope replace 1 PIDs au 1 $! 0 | grep -o '[0-9]*"' | tr -d '"'); next=$((last + 1))
-busctl list --no-legend | grep "^$newest "
-for job in $(seq $next $((next + 9))); do
-    setpriv --reuid 65534 --clear-groups busctl emit --destination="$newest" /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
-        JobRemoved uoss $job /org/freedesktop/systemd1/job/$job docker-forged.scope word-from-nobody || echo "could not send"
-done
-wait $forged
+forge hold
+title "the same, before the example knows systemd's address"
+forge early
 
 title "the scope is made, but not around the child"
 /bin/sleep 100 & other=$!

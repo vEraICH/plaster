@@ -31,13 +31,13 @@ extern service Kernel {
     fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
 }
 
-/// One conversation. `ended_jobs` keeps what systemd told before it was asked for. `systemd` is its
-/// address on the bus, such as `:1.0`, and empty on its own socket.
+/// One conversation. `ended_jobs` keeps what systemd told before it was asked for. `systemd`
+/// says whose word counts as systemd's.
 struct Talk {
     inbox: std.bytes.Bytes
     serial: u32
     until: u64
-    systemd: str
+    systemd: dbus.Speaker
     ended_jobs: Vec<(str, str)>
 }
 
@@ -88,12 +88,12 @@ fn introduce(fd: std.os.Fd, mut talk: Talk) needs { Kernel, std.os.Libc, std.sys
 /// everything else is dropped.
 fn ask(fd: std.os.Fd, mut talk: Talk, to: dbus.Target, member: str, letters: str, body: std.bytes.Bytes) -> Vec<u8> needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
     // Who must answer. The bus itself writes its plain name, and everyone else gets a number from it.
-    let from = if to.program == BUS_NAME { BUS_NAME } else { talk.systemd.clone() }
+    let from = if to.program == BUS_NAME { dbus.Speaker.Address(BUS_NAME.clone()) } else { talk.systemd.clone() }
     talk.serial += 1
     send(fd, dbus.call(talk.serial, to, member, letters, body).view_of(), talk.until)?
     loop {
         let came = next(fd, mut talk)?
-        if came.reply_to != talk.serial || (!from.is_empty() && came.sender != from) { continue }
+        if came.reply_to != talk.serial || !dbus.is_from(came, from) { continue }
         if came.kind == dbus.RETURN { return came.body }
         if came.kind == dbus.ERROR {
             let text = std.bytes.Reader.new(came.body)
@@ -135,16 +135,21 @@ fn manager() -> dbus.Target {
 /// Starts the conversation. On the bus, a caller must say hello first and say which signals it wants.
 /// On systemd's own socket there is no bus to say that to, and the signals come unasked.
 fn begin(fd: std.os.Fd, path: str, until: u64) -> Talk needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
-    let talk = Talk { inbox: std.bytes.Bytes.new(), serial: 0, until, systemd: "", ended_jobs: [] }
+    let talk = Talk { inbox: std.bytes.Bytes.new(), serial: 0, until, systemd: .NotKnown, ended_jobs: [] }
     introduce(fd, mut talk)?
-    if path == PRIVATE { return talk }
+    if path == PRIVATE {
+        talk.systemd = .OnlyOne
+        return talk
+    }
     let bus = dbus.Target { program: BUS_NAME, path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus" }
     let _ = ask(fd, mut talk, bus, "Hello", "", std.bytes.Bytes.new())?
     // Every message carries its sender's address, and only the bus knows whose address is systemd's.
     let name = std.bytes.Bytes.new()
     dbus.put_text(mut name, manager().program)
     let owner = std.bytes.Reader.new(ask(fd, mut talk, bus, "GetNameOwner", "s", name)?)
-    talk.systemd = dbus.take_text(mut owner)?
+    let address = dbus.take_text(mut owner)?
+    if address.is_empty() { fail dbus.Problem.NotUnderstood { what: "an empty address for systemd" } }
+    talk.systemd = .Address(address)
     // `sender=` only chooses what the bus passes on by itself. It keeps nobody from sending straight here.
     let wanted = std.bytes.Bytes.new()
     dbus.put_text(mut wanted, "type='signal',sender='org.freedesktop.systemd1',member='JobRemoved'")
@@ -238,8 +243,11 @@ fn make_scope(mut options: Options, place: Place, pid: i32) needs { Kernel, std.
     if is_inside(folder, place) { return }
     // systemd says that this scope is the one asked for, so it may be ended: nobody else's is touched.
     talk.until = std.sys.Clock.now() + PATIENCE
-    let _ = end_scope(fd, mut talk, place)?
-    fail dbus.Problem.Refused { name: "the kernel", text: "process ${pid} is not in ${folder_of(place)}, but in ${folder.trim()}" }
+    let ended = end_scope(fd, mut talk, place) catch {
+        std.os.Errno { code } => "not ended, error ${code}",
+        problem => "not ended, ${problem}",
+    }
+    fail dbus.Problem.Refused { name: "the kernel", text: "process ${pid} is not in ${folder_of(place)}, but in ${folder.trim()}. The scope: ${ended}" }
 }
 
 /// Ends the scope and everything in it, and makes its name free again. A scope that is already gone is

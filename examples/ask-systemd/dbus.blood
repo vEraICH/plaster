@@ -225,12 +225,28 @@ fn take_letters(mut from: std.bytes.Reader, length: u64) -> str fails { Problem 
     text
 }
 
+/// Whose word counts. Not knowing yet and needing no check are two different things.
+pub enum Speaker {
+    /// systemd's address on the bus has not been asked for yet: nobody is believed.
+    NotKnown
+    /// The one with this address, which the bus wrote into the message.
+    Address(str)
+    /// systemd's own socket, where nobody else can speak.
+    OnlyOne
+}
+
+pub fn is_from(came: Message, who: Speaker) -> bool {
+    match who {
+        .NotKnown => false,
+        .Address(address) => came.sender == address,
+        .OnlyOne => true,
+    }
+}
+
 /// A job that systemd says has ended: its name, and how. `.None` for every other message, and for one
 /// that `systemd` did not send. On the bus, any user can send a signal with this name to anyone.
-/// An empty `systemd` means its own socket, where nobody else can speak.
-pub fn ended_job(came: Message, systemd: str) -> Option<(str, str)> fails { Problem } {
-    if came.kind != SIGNAL || came.member != "JobRemoved" { return .None }
-    if !systemd.is_empty() && came.sender != systemd { return .None }
+pub fn ended_job(came: Message, systemd: Speaker) -> Option<(str, str)> fails { Problem } {
+    if came.kind != SIGNAL || came.member != "JobRemoved" || !is_from(came, systemd) { return .None }
     let body = std.bytes.Reader.new(came.body)
     let _ = take_number(mut body)?
     let job = take_text(mut body)?
