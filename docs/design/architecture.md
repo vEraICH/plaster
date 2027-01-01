@@ -191,6 +191,13 @@ Each row is a small program in [`examples/`](../../examples/README.md) that ran,
 | Can a program edit a rule file and keep a person's comments? | Yes | `rules-in-toml` |
 | Do patterns cut the number of questions? | From 8 to 1 on a made-up morning of 12 events | `rule-patterns` |
 
+## Two rules that research gave us
+
+Both were learned the hard way in January 2027, and both hold for every part.
+
+- **Where the kernel can say what is true, the kernel decides.** The list of a container's mounts comes from `/proc/<pid>/mountinfo`, not from `config.json` ([the layers report](../reports/2027-01-watching-a-layered-root.md)). Which cgroup a process is in comes from `/proc/<pid>/cgroup`, not from a message that says so ([the systemd report](../reports/2027-01-a-cgroup-from-systemd.md)). Which mount namespace plaster is in comes from the kernel, before any mount ([decision on pull request 66](../reports/2027-01-plaster-beside-runc.md)). A file or a message says what someone wants. Only the kernel says what is.
+- **What arrives over anything shared is not believed without checking who sent it.** A bus, a socket others can reach, a folder others can write to. A process is named by a descriptor opened while plaster is its parent, never by a bare number, because a number can belong to another process a moment later ([the watcher report](../reports/2027-01-a-watcher-under-docker.md)).
+
 ## What is fixed for now
 
 - **Linux only**, x86-64 and ARM64. On macOS, plaster runs inside a Linux virtual machine.
