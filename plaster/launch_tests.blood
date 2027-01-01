@@ -250,9 +250,8 @@ test "each refusal names its cause, and nothing is asked of the kernel" {
 
 test "the default file from runc spec is not refused" {
     provide { std.sys.SystemFs } {
-        // Tests run from the repository root or from inside `plaster/`.
-        let folder = if std.sys.Fs.exists("package.blood")? { "spec_samples" } else { "plaster/spec_samples" }
-        let result = ran(std.sys.Fs.read_text("${folder}/runc-default.json")?, [], plaster.kernel.allowing())?
+        let sample = std.sys.Fs.read_text(plaster.spec.from_top("plaster/spec_samples/runc-default.json")?)?
+        let result = ran(sample, [], plaster.kernel.allowing())?
         assert result.code == 0
         let expected: Vec<str> = [
             "process.terminal, which is not applied yet",
@@ -291,8 +290,8 @@ priv fn warned(config: str) -> Vec<str> fails { std.sys.IoError, plaster.spec.Er
 test "the file Docker sends gets one line for each setting, and no more" {
     provide { std.sys.SystemFs } {
         // plaster refuses this file for its `time` and `cgroup` namespaces, so only the lines are asked for.
-        let folder = if std.sys.Fs.exists("package.blood")? { "../examples" } else { "examples" }
-        assert warned(std.sys.Fs.read_text("${folder}/docker-recorder/config-alpine-sh.json")?)? == [
+        let sent = std.sys.Fs.read_text(plaster.spec.from_top("examples/docker-recorder/config-alpine-sh.json")?)?
+        assert warned(sent)? == [
             "process.terminal, which is not applied yet",
             "process.user.additionalGids, which is not applied yet",
             "process.capabilities, which is not applied yet",
@@ -674,7 +673,7 @@ priv fn become_shell(script: str, arg: str, path: str) -> u8 needs { plaster.ker
 /// that fails leaves it, to be looked at.
 priv fn make_bundle() -> str needs { plaster.kernel.Kernel, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
     let bundle = std.r#test.TempDir.with_prefix("plaster")?.keep()
-    let script = if std.sys.Fs.exists("package.blood")? { "../tests/bundle/make.sh" } else { "tests/bundle/make.sh" }
+    let script = plaster.spec.from_top("tests/bundle/make.sh")?
     let path = std.os.env("PATH") ?? "/usr/bin:/bin"
     let child = plaster.kernel.Kernel.fork()?
     if child == 0 { plaster.kernel.Kernel.exit(become_shell(script, bundle, path)) }
@@ -689,8 +688,8 @@ priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
 /// mistake cannot change the machine's. plaster is started with what the program must not get: two open
 /// files, group 27, and the extra groups 4 and 27. It is also left a child that has ended with 3, whose
 /// status is not the program's. `SIGCHLD` and `SIGUSR1` are ignored, and `SIGUSR2` and
-/// `SIGCHLD` blocked. Answers what `run` did, or 254 with a line that says
-/// why when the mounts or the hostname are not as they were before.
+/// `SIGCHLD` blocked. Answers what `run` did, or 254 with a line that says why: `SIGCHLD` or `SIGUSR1`
+/// was not ignored, or the mounts or the hostname are not as they were before.
 priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.set_apart()?
@@ -713,6 +712,12 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kern
         let _ = plaster.kernel.leave_files_open()?
         plaster.kernel.Signals.join_groups([4, 27])?
         plaster.kernel.Kernel.set_group(27)?
+        // Without this, a test would check less and still pass.
+        let ignored = own_signals("SigIgn")?
+        if !holds(ignored, std.os.SIGCHLD) || !holds(ignored, std.os.SIGUSR1) {
+            std.sys.Stdio.eprintln("the test did not start plaster with SIGCHLD and SIGUSR1 ignored")
+            return 254
+        }
         let code = run(bundle)
         if std.sys.Fs.read_text("/proc/self/mountinfo")? == mounts && std.sys.Env.hostname()? == hostname { return code }
         std.sys.Stdio.eprintln("the mounts or the hostname where plaster was started have changed")
@@ -786,6 +791,21 @@ priv fn own_signals(field: str) -> str needs { std.sys.Fs } fails { std.sys.IoEr
         if line.starts_with("${field}:") { return line[field.len() + 1..line.len()].trim() }
     }
     ""
+}
+
+/// Whether `signals`, as `own_signals` answers them, has `signal` among them.
+priv fn holds(signals: str, signal: i32) -> bool {
+    // Hexadecimal, where the lowest bit stands for signal 1.
+    let bits: u64 = 0
+    for digit in std.bytes.of_str(signals) { bits = (bits << 4) | std.enc.HEX_VALUES[digit.to_u64()].to_u64() }
+    (bits >> (signal - 1).to_u64()) & 1 == 1
+}
+
+test "the kernel's list of signals is read from its lowest bit" {
+    // Signals 10 and 17.
+    let signals = "0000000000010200"
+    for signal in 1i32..=64 { assert holds(signals, signal) == (signal == 10 || signal == 17) }
+    assert !holds("", 17)
 }
 
 priv const ARGS: str = r#""args": ["inside"]"#

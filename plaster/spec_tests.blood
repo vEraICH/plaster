@@ -1,11 +1,15 @@
 namespace plaster.spec
 
+/// The path to a file of this repository, from whichever folder `blood test` runs in: the top folder,
+/// or any package's. `path` starts from the top folder. Every test that reads such a file asks here.
+pub fn from_top(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("plaster/package.blood")? { path.clone() } else { "../${path}" }
+}
+
 /// Puts the bytes of a sample file at `/bundle/config.json` in an in-memory file system and loads
 /// it from there. Only the sample itself comes from the real disk.
 priv fn load_sample(name: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoError, Error } {
-    // Tests run from the repository root or from inside `plaster/`.
-    let folder = if std.sys.Fs.exists("package.blood")? { "spec_samples" } else { "plaster/spec_samples" }
-    let sample = std.sys.Fs.read("${folder}/${name}")?
+    let sample = std.sys.Fs.read(from_top("plaster/spec_samples/${name}")?)?
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/bundle")?
         std.sys.Fs.write("/bundle/config.json", sample)?
@@ -207,6 +211,10 @@ test "a name with a dot or an equals sign in it does not pass for a setting plas
     ] {
         assert names(with_more(inside, "\"${key}\":1")?) == [name.clone()]
     }
+    // Nor with a value that plaster applies for the mount on `/proc`.
+    for (key, value) in [("mounts.type", "proc"), ("mounts.source", "proc"), ("mounts.options", "rw")] {
+        assert names(with_more("", "\"${key}\":\"${value}\"")?) == [key.clone()]
+    }
     assert names(with_more("", r#""mounts":[{"destination":"/proc","type=proc":1,"options=rw":1}]"#)?) == ["mounts/type=proc", "mounts/options=rw"]
 }
 
@@ -230,7 +238,13 @@ test "the mount on /proc is looked into, and the others are not" {
         (r#"{"destination":"/sys","type":"sysfs","options":["ro"],"moon":1}"#, []),
         (r#"{"type":"bind","options":["ro"]}"#, []),
     ]
-    for (entry, found) in cases { assert names(with_more("", "\"mounts\":[${entry}]")?) == found }
+    // It is looked into wherever it is in the list.
+    let other = r#"{"destination":"/dev","type":"tmpfs","options":["ro"]}"#
+    for (entry, found) in cases {
+        for list in [entry.clone(), "${other},${entry}", "${other},5,${entry},${other}"] {
+            assert names(with_more("", "\"mounts\":[${list}]")?) == found
+        }
+    }
     // Something other than a list is one mount that does not say where it goes.
     assert names(with_more("", r#""mounts":{"destination":"/proc","options":["ro"]}"#)?).is_empty()
 }
