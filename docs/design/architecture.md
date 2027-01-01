@@ -45,7 +45,7 @@ plaster is one Blood package, in a workspace, that builds one binary. Inside it,
 | `kernel` | Declares every kernel and C function plaster calls | Yes. The only part that uses FFI |
 | `launch` | The create and start sequence: namespaces, root folder, identity, then the app | Through `kernel` |
 | `cgroup` | Writes resource limits | Files only |
-| `watch` | The watcher process. It turns each path the kernel reports, which is the host's view, back into the path the app used, before any rule is matched | Through `kernel` |
+| `watch` | The watcher process. The kernel reports each path as the app's own. `watch` keeps the container's mounts open so that stays true, cuts ` (deleted)` off a path, and tells the app's opens from others'. It reads the list of mounts from the kernel (`/proc/<pid>/mountinfo`), never from `config.json`, and opens each without following links: an image could otherwise lead the watch to the host's own files | Through `kernel` |
 | `rules` | Reads the project's rules and the host's rules, and decides whether an action is covered ([decision 10](../decisions/0010-rules-live-in-the-project-and-on-the-host.md)). The files are TOML, and one that cannot be read stops the container from starting ([decision 11](../decisions/0011-the-rule-file-is-toml.md)). It also writes a host rule when plastermon sends an answer ([decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md)). Matching is pure code with no access to anything | Files only |
 | `record` | Writes what the watcher saw to a file, and exports it through OpenTelemetry | Files and network |
 | `serve` | Talks to plastermon over a local socket: the record, what is new, and questions waiting for an answer. It pushes a notice when something is new ([decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md)) | Socket only |
@@ -216,6 +216,9 @@ Answered since version 3:
 
 Still open:
 
+- When the watcher ends, the kernel allows everything. What does plaster do then: stop the container, or say the record is incomplete?
+- Where the file watch is set: the root folder's file system, every mount inside, or both, and what plaster says about volumes for an app that steps out of its mounts. See [the layers report](../reports/2027-01-watching-a-layered-root.md).
+- A rule that names a file can be avoided by giving the file another name. Rules by name stop mistakes, not an app that wants to get round them.
 - Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?

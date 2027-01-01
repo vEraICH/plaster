@@ -67,6 +67,7 @@ Afterwards the host's hostname was unchanged and nothing was left mounted. `bloo
 - **Issue #9, `plaster run`, has a working skeleton.** The order of calls in the example is the order `launch` needs.
 - **The watch can be set up from outside the container.** The parent marks the root folder's file system before the child exists. The child's own mount changes do not hide it from the watch.
 - **Paths arrive as the host sees them.** The kernel reported `/tmp/plaster-box/etc/motd`. plaster must turn that back into `/etc/motd` before matching a rule, and the example does. This is a real requirement for the `watch` part.
+  - **Correction, 1 January 2027.** This was wrong, and it was the architect's mistake: the example printed its paths only after its own translation, and the kernel's text was never looked at by itself. Run again with the kernel's own text printed, it gave `/bin/inside` and `/etc/motd`. Paths arrive as the app's own. The real requirement is smaller and different: keep the container's mounts open, cut off ` (deleted)`, and tell the app from others. See [the layers report](2027-01-watching-a-layered-root.md).
 
 ## Things that need care
 
