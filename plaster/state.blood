@@ -1,0 +1,315 @@
+/// Remembers each container between two runs of plaster, in a file of its own:
+/// `<root>/<id>/plaster.json`. Docker gives every runtime the same root folder, so other folders in
+/// it may be another runtime's. Those are left alone.
+namespace plaster.state
+
+/// The file plaster keeps in a container's folder. A folder without it is not plaster's.
+priv const FILE_NAME: str = "plaster.json"
+
+/// The format this plaster writes, and the only one it reads. **A change that an older plaster must
+/// not miss gets a new number.** A field that it may miss does not: names it does not know are skipped.
+priv const FORMAT: u64 = 1
+
+/// How the name starts of the file that Blood writes before it renames it to `plaster.json`. One stays
+/// behind when plaster is killed in between. Nothing reads it, and `remove` takes it away.
+priv const UNFINISHED: str = ".plaster.json.blood-tmp-"
+
+/// The longest name Linux gives a file or folder, in bytes.
+priv const LONGEST_ID: u64 = 255
+
+/// No file plaster writes is larger, so none is read. The longest path Linux takes is 4096 bytes, and
+/// JSON writes a byte as 6 at most.
+priv const LARGEST: u64 = 32768
+
+/// Folders and files are made for their owner only, from the first moment.
+priv const OWNER_FOLDER: u32 = 0o700
+priv const OWNER_FILE: u32 = 0o600
+
+/// What plaster remembers of one container.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Container {
+    pub id: str,
+    /// The full path of the bundle's folder: the next command may be run from another folder.
+    pub bundle: str,
+    pub status: Status,
+    /// The container's first process. Only a container that is `Creating` may have none.
+    @std.Json(omit_empty)
+    pub process: Option<Process>,
+}
+
+/// A process, in a way that no later process with the same number can be taken for it.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct Process {
+    pub number: i32,
+    /// When it started, as the kernel counts it: in ticks since the machine started.
+    pub started: u64,
+}
+
+/// The names the OCI runtime specification gives.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Creating, Created, Running, Stopped }
+
+/// Why a container cannot be told about, or changed. `in_words` says each for a person.
+@derive(std.Eq, std.Show)
+pub enum Error {
+    /// The id could name a path, or nothing at all.
+    BadId { id: str },
+    /// plaster has no container with this id.
+    NotThere { id: str },
+    /// Something is at `path`, and plaster does not trust it or cannot read it. It is never taken for
+    /// "no such container". `reason` may hold text from the file.
+    Unusable { path: str, reason: str },
+}
+
+/// What the file holds besides the container. It is read first, because a later format may change
+/// everything else.
+@derive(Copy, std.Json)
+priv struct Header { format: u64 }
+
+@derive(std.Json)
+priv struct File {
+    format: u64,
+    container: Container,
+}
+
+/// What the kernel tells about a process.
+@derive(Copy, std.Eq, std.Show)
+priv struct Seen {
+    started: u64,
+    /// It has ended, and its number is kept only until its parent has asked how.
+    ended: bool,
+}
+
+/// Writes down `container` in place of what was known of it. The folder is made when it is not there,
+/// and `root` too. Whoever reads meanwhile gets the old file or the new one, never a part. A folder
+/// with the same name that is not plaster's is refused.
+priv fn save(root: str, container: Container) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    check_id(container.id)?
+    let folder = std.path.join(root, container.id)
+    let file = std.path.join(folder, FILE_NAME)
+    let text = std.json.encode(File { format: FORMAT, container: container.clone() })
+    // So that nothing is written that could not be read again.
+    let _ = parse(text, container.id, file)?
+    if text.len() > LARGEST { fail unusable(file, "it would be too large") }
+    make_private(root)?
+    check_root(root)?
+    let made = try { std.sys.Fs.create_dir_mode(folder, OWNER_FOLDER)?; true } catch {
+        std.sys.IoError { kind: .Exists, .. } => false,
+        _ => ?,
+    }
+    if !made {
+        check_is_folder(folder)?
+        check_rights(folder)?
+        // Empty, or with only an unfinished file in it, it is what a killed plaster leaves.
+        if !std.sys.Fs.exists(file)? && foreign(folder)? is .Some(name) {
+            fail unusable(folder, "it holds ${quoted(name)} and no ${FILE_NAME}, so it is not plaster's")
+        }
+    }
+    write(file, text) catch {
+        error => {
+            // An empty folder that stays behind does no harm, so only the first failure is told.
+            if made { std.sys.Fs.remove(folder) catch { std.sys.IoError { .. } => fail error } }
+            fail error
+        },
+    }
+}
+
+/// What is known of the container `id`. The status is checked against the kernel: a container whose
+/// process is gone is `Stopped`, whatever the file says.
+priv fn load(root: str, id: str) -> Container needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let folder = find(root, id)?
+    let file = std.path.join(folder, FILE_NAME)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, LARGEST)?
+    let container = parse(bytes, id, file)?
+    container.status = checked(container)?
+    container
+}
+
+/// The ids of plaster's containers, in order. Each one's file may still turn out to be unusable: `load`
+/// says so. There are none when `root` does not exist.
+priv fn list(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let ids: Vec<str> = []
+    let entries = std.sys.Fs.list(root) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return ids,
+        error => fail error,
+    }
+    check_root(root)?
+    for entry in entries {
+        if entry.kind != .Dir || !is_id(entry.name) { continue }
+        if std.sys.Fs.exists(std.path.join(std.path.join(root, entry.name), FILE_NAME))? { ids.push(entry.name.clone()) }
+    }
+    ids
+}
+
+/// Forgets the container `id`, and takes its folder away. It does not ask whether the container still
+/// runs. Only files that this part made are removed: when the folder holds anything else, nothing is.
+priv fn remove(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let folder = find(root, id)?
+    if foreign(folder)? is .Some(name) {
+        fail unusable(folder, "it holds ${quoted(name)}, which plaster did not make. Nothing was removed")
+    }
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name != FILE_NAME { std.sys.Fs.remove(std.path.join(folder, entry.name))? }
+    }
+    // Last of the files, so that a container half removed is still a container.
+    std.sys.Fs.remove(std.path.join(folder, FILE_NAME))?
+    // This removes an empty folder only.
+    std.sys.Fs.remove(folder)?
+}
+
+/// Pure: the error as a person reads it. Text that is not plaster's own is in quotes or escaped.
+/// Docker looks for the words `does not exist`.
+priv fn in_words(error: Error) -> str {
+    match error {
+        .BadId { id } => "${quoted(id)} cannot be a container's id. It may have letters, digits, `_`, `-`, `.` and `+`, and at most ${LONGEST_ID} of them",
+        .NotThere { id } => "container ${quoted(id)} does not exist",
+        .Unusable { path, reason } => "${quoted(path)} cannot be used: ${std.text.escape_term_hazards(reason)}",
+    }
+}
+
+/// The folder of the container `id`, once it is sure that there is one and that it is plaster's.
+priv fn find(root: str, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    check_id(id)?
+    let folder = std.path.join(root, id)
+    if !std.sys.Fs.exists(folder)? { fail .NotThere { id: id.clone() } }
+    check_root(root)?
+    check_is_folder(folder)?
+    // Before its rights are looked at: another runtime's may have others.
+    if !std.sys.Fs.exists(std.path.join(folder, FILE_NAME))? { fail .NotThere { id: id.clone() } }
+    check_rights(folder)?
+    folder
+}
+
+priv fn check_id(id: str) fails { Error } {
+    if !is_id(id) { fail .BadId { id: id.clone() } }
+}
+
+/// Whether `id` can only be the name of one thing in a folder.
+priv fn is_id(id: str) -> bool {
+    if id.is_empty() || id.len() > LONGEST_ID || id == "." || id == ".." { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' || b == '+') { return false }
+    }
+    true
+}
+
+/// Makes the folder `path` and those above it that are missing, for their owner only. Docker runs
+/// plaster with a `umask` of 0, so the usual rights would let everybody write in them.
+priv fn make_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    let above = std.path.parent(path) ?? ""
+    if !above.is_empty() { make_private(above)? }
+    // It is there by now when another command was first, or when the path ends in `/.`.
+    if (try std.sys.Fs.create_dir_mode(path, OWNER_FOLDER)) is .Err(error) && error.kind != .Exists { fail error }
+}
+
+/// Refuses a root folder that others can write in: they could put a container of their own there. The
+/// root itself may be reached through a link, as `/var/run` is.
+priv fn check_root(root: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    if std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?.mode & 0o022 != 0 {
+        fail unusable(root, "others than its owner can write in it")
+    }
+}
+
+priv fn check_is_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    match std.sys.Fs.lstat(folder)?.kind {
+        .Dir => {},
+        .Symlink => fail unusable(folder, "it is a symbolic link, which plaster does not follow"),
+        _ => fail unusable(folder, "it is not a folder"),
+    }
+}
+
+/// Refuses a container's folder with other rights than plaster gives it.
+priv fn check_rights(folder: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    if std.sys.Fs.lstat(folder)?.mode & 0o077 != 0 {
+        fail unusable(folder, "others than its owner can use it")
+    }
+}
+
+/// The name of something in `folder` that this part did not make, if there is any.
+priv fn foreign(folder: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.sys.Fs.list_lossless(folder)?
+    for entry in found.entries {
+        if entry.kind != .File || !(entry.name == FILE_NAME || entry.name.starts_with(UNFINISHED)) { return .Some(entry.name.clone()) }
+    }
+    if found.invalid.is_empty() { .None } else { .Some("a name that is not text") }
+}
+
+/// Puts `text` in `file`: first in a new file beside it, which goes to the disk and then takes its name.
+/// When this fails, the new file is removed and the old one is as it was. Only when the disk fails after
+/// the new name is given does the new one stay.
+priv fn write(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let new = std.sys.AtomicFile.create(file, OWNER_FILE)?
+    std.sys.AtomicFile.write_all(new, text) catch {
+        error => {
+            std.sys.AtomicFile.abort(move new)
+            fail error
+        },
+    }
+    std.sys.AtomicFile.commit_durable(move new, .Stable)?
+}
+
+/// Pure: the bytes of a `plaster.json` in, the container out. `id` is the name of its folder, and `path`
+/// is only for the error.
+priv fn parse(bytes: [u8], id: str, path: str) -> Container fails { Error } {
+    let header = std.json.decode_bytes<Header>(bytes) catch { error => fail unusable(path, error.format_in(bytes)) }
+    if header.format != FORMAT {
+        fail unusable(path, "its format is ${header.format}, and this plaster reads only ${FORMAT}. Another version of plaster wrote it")
+    }
+    let container = (std.json.decode_bytes<File>(bytes) catch { error => fail unusable(path, error.format_in(bytes)) }).container
+    if container.id != id { fail unusable(path, "it is about the container ${quoted(container.id)}") }
+    if !container.bundle.starts_with("/") { fail unusable(path, "its bundle is ${quoted(container.bundle)}, which is not a full path") }
+    match container.process {
+        .Some(process) => if process.number <= 0 { fail unusable(path, "its process has the number ${process.number}") },
+        .None => if container.status != .Creating { fail unusable(path, "it has no process, and its status is not creating") },
+    }
+    container
+}
+
+priv fn unusable(path: str, reason: str) -> Error { .Unusable { path: path.clone(), reason: reason.clone() } }
+
+/// The status, once the kernel has been asked about the process. While a container is being created
+/// it may have no process yet, and then there is nothing to ask.
+priv fn checked(container: Container) -> Status needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(process) = container.process else { return container.status }
+    let .Some(now) = seen(process.number)? else { return .Stopped }
+    if now.ended || now.started != process.started { .Stopped } else { container.status }
+}
+
+/// What the kernel tells about the process `number`, or nothing when there is none.
+priv fn seen(number: i32) -> Option<Seen> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let place = "/proc/${number}/stat"
+    let line = std.sys.Fs.read(place) catch {
+        error => {
+            // `ESRCH`: it went while its file was being read.
+            if error.kind != .NotFound && error.kind != (std.sys.IoKind.Other { code: std.os.ESRCH }) { fail error }
+            // Without `/proc`, every process would look gone.
+            let _ = std.sys.Fs.lstat("/proc/self")?
+            return .None
+        },
+    }
+    match parse_stat(line) {
+        .Some(found) => .Some(found),
+        .None => fail std.sys.io_of(std.os.EINVAL, place),
+    }
+}
+
+/// Pure: reads a line of `/proc/<number>/stat`. The second field is the program's name in brackets. It
+/// may hold spaces, brackets and bytes that are not text, so the rest is counted from the last bracket.
+priv fn parse_stat(line: [u8]) -> Option<Seen> {
+    let after: u64 = 0
+    for i in 0..line.len() { if line[i] == ')' { after = i + 1 } }
+    if after == 0 { return .None }
+    let rest = std.text.from_utf8_lossy(line[after..line.len()].to_vec())
+    let fields = rest.trim().split(" ")
+    // The state is the third field of the line, and the start time is the 22nd.
+    if fields.len() < 20 { return .None }
+    let started = std.num.parse_u64(fields[19]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    .Some(Seen { started, ended: fields[0] == "Z" || fields[0] == "X" })
+}
+
+/// Text that is not plaster's own, in double quotes, with every quote, line break and control character
+/// in it written as an escape.
+priv fn quoted(text: str) -> str { std.text.escape_term_hazards(std.json.encode(text)) }
