@@ -1,0 +1,203 @@
+/// Starts a bundle's program in its own namespaces, with the bundle's folder as its root, and
+/// waits for it to end.
+namespace plaster.launch
+
+// What `plaster run` exits with when it is not the program's own exit status. `docker run` uses the
+// same numbers.
+priv const FAILED: u8 = 125
+priv const CANNOT_RUN: u8 = 126
+priv const NOT_FOUND: u8 = 127
+/// Added to the number of the signal that ended the program.
+priv const SIGNAL: u8 = 128
+
+/// The kernel's error for a file that is not a program, or is one for another processor. Blood has
+/// no name for it.
+priv const ENOEXEC: i32 = 8
+
+/// Runs the program that `config.json` in the folder `bundle` names, and answers its exit status.
+/// Anything else is said on standard error, and the answer is 127 when the program is not found,
+/// 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
+/// signal ends the program, the answer is 128 plus the signal's number.
+pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+    let spec = plaster.spec.load(bundle) catch {
+        std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),
+        plaster.spec.Error.Missing { field } => return stop(FAILED, "config.json has no ${field}"),
+        plaster.spec.Error.Malformed { reason } => return stop(FAILED, "config.json cannot be used: ${reason}"),
+    }
+    if refusal(spec) is .Some(reason) { return stop(FAILED, reason) }
+    start(std.path.join(bundle, spec.root.path), spec)
+}
+
+/// Pure: why plaster will not start what `spec` asks for, if it will not. Each of these would run
+/// the program differently from what the file says, or change the host.
+priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
+    for entry in spec.namespaces {
+        let name = kind_name(entry.kind)
+        if entry.path is .Some(path) {
+            return .Some("config.json asks to join the existing ${name} namespace at ${path}. Joining is not supported yet")
+        }
+        if flag(entry.kind) == 0 {
+            return .Some("config.json lists the namespace type ${name}, which plaster cannot create yet")
+        }
+    }
+    if !lists(spec, .Mount) {
+        return .Some("config.json does not list the namespace type mount. Without it, swapping the root folder would change the host")
+    }
+    if spec.hostname.is_some() && !lists(spec, .Uts) {
+        return .Some("config.json sets hostname but does not list the namespace type uts. That would rename the host")
+    }
+    let user = spec.process.user
+    if user.uid != 0 || user.gid != 0 {
+        return .Some("config.json sets process.user to user ${user.uid} and group ${user.gid}. plaster can only run as user 0 and group 0 yet")
+    }
+    .None
+}
+
+priv fn lists(spec: plaster.spec.Spec, kind: plaster.spec.Kind) -> bool {
+    for entry in spec.namespaces { if entry.kind == kind { return true } }
+    false
+}
+
+/// The kernel's flag for a new namespace of this kind, or 0 when plaster cannot create one.
+priv fn flag(kind: plaster.spec.Kind) -> i32 {
+    match kind {
+        .Pid => plaster.kernel.NEW_PROCESS,
+        .Network => plaster.kernel.NEW_NETWORK,
+        .Mount => plaster.kernel.NEW_MOUNT,
+        .Ipc => plaster.kernel.NEW_IPC,
+        .Uts => plaster.kernel.NEW_HOSTNAME,
+        .User | .Cgroup | .Time => 0,
+    }
+}
+
+/// The kind as `config.json` writes it.
+priv fn kind_name(kind: plaster.spec.Kind) -> str {
+    match kind {
+        .Pid => "pid",
+        .Network => "network",
+        .Mount => "mount",
+        .Ipc => "ipc",
+        .Uts => "uts",
+        .User => "user",
+        .Cgroup => "cgroup",
+        .Time => "time",
+    }
+}
+
+/// Starts the program in a child process and waits for it.
+priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+    let doing = "create the process namespace"
+    try {
+        // Only children move into a new process namespace, so this one comes before `fork`. The
+        // child creates the others, and this process stays in the host's.
+        if lists(spec, .Pid) { plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)? }
+        doing = "start a process"
+        let child = plaster.kernel.Kernel.fork()?
+        if child == 0 {
+            let code = become_the_app(root, spec)
+            plaster.kernel.Kernel.exit(code)
+            // Only a fake kernel gets here.
+            return code
+        }
+        doing = "wait for the program"
+        match plaster.kernel.Kernel.waitpid(child)? {
+            .Exited { code } => code,
+            .Killed { signal } => SIGNAL + signal,
+        }
+    } catch { error => stop(FAILED, "cannot ${doing}: ${error_name(error)}") }
+}
+
+/// Everything the child does. It returns only when the program could not be started, and answers
+/// the child's exit code.
+priv fn become_the_app(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+    let flags: i32 = 0
+    for entry in spec.namespaces { if entry.kind != .Pid { flags = flags | flag(entry.kind) } }
+    let doing = "create the namespaces"
+    try {
+        plaster.kernel.Kernel.unshare(flags)?
+        // Before any other mount, or the changes below would reach the host.
+        doing = "make the mounts private"
+        plaster.kernel.Kernel.mount("none", "/", "none", plaster.kernel.MOUNT_PRIVATE | plaster.kernel.MOUNT_AND_BELOW)?
+        // `pivot_root` takes only a mount, so the folder is mounted onto itself.
+        doing = "mount the root folder ${root}"
+        plaster.kernel.Kernel.mount(root, root, "none", plaster.kernel.MOUNT_FOLDER | plaster.kernel.MOUNT_AND_BELOW)?
+        doing = "enter the root folder ${root}"
+        plaster.kernel.Kernel.chdir(root)?
+        // The old root lands on top of the new one, and is then let go.
+        doing = "swap the root folder"
+        plaster.kernel.Kernel.pivot_root(".", ".")?
+        doing = "let go of the host's root folder"
+        plaster.kernel.Kernel.detach(".")?
+        doing = "enter the new root folder"
+        plaster.kernel.Kernel.chdir("/")?
+        doing = "mount /proc, which must be a folder in the root folder"
+        plaster.kernel.Kernel.mount("proc", "/proc", "proc", plaster.kernel.MOUNT_NO_SETUID | plaster.kernel.MOUNT_NO_DEVICES | plaster.kernel.MOUNT_NO_PROGRAMS)?
+        if spec.hostname is .Some(name) {
+            doing = "set the hostname"
+            plaster.kernel.Kernel.sethostname(name)?
+        }
+        doing = "enter process.cwd, ${spec.process.cwd}"
+        plaster.kernel.Kernel.chdir(spec.process.cwd)?
+        // A descriptor left open here could be a way out of the container.
+        doing = "close plaster's open files"
+        plaster.kernel.Kernel.close_from(3)?
+    } catch { error => return stop(FAILED, "cannot ${doing}: ${error_name(error)}") }
+    execute(spec.process.args, spec.process.env)
+}
+
+/// Tries each place the program may be, and becomes the first that runs. Like a shell, it goes on
+/// past a file it is not allowed to run, and remembers it.
+priv fn execute(args: Vec<str>, env: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+    let refused = ""
+    for place in places(args[0], env) {
+        let error = match try plaster.kernel.Kernel.execve(place, args, env) {
+            // Only a fake kernel gets here.
+            .Ok(_) => return 0,
+            .Err(error) => error,
+        }
+        // The kernel also says "no such file" for a program that is there but needs a loader that
+        // is not.
+        let missing = error.code == std.os.ENOENT || error.code == std.os.ENOTDIR
+        if missing && !(std.sys.Fs.exists(place) ?? false) { continue }
+        let reason = if missing {
+            "it is there, but the loader or interpreter it needs is not"
+        } else if error.code == ENOEXEC {
+            "it is not a program this machine can run"
+        } else {
+            error_name(error)
+        }
+        if refused.is_empty() { refused = "cannot run ${place}: ${reason}" }
+        if error.code != std.os.EACCES { break }
+    }
+    if refused.is_empty() { stop(NOT_FOUND, "program not found: ${args[0]}") } else { stop(CANNOT_RUN, refused) }
+}
+
+/// Pure: where to look for the program `name`, in order. A name with a `/` is a path, and the only
+/// place. Any other is looked for in the folders of `PATH`. Empty entries are skipped: a shell
+/// takes one for the current folder, and plaster does not guess that.
+priv fn places(name: str, env: Vec<str>) -> Vec<str> {
+    if name.contains("/") { return [name.clone()] }
+    let found: Vec<str> = []
+    if name.is_empty() { return found }
+    for entry in env {
+        if !entry.starts_with("PATH=") { continue }
+        let folders: str = entry["PATH=".len()..entry.len()].clone()
+        for folder in folders.split(":") {
+            if !folder.is_empty() { found.push(std.path.join(folder, name)) }
+        }
+        break
+    }
+    found
+}
+
+/// Says why plaster stops, and answers `code`.
+priv fn stop(code: u8, reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("plaster: ${reason}")
+    code
+}
+
+/// The error's C name, such as `EPERM`, or its number when Blood has no name for it.
+priv fn error_name(error: std.os.Errno) -> str {
+    let name = error.name()
+    if name.is_empty() { "error ${error.code}" } else { name }
+}

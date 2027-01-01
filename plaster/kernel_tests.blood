@@ -9,6 +9,11 @@ pub enum Call {
     Waitpid { pid: i32 },
     Exit { code: u8 },
     Sethostname { name: str },
+    Mount { source: str, target: str, kind: str, flags: u64 },
+    Detach { target: str },
+    PivotRoot { new_root: str, put_old: str },
+    Chdir { path: str },
+    CloseFrom { first: u32 },
     Getpid,
     Geteuid,
 }
@@ -24,6 +29,10 @@ pub struct Answers {
     pub waitpid: Result<Ending, std.os.Errno>,
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
+    /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
+    /// call, and works on those that set up a container: `unshare`, `sethostname`, `mount`,
+    /// `detach`, `pivot_root`, `chdir` and `close_from`.
+    pub refuse_at: Option<u64>,
 }
 
 /// Lets a test read what was called, in order.
@@ -35,7 +44,7 @@ pub service Calls {
 pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
     let log: std.sync.Shared<std.sync.Mutex<Vec<Call>>> = std.sync.Shared.new_mutex<Vec<Call>>([])
     fn unshare(flags: i32) fails { std.os.Errno } {
-        record(log, .Unshare { flags })
+        set_up(log, answers.refuse_at, .Unshare { flags })?
         if answers.unshare is .Some(error) { fail error }
     }
     fn fork() -> i32 fails { std.os.Errno } {
@@ -51,7 +60,24 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
         answers.waitpid?
     }
     fn exit(code: u8) { record(log, .Exit { code }) }
-    fn sethostname(name: str) fails { std.os.Errno } { record(log, .Sethostname { name: name.clone() }) }
+    fn sethostname(name: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Sethostname { name: name.clone() })?
+    }
+    fn mount(source: str, target: str, kind: str, flags: u64) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Mount { source: source.clone(), target: target.clone(), kind: kind.clone(), flags })?
+    }
+    fn detach(target: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Detach { target: target.clone() })?
+    }
+    fn pivot_root(new_root: str, put_old: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .PivotRoot { new_root: new_root.clone(), put_old: put_old.clone() })?
+    }
+    fn chdir(path: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Chdir { path: path.clone() })?
+    }
+    fn close_from(first: u32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .CloseFrom { first })?
+    }
     fn getpid() -> i32 {
         record(log, .Getpid)
         1
@@ -67,9 +93,16 @@ priv fn record(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, move call: Call)
     std.sync.Shared.with_mutex(log) { mut calls => calls.push(call) }
 }
 
+/// Records `call`, then fails if it is the one to refuse.
+priv fn set_up(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Option<u64>, move call: Call) fails { std.os.Errno } {
+    let before = std.sync.Shared.with_mutex(log) { mut calls => calls.len() }
+    record(log, call)
+    if refuse_at is .Some(at) && at == before { fail std.os.Errno { code: std.os.EPERM } }
+}
+
 /// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), geteuid: 0 }
+    Answers { unshare: .None, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), geteuid: 0, refuse_at: .None }
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
@@ -122,6 +155,11 @@ test "the fake records every call in order" {
         Kernel.sethostname("box")?
         assert Kernel.getpid() == 1
         assert Kernel.geteuid() == 0
+        Kernel.mount("proc", "/proc", "proc", MOUNT_NO_SETUID)?
+        Kernel.detach("/old")?
+        Kernel.pivot_root(".", "old")?
+        Kernel.chdir("/")?
+        Kernel.close_from(3)?
         Kernel.exit(3)
         assert Calls.made() == [
             .Unshare { flags: NEW_IPC },
@@ -131,9 +169,27 @@ test "the fake records every call in order" {
             .Sethostname { name: "box" },
             .Getpid,
             .Geteuid,
+            .Mount { source: "proc", target: "/proc", kind: "proc", flags: MOUNT_NO_SETUID },
+            .Detach { target: "/old" },
+            .PivotRoot { new_root: ".", put_old: "old" },
+            .Chdir { path: "/" },
+            .CloseFrom { first: 3 },
             .Exit { code: 3 },
         ]
     }
+}
+
+test "the fake refuses the one call it is told to" {
+    provide { Kernel.Fake(Answers { refuse_at: .Some(1), ..allowing() }) } {
+        Kernel.chdir("/a")?
+        assert try { Kernel.chdir("/b")? } == .Err(std.os.Errno { code: std.os.EPERM })
+        Kernel.chdir("/c")?
+    }
+}
+
+test "pivot_root has its own number on each processor" {
+    assert pivot_root_number(std.os.CpuArch.X86_64) == 155
+    assert pivot_root_number(std.os.CpuArch.Aarch64) == 41
 }
 
 test "a test that needs root is skipped without it, and says so" {
@@ -198,6 +254,38 @@ test "a child becomes a program that gets its arguments and environment" {
     provide { Kernel.Live } {
         let child = Kernel.fork()?
         if child == 0 { Kernel.exit(become_checking_shell()) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+@target(os: "linux")
+test "waiting for a child answers the code it exited with" {
+    provide { Kernel.Live } {
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(7) }
+        assert Kernel.waitpid(child)? == .Exited { code: 7 }
+    }
+}
+
+/// Runs in a forked child: opens a file, closes every descriptor from 3 up, and answers 0 if the
+/// file was open before that and is not afterwards.
+priv fn close_as_child() -> u8 needs { Kernel, std.sys.Fs } {
+    try {
+        let open = "/proc/self/fd/${std.os.into_raw(std.sys.Fs.open("/dev/null", .Read)?)}"
+        let before = std.sys.Fs.exists(open)?
+        Kernel.close_from(3)?
+        if before && !std.sys.Fs.exists(open)? { 0 } else { 1 }
+    } catch {
+        std.os.Errno { code } => code.to_u8(),
+        std.sys.IoError { .. } => 255,
+    }
+}
+
+@target(os: "linux")
+test "closing from 3 up closes an open file" {
+    provide { Kernel.Live, std.sys.SystemFs } {
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(close_as_child()) }
         assert Kernel.waitpid(child)? == .Exited { code: 0 }
     }
 }

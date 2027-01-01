@@ -1,14 +1,18 @@
 /// Reads the command line and calls the right part of plaster.
 namespace plaster.cli
 
-const USAGE: str = "usage: plaster --version | probe"
+const USAGE: str = "usage: plaster --version | probe | run <bundle>"
 
 /// What the command line asks for.
-@derive(Copy, std.Eq)
-enum Command { Version, Probe, Unknown }
+@derive(std.Eq)
+enum Command { Version, Probe, Run { bundle: str }, Unknown }
 
-/// Pure: text in, a command out.
+/// Pure: text in, a command out. A bundle that starts with `-` is not accepted, so that a mistyped
+/// option is never taken for a folder.
 fn parse(args: Vec<str>) -> Command {
+    if args.len() == 2 && args[0] == "run" && !args[1].is_empty() && !args[1].starts_with("-") {
+        return .Run { bundle: args[1].clone() }
+    }
     if args.len() != 1 { return .Unknown }
     match args[0] {
         "--version" => .Version,
@@ -18,7 +22,7 @@ fn parse(args: Vec<str>) -> Command {
 }
 
 /// Does what `args` asks and returns the exit status: 0 for success, 2 for arguments plaster
-/// does not know.
+/// does not know. What `run` exits with is in `plaster.launch.run`.
 pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     match parse(args) {
         .Version => {
@@ -29,6 +33,7 @@ pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.
             plaster.probe.run()?
             0
         },
+        .Run { bundle } => plaster.launch.run(bundle),
         .Unknown => {
             std.sys.Stdio.eprintln(USAGE)
             2

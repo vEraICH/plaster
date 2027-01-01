@@ -1,0 +1,98 @@
+/* The app in the test bundle. It is one static file, so the root folder needs nothing else. It
+   prints what it can see from the inside, one fact on each line, and then ends as it is told to.
+
+   usage: inside [--report FILE] [--exit CODE | --signal NUMBER] */
+#include <ctype.h>
+#include <dirent.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static int by_name(const struct dirent **a, const struct dirent **b) {
+    return strcmp((*a)->d_name, (*b)->d_name);
+}
+
+static int is_number(const struct dirent *e) { return isdigit((unsigned char)e->d_name[0]); }
+static int is_entry(const struct dirent *e) { return strcmp(e->d_name, ".") && strcmp(e->d_name, ".."); }
+
+static void print_root(void) {
+    struct dirent **found;
+    int n = scandir("/", &found, is_entry, by_name);
+    printf("root:");
+    for (int i = 0; i < n; i++) printf(" %s", found[i]->d_name);
+    printf("\n");
+}
+
+static void print_processes(void) {
+    struct dirent **found;
+    printf("processes: %d\n", scandir("/proc", &found, is_number, by_name));
+}
+
+/* Leaves out the descriptor that reading the folder itself needs. */
+static void print_descriptors(void) {
+    DIR *d = opendir("/proc/self/fd");
+    printf("descriptors:");
+    for (struct dirent *e; d && (e = readdir(d));)
+        if (is_number(e) && atoi(e->d_name) != dirfd(d)) printf(" %s", e->d_name);
+    printf("\n");
+    if (d) closedir(d);
+}
+
+/* Each is a hexadecimal number with one bit for each signal. */
+static void print_signals(void) {
+    char line[256];
+    FILE *f = fopen("/proc/self/status", "r");
+    while (f && fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "SigIgn:\t", 8)) printf("ignored: %s", line + 8);
+        if (!strncmp(line, "SigBlk:\t", 8)) printf("blocked: %s", line + 8);
+    }
+    if (f) fclose(f);
+}
+
+static void print_mounts(void) {
+    char line[4096], place[4096];
+    FILE *f = fopen("/proc/self/mountinfo", "r");
+    printf("mounts:");
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "%*s %*s %*s %*s %4095s", place) == 1) printf(" %s", place);
+    printf("\n");
+    if (f) fclose(f);
+}
+
+static void print_namespaces(void) {
+    const char *kinds[] = {"pid", "net", "ipc", "uts", "mnt"};
+    for (int i = 0; i < 5; i++) {
+        char path[64], link[64] = "";
+        snprintf(path, sizeof path, "/proc/self/ns/%s", kinds[i]);
+        if (readlink(path, link, sizeof link - 1) < 0) strcpy(link, "?");
+        printf("namespace: %s\n", link);
+    }
+}
+
+int main(int argc, char **argv) {
+    int code = 0, sig = 0;
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--report") && !freopen(argv[i + 1], "w", stdout)) return 99;
+        if (!strcmp(argv[i], "--exit")) code = atoi(argv[i + 1]);
+        if (!strcmp(argv[i], "--signal")) sig = atoi(argv[i + 1]);
+    }
+    char text[4096] = "?";
+    printf("pid: %d\n", getpid());
+    gethostname(text, sizeof text);
+    printf("hostname: %s\n", text);
+    printf("folder: %s\n", getcwd(text, sizeof text) ? text : "?");
+    for (char **e = environ; *e; e++) printf("env: %s\n", *e);
+    print_root();
+    print_processes();
+    print_descriptors();
+    print_signals();
+    print_mounts();
+    print_namespaces();
+    fflush(stdout);
+    if (sig) raise(sig);
+    return code;
+}
