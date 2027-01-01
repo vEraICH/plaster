@@ -39,7 +39,7 @@ Do these in order. Finish each task's whole journey before starting the next, un
 3. **Mark it `ready`**, then start a builder with the brief below.
 4. **When the builder's pull request is open**, start a reviewer with the brief below. The reviewer must be a different agent from the builder.
 5. **Decide.**
-   - High risk, by the rule in `AGENTS.md`: label the pull request `needs-architect`, comment why, and stop work on it.
+   - High risk, by the rule in `AGENTS.md`: it carries `in-review` while its reviewer works. When the reviewer is satisfied, swap that for `needs-architect`, comment why it is high risk, and stop work on it. `needs-architect` always means "ready for the architect now". If the architect sends it back, it returns to `in-review`.
    - Reviewer found problems: send them back to the builder. After two rounds without agreement, label the issue `needs-decision` and stop.
    - Routine and the reviewer is satisfied: merge into `develop` with a merge commit.
    - Whatever the verdict, never merge while the automatic checks on the pull request are failing or still running. If they fail for a reason that is not the change itself, say so on the pull request and label it `needs-architect`.
@@ -61,6 +61,12 @@ Every agent may be signed in to GitHub as the same account. The text of a commen
 
 Because of the shared account, GitHub will not let a reviewer "approve" a pull request in its own sense. A reviewer's verdict is a comment that starts with its name and the word `Reviewed`, followed by what it checked. That comment is the approval.
 
+## The log, and work that runs beside
+
+- **One place for your reports.** Issue #85, "Orchestrator log". Post one short comment there at the end of each pass: what moved, what waits, and on whom. The architect reads it first.
+- **Keep one research issue running beside the code work** whenever their "May touch" lists share no file. Take the next from the lowest version that has one your machine can do.
+- **The throwaway virtual machine** is described in `docs/lab.md`, once issue #84 has written it. Give it to every builder and reviewer whose task makes kernel calls as root.
+
 ## Brief for a builder
 
 Give it exactly this, with the number filled in.
@@ -74,7 +80,8 @@ Give it exactly this, with the number filled in.
 > 5. Fix the lines of `README.md` and `docs/` that your change makes untrue, and only those. List them in the pull request. This is always inside "May touch".
 > 6. Run every check in "How to check". Build the program too: `blood check` alone misses some mistakes.
 > 7. Open a pull request into `develop` that names the issue and says what was done, how it was checked, and what was not checked.
-> 8. Do not merge it. Report back with the pull request number.
+> 8. If the pull request is high risk by rule 6, label it `in-review`. Do not label it `needs-architect`: the Orchestrator does that when the reviewer is satisfied.
+> 9. Do not merge it. Report back with the pull request number.
 
 ## Brief for a reviewer
 
