@@ -7,14 +7,16 @@ priv const FILE_NAME: str = "config.json"
 
 /// The settings plaster does not apply yet, by their full names. `mounts` is one more, read by
 /// itself. Take a name out when plaster applies it.
-priv const NOT_APPLIED: [str; 14] = [
+priv const NOT_APPLIED: [str; 16] = [
     "process.terminal",
     "process.user.additionalGids",
+    "process.user.umask",
     "process.capabilities",
     "process.rlimits",
     "process.noNewPrivileges",
     "process.oomScoreAdj",
     "root.readonly",
+    "domainname",
     "linux.resources",
     "linux.seccomp",
     "linux.maskedPaths",

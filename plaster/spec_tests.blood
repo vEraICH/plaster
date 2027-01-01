@@ -115,11 +115,13 @@ test "each setting that is not applied is named when the file asks for it, and o
     let cases: Vec<(str, str, str)> = [
         ("process", r#""terminal":true"#, "process.terminal"),
         ("user", r#""additionalGids":[0]"#, "process.user.additionalGids"),
+        ("user", r#""umask":18"#, "process.user.umask"),
         ("process", r#""capabilities":{"bounding":["CAP_KILL"]}"#, "process.capabilities"),
         ("process", r#""rlimits":[{"type":"RLIMIT_NOFILE","hard":1,"soft":1}]"#, "process.rlimits"),
         ("process", r#""noNewPrivileges":true"#, "process.noNewPrivileges"),
         ("process", r#""oomScoreAdj":-500"#, "process.oomScoreAdj"),
         ("root", r#""readonly":true"#, "root.readonly"),
+        ("", r#""domainname":"example.org""#, "domainname"),
         ("linux", r#""resources":{"devices":[]}"#, "linux.resources"),
         ("linux", r#""seccomp":{"defaultAction":"SCMP_ACT_ERRNO"}"#, "linux.seccomp"),
         ("linux", r#""maskedPaths":["/proc/kcore"]"#, "linux.maskedPaths"),
@@ -129,6 +131,7 @@ test "each setting that is not applied is named when the file asks for it, and o
         ("", r#""hooks":{"prestart":[]}"#, "hooks"),
         // Docker sends 0, and that is a value to set.
         ("process", r#""oomScoreAdj":0"#, "process.oomScoreAdj"),
+        ("user", r#""umask":0"#, "process.user.umask"),
         // The program is to have no capabilities at all.
         ("process", r#""capabilities":{}"#, "process.capabilities"),
         // A value of the wrong type is not a reason to refuse the file, and not applied either.
@@ -151,7 +154,7 @@ test "a setting that asks for nothing, or is in another place, is not named" {
         assert with_more("process", "\"${name}\":null")?.not_applied.is_empty()
     }
     for nothing in ["null", "false", "[ ]", "{ }", "\"\""] {
-        for (inside, name) in [("process", "terminal"), ("user", "additionalGids"), ("linux", "resources"), ("linux", "cgroupsPath"), ("", "hooks"), ("", "mounts")] {
+        for (inside, name) in [("process", "terminal"), ("user", "additionalGids"), ("user", "umask"), ("", "domainname"), ("linux", "resources"), ("linux", "cgroupsPath"), ("", "hooks"), ("", "mounts")] {
             let spec = with_more(inside, "\"${name}\":${nothing}")?
             assert spec.not_applied.is_empty()
             assert spec.mounts.is_empty()
