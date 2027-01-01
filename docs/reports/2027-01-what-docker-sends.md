@@ -10,7 +10,7 @@ plaster's commands for 0.0.3 and 0.0.4 must be built from what Docker really doe
 
 **For a normal run, Docker calls four commands: `create`, `start`, `delete`, and `delete --force`.** It is the same four for `hello-world` and for a shell in `alpine`. `docker stop` and `docker rm -f` add `kill`. **Docker never called `state`**, in 75 recorded calls. Later runs, here and by the reviewer, did not show it either.
 
-The commands are small. The `config.json` is not. It asks for seven kinds of namespace, ten mounts, a system call filter, a device filter, a reduced set of capabilities, and more. Of that, plaster's `develop` branch reads seven fields and acts on none.
+The commands are small. The `config.json` is not. It asks for seven kinds of namespace, ten mounts, a system call filter, a device filter, a reduced set of capabilities, and more. When this was recorded, plaster's `develop` branch read seven fields of it and acted on none. `plaster run` has been merged since. It acts on most of those, and would refuse both files, because it cannot create two of the namespaces.
 
 ## What was run
 
@@ -195,11 +195,11 @@ So the watcher must close everything it inherited. The same goes for the waiting
 
 ## Every setting plaster does not handle today
 
-"Today" is the `develop` branch. It reads `ociVersion`, `process.args`, `process.env`, `process.cwd`, `root`, `hostname` and the kinds in `linux.namespaces`, and acts on none of them. Pull request #66, not merged yet, acts on all of those but `ociVersion` and `root.readonly`, and reads the user and group. The last column is about that pull request, from reading its code.
+"Today" is `develop` with `plaster run` in it (pull request #66). It reads `ociVersion`, `process.args`, `process.env`, `process.cwd`, `root`, `hostname`, `linux.namespaces`, and the user and group. It acts on all of them but `ociVersion` and `root.readonly`. The last column comes from reading its code, not from running it on these files.
 
 The two files hold the same settings, except for `process.terminal`. The values differ only where the table says so. One file is kept in [the example](../../examples/docker-recorder/config-alpine-sh.json).
 
-| Setting | What Docker asks for | With pull request #66 |
+| Setting | What Docker asks for | What `plaster run` does today |
 |---|---|---|
 | `ociVersion` | `1.3.0` | Read, and must be there. Not acted on: any version is taken |
 | `process.args`, `env`, `cwd` | `/hello` or `sh`. `PATH` and `HOSTNAME`, and `TERM=xterm` for the shell. `/` | Done |
@@ -292,5 +292,5 @@ Tasks 1 to 3 can be built and tested without root. 4 needs 2 and 3, and 5 to 7 n
 - **Most options of `docker run`**: `--memory`, `--cpus`, `--user`, `--read-only`, `-v`, `-i` alone, `--init`, `--privileged`, `--pid=host`, `--security-opt`, `--restart`. Each changes `config.json`.
 - **`docker stats`, `docker update`, `docker kill -s`, checkpoints, Docker Compose, Kubernetes, and rootless Docker.**
 - **Resizing a real terminal.** The terminal here came from `script`.
-- **plaster itself under Docker.** What is said about pull request #66 is from reading its code.
+- **plaster itself under Docker.** What is said about `plaster run` is from reading its code.
 - **Time.** The machine is emulated and slow, so no duration here says anything about speed.
