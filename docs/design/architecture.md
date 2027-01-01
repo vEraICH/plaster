@@ -15,7 +15,7 @@ plaster             creates one container, and watches it      <- this project
 Linux kernel        does the isolating and the observing
 ```
 
-The engine calls plaster the same way it calls `runc`: it hands over a folder (the bundle) holding the unpacked image and a `config.json`, and runs commands such as `create`, `start`, `kill` and `delete`. See [decision 1](../decisions/0001-an-oci-runtime-under-docker.md).
+The engine calls plaster the same way it calls `runc`: it hands over a folder (the bundle) holding a `config.json`, which says how to run the container and where its root folder is, and runs the commands `create`, `start`, `kill` and `delete`. Docker keeps the unpacked image outside the bundle. All of this was recorded from a real engine: see [what Docker sends](../reports/2027-01-what-docker-sends.md). See [decision 1](../decisions/0001-an-oci-runtime-under-docker.md).
 
 One fact shapes the command line. Docker's engine does not call a runtime through the OCI specification alone. It calls it with `runc`'s own command-line flags. Other runtimes that plug into Docker accept the same flags, and plaster has to as well. Which flags are needed has been recorded from a real engine: see [the Docker report](../reports/2027-01-what-docker-sends.md).
 

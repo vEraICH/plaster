@@ -57,7 +57,8 @@ Over time the rules describe what the app needs. That is telemetry on day one, a
 | 0.0.1 | plaster runs a container from a folder |
 | 0.0.2 | It works on ARM |
 | 0.0.3 | The commands Docker uses |
-| 0.0.4 | What a real image needs |
+| 0.0.4 | A real image starts |
+| 0.0.5 | A real image is held |
 | **0.1.0** | **Docker can call plaster** |
 | 0.2.0 | plaster observes, and plastermon shows it |
 | next | Asking and rules, then the rest |

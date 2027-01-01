@@ -10,8 +10,9 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 |---|---|---|
 | **0.0.1** | plaster runs a container from a folder | `plaster run` starts a program from a bundle, isolated. It refuses what it cannot do safely, warns about every setting it ignores, does not change the machine it runs on while setting up, and gives the same result as `runc` on a test bundle |
 | **0.0.2** | It works on ARM | The same, checked on the Linux virtual machine of an ARM Mac, with any fixes that brings |
-| **0.0.3** | The commands Docker uses | `create`, `start`, `state`, `kill` and `delete`, and plaster remembers each container between calls |
-| **0.0.4** | What a real image needs | The standard mounts, a read-only root, a terminal and whatever else the research for 0.0.3 shows a real container expects |
+| **0.0.3** | The commands Docker uses | `create`, `start`, `kill` and `delete`, called the way a real Docker engine calls them, and plaster remembers each container between calls. `state` too, which the specification asks for and Docker never called |
+| **0.0.4** | A real image starts | What the two recorded images need before they start at all: the `cgroup` and `time` namespaces, the ten mounts, the devices in `/dev`, the cgroup, and the terminal |
+| **0.0.5** | A real image is held | What keeps a container from harming its host: the reduced capabilities, the masked and read-only paths, and the two filters, for system calls and for devices, as far as the research for them allows |
 | **0.1.0** | **Docker can call plaster** | `docker run --runtime=plaster` starts a small real image and a shell in it, on x86-64 and on ARM. The README says what it does not hold yet. There is no watching |
 | 0.1.x | No new functions | Fixes, hardening, tests and docs |
 | **0.2.0** | plaster observes, and plastermon shows it | plaster records what a container did, report only, and offers it on a local socket. plastermon connects and shows it live. No asking and no rules |
@@ -43,8 +44,17 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 
 ## What a version below 0.1.0 does not protect against
 
-Until 0.0.4, a program started by `plaster run` cannot see the host's files, but it is still full root: it has every capability and can write kernel settings under `/proc/sys`. So `plaster run` is for programs we trust, in a lab machine. Taking those powers away is part of "what a real image needs".
+Until 0.0.5, a program started by plaster cannot see the host's files, but it is still full root: it has every capability and can write kernel settings under `/proc/sys`. So plaster is for programs we trust, in a lab machine. Taking those powers away is 0.0.5.
 
 ## What we are least sure of
 
-0.0.3 and 0.0.4. What Docker really sends to a runtime has now been recorded, in [this report](reports/2027-01-what-docker-sends.md). If 0.0.4 turns out to be more than one step, it will be split.
+0.0.5. What Docker really sends to a runtime has been recorded, in [this report](reports/2027-01-what-docker-sends.md), and it showed that the old 0.0.4 was two steps: starting a real image, and holding it. So 0.0.4 was split on 1 January 2027, as this page said it might be.
+
+Two parts of 0.0.5 are large and unproven from Blood:
+
+- **The system call filter.** Docker asks for 371 named calls to be allowed, some depending on their arguments. It must be compiled into a filter and installed.
+- **The device filter.** On current Linux it is a small eBPF program. [Decision 5](decisions/0005-watch-with-fanotify-and-seccomp-notification.md) avoided eBPF for watching. This is a different use, and is judged on its own.
+
+Each gets a research issue first. Whether 0.1.0 waits for both is the owner's choice, and is open. Until they exist, plaster says plainly, each time, that they are not applied.
+
+Also open: ordinary servers run Docker with the systemd cgroup driver. plaster supports it, or says that it needs the other driver.
