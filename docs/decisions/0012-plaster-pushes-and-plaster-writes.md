@@ -27,6 +27,10 @@ The second point is not yet shown in code. The sketch's monitor still writes the
 
 ## Still open
 
-- The names of the messages. The sketch uses `pending.list`, `pending.answer` and `pending.changed`.
 - What plastermon does when it loses plaster and plaster comes back.
 - More than one plastermon connected at once: who gets the notice, and what happens when two people answer the same question.
+
+## Added 1 January 2027
+
+- **The message names are decided:** `pending.list`, `pending.answer` and `pending.changed`. They are in the `protocol` package, and a test pins them.
+- **A field may be added to a message. A field is never removed or renamed.** An older plastermon must go on working with a newer plaster, and the other way round.

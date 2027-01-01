@@ -36,6 +36,15 @@ jobs:
           blood build plaster.main -o ./plaster-bin
           ./plaster-bin --version
           ./plaster-bin probe
+          blood build plastermon.main -o ./plastermon-bin
+          ./plastermon-bin --version
+      - name: An unknown argument is refused with exit status 2
+        run: |
+          for program in ./plaster-bin ./plastermon-bin; do
+            status=0
+            "$program" --no-such-argument || status=$?
+            if [ "$status" -ne 2 ]; then echo "$program gave $status, expected 2"; exit 1; fi
+          done
       - name: Test as root, including the tests tagged root
         run: sudo env "PATH=$PATH" "HOME=$HOME" blood test
 
