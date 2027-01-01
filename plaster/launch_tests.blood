@@ -127,7 +127,53 @@ test "the default file from runc spec is not refused" {
         let folder = if std.sys.Fs.exists("package.blood")? { "spec_samples" } else { "plaster/spec_samples" }
         let result = ran(std.sys.Fs.read_text("${folder}/runc-default.json")?, [], plaster.kernel.allowing())?
         assert result.code == 0
-        assert result.said == ""
+        let expected: Vec<str> = [
+            "process.terminal, which is not applied yet",
+            "process.capabilities, which is not applied yet",
+            "process.rlimits, which is not applied yet",
+            "process.noNewPrivileges, which is not applied yet",
+            "root.readonly, which is not applied yet",
+            "linux.resources, which is not applied yet",
+            "linux.maskedPaths, which is not applied yet",
+            "linux.readonlyPaths, which is not applied yet",
+            "mounts, which is not applied yet for \"/dev\", \"/dev/pts\", \"/dev/shm\", \"/dev/mqueue\", \"/sys\", \"/sys/fs/cgroup\"",
+        ]
+        let said = ""
+        for line in expected { said.push("plaster: warning: config.json sets ${line}\n") }
+        assert result.said == said
+    }
+}
+
+test "the warnings come after every refusal, and before anything is asked of the kernel" {
+    let config = CONFIG.replace(r#""cwd":"/srv""#, r#""cwd":"/srv","terminal":true"#)
+    let refused = ran(config.replace(r#"{"type":"ipc"}"#, r#"{"type":"user"}"#), [], child())?
+    assert refused.code == 125
+    assert refused.said == "plaster: config.json lists the namespace type user, which plaster cannot create yet\n"
+    // The first call fails, and what plaster says about it is below the warning.
+    let failed = ran(config, [], plaster.kernel.Answers { refuse_at: .Some(0), ..child() })?
+    assert failed.code == 125
+    assert failed.said == "plaster: warning: config.json sets process.terminal, which is not applied yet\nplaster: cannot read which mount namespace plaster is in: EPERM\n"
+}
+
+/// What plaster warns about when the file's `mounts` is the JSON text `mounts`.
+priv fn mount_warning(mounts: str) -> str fails { std.sys.IoError, std.Malformed } {
+    ran(CONFIG.replace(r#""hostname":"#, "\"mounts\":${mounts},\"hostname\":"), [], plaster.kernel.allowing())?.said
+}
+
+test "one line names every mount but /proc, and no name can end it or hide it" {
+    assert mount_warning(r#"[{"destination":"/proc"}]"#)? == ""
+    let cases: Vec<(str, str)> = [
+        (r#"[{"destination":"/a"},{"destination":"/proc"},{"destination":"/b"}]"#, r#""/a", "/b""#),
+        (r#"[{"type":"bind"}]"#, "an entry with no destination"),
+        (r#"[{"destination":"/proc/sys"}]"#, r#""/proc/sys""#),
+        (r#"[{"destination":"/a\nplaster: \r\u001b[2K\u0000"}]"#, r#""/a\nplaster: \r\u001b[2K\u0000""#),
+        // A quote, then characters that a terminal may act on: delete, a one-character escape, and
+        // one that turns the reading direction around.
+        (r#"[{"destination":"/a\", \"/b\\\u007f\u009b\u202e"}]"#, r#""/a\", \"/b\\\x7f\u{009b}\u{202e}""#),
+        (r#"[{"destination":"/งาน"}]"#, r#""/งาน""#),
+    ]
+    for (mounts, names) in cases {
+        assert mount_warning(mounts)? == "plaster: warning: config.json sets mounts, which is not applied yet for ${names}\n"
     }
 }
 

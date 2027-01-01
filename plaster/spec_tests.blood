@@ -49,6 +49,17 @@ test "the default file from runc spec is read" {
                 Namespace { kind: .Uts, path: .None },
                 Namespace { kind: .Mount, path: .None },
             ],
+            mounts: ["/proc", "/dev", "/dev/pts", "/dev/shm", "/dev/mqueue", "/sys", "/sys/fs/cgroup"],
+            not_applied: [
+                "process.terminal",
+                "process.capabilities",
+                "process.rlimits",
+                "process.noNewPrivileges",
+                "root.readonly",
+                "linux.resources",
+                "linux.maskedPaths",
+                "linux.readonlyPaths",
+            ],
         }
     }
 }
@@ -86,6 +97,85 @@ test "optional fields may be left out" {
     assert spec.hostname.is_none()
     assert spec.namespaces.is_empty()
     assert spec.process.user == User { uid: 0, gid: 0 }
+    assert spec.mounts.is_empty()
+    assert spec.not_applied.is_empty()
+}
+
+/// The smallest usable file, with `more` added to the object named `inside`, or to the file itself
+/// when that is empty.
+priv fn with_more(inside: str, more: str) -> Spec fails { Error } {
+    let text = r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/","user":{"uid":0}},"root":{"path":"/r"},"linux":{"namespaces":[]}}"#
+    let start = if inside.is_empty() { "{" } else { "\"${inside}\":{" }
+    assert text.contains(start)
+    let at = text.find(start) ?? 0
+    parse("${text[0..at + start.len()]}${more},${text[at + start.len()..text.len()]}")?
+}
+
+test "each setting that is not applied is named when the file asks for it, and only that one" {
+    let cases: Vec<(str, str, str)> = [
+        ("process", r#""terminal":true"#, "process.terminal"),
+        ("user", r#""additionalGids":[0]"#, "process.user.additionalGids"),
+        ("process", r#""capabilities":{"bounding":["CAP_KILL"]}"#, "process.capabilities"),
+        ("process", r#""rlimits":[{"type":"RLIMIT_NOFILE","hard":1,"soft":1}]"#, "process.rlimits"),
+        ("process", r#""noNewPrivileges":true"#, "process.noNewPrivileges"),
+        ("process", r#""oomScoreAdj":-500"#, "process.oomScoreAdj"),
+        ("root", r#""readonly":true"#, "root.readonly"),
+        ("linux", r#""resources":{"devices":[]}"#, "linux.resources"),
+        ("linux", r#""seccomp":{"defaultAction":"SCMP_ACT_ERRNO"}"#, "linux.seccomp"),
+        ("linux", r#""maskedPaths":["/proc/kcore"]"#, "linux.maskedPaths"),
+        ("linux", r#""readonlyPaths":["/proc/sys"]"#, "linux.readonlyPaths"),
+        ("linux", r#""sysctl":{"net.ipv4.ping_group_range":"0 1"}"#, "linux.sysctl"),
+        ("linux", r#""cgroupsPath":"/docker/1""#, "linux.cgroupsPath"),
+        ("", r#""hooks":{"prestart":[]}"#, "hooks"),
+        // Docker sends 0, and that is a value to set.
+        ("process", r#""oomScoreAdj":0"#, "process.oomScoreAdj"),
+        // The program is to have no capabilities at all.
+        ("process", r#""capabilities":{}"#, "process.capabilities"),
+        // A value of the wrong type is not a reason to refuse the file, and not applied either.
+        ("process", r#""terminal":"yes""#, "process.terminal"),
+        ("linux", r#""maskedPaths":7"#, "linux.maskedPaths"),
+        // A key may be there twice, or be written with an escape.
+        ("process", r#""terminal":true,"terminal":false"#, "process.terminal"),
+        ("process", r#""terminal":false,"terminal":true"#, "process.terminal"),
+        ("process", r#""termin\u0061l":true"#, "process.terminal"),
+    ]
+    for (inside, more, name) in cases {
+        let spec = with_more(inside, more)?
+        assert spec.not_applied == [name.clone()]
+        assert spec.mounts.is_empty()
+    }
+}
+
+test "a setting that asks for nothing, or is in another place, is not named" {
+    for name in ["terminal", "capabilities", "rlimits", "noNewPrivileges", "oomScoreAdj"] {
+        assert with_more("process", "\"${name}\":null")?.not_applied.is_empty()
+    }
+    for nothing in ["null", "false", "[ ]", "{ }", "\"\""] {
+        for (inside, name) in [("process", "terminal"), ("user", "additionalGids"), ("linux", "resources"), ("linux", "cgroupsPath"), ("", "hooks"), ("", "mounts")] {
+            let spec = with_more(inside, "\"${name}\":${nothing}")?
+            assert spec.not_applied.is_empty()
+            assert spec.mounts.is_empty()
+        }
+    }
+    assert with_more("root", r#""readonly":false"#)?.not_applied.is_empty()
+    assert with_more("", r#""terminal":true,"process.terminal":true,"x":{"process":{"terminal":true},"hooks":1}"#)?.not_applied.is_empty()
+    // `linux` may be `null`.
+    assert parse(r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/","user":null},"root":{"path":"/r"},"linux":null}"#)?.not_applied.is_empty()
+}
+
+test "the place of every mount is read, and one that does not say is not lost" {
+    let cases: Vec<(str, Vec<str>)> = [
+        (r#""mounts":[{"type":"proc","destination":"/proc"},{"destination":"\/a\nb"}]"#, ["/proc", "/a\nb"]),
+        (r#""mounts":[{"type":"bind"},{"destination":5},{"destination":null},null,"/x"]"#, ["", "", "", "", ""]),
+        (r#""mounts":"/x""#, [""]),
+        (r#""mounts":[{"destination":"/a"}],"mounts":[{"destination":"/b"}]"#, ["/a", "/b"]),
+        (r#""mounts":[{"destination":"/proc","destination":"/etc"}]"#, ["/etc"]),
+    ]
+    for (more, places) in cases {
+        let spec = with_more("", more)?
+        assert spec.mounts == places
+        assert spec.not_applied.is_empty()
+    }
 }
 
 test "the user, the group and the path of a namespace are read" {
