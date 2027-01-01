@@ -12,7 +12,7 @@ And one recording for [decision 16](../decisions/0016-what-0-1-0-holds-and-what-
 
 **Yes. Opens are reported, and the path that arrives is already the app's own, unless the app has changed its own root folder.** It made no difference whether a layered root folder was mounted by hand or by Docker, nor which of Docker's two ways of storing layers was used.
 
-- **No single place hears everything.** A watch on the root folder's **file system** cannot be stepped out of, but hears no volume. A watch on **every mount inside** hears volumes, but an app can step out of it without any privilege. Proposed: **both together, set between `create` and `start`**. What stays open is a volume, after the app has stepped out.
+- **No single place hears everything.** A watch on the root folder's **file system** hears no volume, but nothing tried got out of it. A watch on **every mount inside** hears volumes, but an app can step out of it without any privilege. Proposed: **both together, set between `create` and `start`**. What stays open is a volume, after the app has stepped out.
 - **The mounts must be read from the kernel, not from `config.json`**, and opened with care. An image can otherwise lead the watch to the host's own files.
 - **A rule about a name can be avoided** wherever the watch is set: the app gives the file another name first.
 - **The path is the real file, as the container's mounts give it at the moment plaster reads the report.** A symbolic link is already followed. A file renamed since has its new name. Once the container has ended, a volume's file loses the folder it was mounted on, unless plaster holds the container's mounts open.
@@ -84,12 +84,16 @@ An app asked about names with `refuse` in them, and then tried to get at such fi
 |---|---|---|---|---|
 | The root folder's **file system** | Every file of the root folder | Volumes, `/etc/hosts`, `/proc`, `/dev/shm` | For the root folder's files, nothing tried got out | `docker cp`, host programs in the merged folder |
 | **Every mount** inside | All of these | Mounts made later | **Without privilege:** new user and mount namespaces. Their mounts are copies with no watch on them, and every refused file could be read. **With `CAP_SYS_ADMIN`:** any new mount | Only what `runc` does inside |
-| **Both**, in one watch | All of these, asked once | The same, except for the root folder's files | The same ways, but **only to files of volumes** and of new file systems | What the first two rows say (put together from them, not run) |
+| **Both**, in one watch | All of these, asked once | The same, except for the root folder's files | The same ways, but **only to files of volumes** and of new file systems | What the first two rows say. `docker cp` was run by the reviewer: it was reported, and when asking, `dockerd` waited. A refusal ended it with "unexpected EOF". Host programs were not run on this row |
 | The **file system behind every mount** | All of these | A file system mounted later | New file systems only. Volumes stayed watched | **Very much**: see the table above. When asking, all of these would wait for plaster |
 
-- **With Docker's own system call filter, the way without privilege was closed**: the new namespaces were refused.
+- **With Docker's own system call filter, the way without privilege was closed**: the new namespaces were refused. **With `CAP_SYS_ADMIN` the filter does not close it** (run by the reviewer, asking on both): the refused file of a volume was read through a new bind mount, and through new namespaces.
 - **A mount made later** was tried as the same folder in a second place, as an overlay of it, and as a new `tmpfs`. A watch on the root folder's file system heard the first two, and not the `tmpfs`, which starts empty.
-- **In every one of the four, a rule about a name could be avoided.** The app made a hard link to the refused file, which needs no privilege beyond writing to a folder on the same file system. Or it mounted the refused file over an allowed one. The name it then used arrived, and the rule let it pass. A new mount or overlay changes the folder in the path too: `/new/refuse-read` or `/refuse-read` instead of `/data/refuse-read`.
+- **A rule about a name could be avoided.** The app made a hard link to the refused file, which needs no privilege beyond writing to a folder on the same file system. Or it mounted the refused file over an allowed one. The name it then used arrived, and the rule let it pass. Where each trick worked:
+  - On the root folder's file system, on every mount and on both: both tricks, by hand and on Docker.
+  - On the file system behind every mount, by hand: both tricks.
+  - The same on Docker, in the root folder: **both failed**, with both kinds of storage. Inside a volume, a hard link worked (run by the reviewer).
+- A new mount or overlay changes the folder in the path too: `/new/refuse-read` or `/refuse-read` instead of `/data/refuse-read`.
 - One oddity of the last row: with the layers on a watched disk, the kernel's own copying up was asked about as well. The hard link failed for that reason on Docker.
 
 ## Which path arrives
@@ -194,7 +198,11 @@ It was nowhere else: not in another part of `config.json`, not in the runtime's 
 - **Proposed: one watch on both the root folder's file system and every mount inside**, set between `create` and `start`, with the container's mounts held open. The evidence is in [the table](#stepping-out-of-the-watch). The choice is the architect's.
   - **This differs from the architecture page.** That page marks the root folder's file system alone, before the child exists. It is right that the child's own mounts do not hide from it. But it hears nothing of volumes and `/etc/hosts`. Every mount alone would hear them, and give up what the page promises. So the proposal adds to the page and takes nothing away.
   - The file system can still be marked before `create`. Then `runc`'s own opens inside are heard too, or asked about. When plaster is the runtime, they are its own.
-  - **What stays open:** volumes, for an app that makes new namespaces or mounts. A filter that refuses those calls closes it, as Docker's does. That is a reason to bring [issue #101](https://github.com/vEraICH/plaster/issues/101) forward, or to say in the report to the person that volumes are not guarded.
+  - **What stays open:** volumes, for an app that makes new namespaces or mounts. The options:
+    - **A system call filter like Docker's** ([issue #101](https://github.com/vEraICH/plaster/issues/101)). It closes the way for a container without `CAP_SYS_ADMIN`, and not for one with it.
+    - **Refusing new user namespaces inside the container.** Run by the reviewer, without a filter: with `user.max_user_namespaces` at 0, making them failed with "No space left on device", and the refused file stayed refused. That was set for the whole machine. Whether plaster can set it for one container was not tried. It does nothing about `CAP_SYS_ADMIN`.
+    - **A watch that does not depend on mounts**, on the file system behind every mount. Volumes stayed watched in both ways out. It hears too much, as the table says.
+    - **Leaving it open**, and saying in the report to the person that volumes are not guarded.
   - Watching the file system behind every mount hears the most, but when asking, Docker's own work would wait for plaster's answers. Not proposed.
 - **A rule by name stops mistakes, not an app that wants to get round it.** That fits what the architecture says about the network: telemetry first, not a wall. It should be said for files as well.
 - **A correction that is left to the architect.** [The container report](2026-12-container-in-blood.md) says "Paths arrive as the host sees them", and [the architecture](../design/architecture.md) gives the `watch` part the job to turn "the host's view" back. The container example printed its paths only after translating them. Run again here with the kernel's own text printed, it gave `/bin/inside` and `/etc/motd`, with nothing in front. The requirement is smaller than written, and a different one: keep the mounts, cut off ` (deleted)`, and tell the app from others.
@@ -210,8 +218,6 @@ It was nowhere else: not in another part of `config.json`, not in the runtime's 
 - **`podman`, other storage drivers** (`btrfs`, `zfs`, `fuse-overlayfs`), rootless Docker, and user namespaces.
 - **Adding a watch to mounts made after `start`.** Whether plaster could notice them in time was not looked at. A volume with shared changes, `--tmpfs`, `--read-only` and named volumes were not tried either.
 - **`io_uring`, and opening a file by its handle.**
-- **Asking while Docker itself opens files**, such as `docker cp`. It would wait for plaster's answer.
-- **Both watches together, reporting only**, and both on a container that Docker copies files into.
 - **Telling the kernel to stop asking about an allowed file**, and the report forms that name a file without opening it.
 - **Speed.** The machine is emulated, so no time here means anything.
 - **Who put the setting there.** Whether plaster can ask Docker if `PLASTER_RULES` came from the image was not looked at.
