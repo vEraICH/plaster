@@ -16,7 +16,7 @@ Version 0.0.1 is meant to give the same result as `runc` on a test bundle. `runc
 2. A program that signals its own process group, as `kill 0` in a script does, kills processes on the host: [#105](https://github.com/vEraICH/plaster/issues/105).
 3. The program keeps the groups of whoever started plaster, although the file says group 0: [#109](https://github.com/vEraICH/plaster/issues/109).
 
-The architect has read the first two, and [#107](https://github.com/vEraICH/plaster/issues/107) fixes both.
+[#107](https://github.com/vEraICH/plaster/issues/107) fixes all three.
 
 On this machine plaster took about a seventh of `runc`'s time. It also does much less.
 
@@ -181,10 +181,10 @@ There are 25. Three are defects, and 22 are expected for now. "Expected" means t
 | 8 | No cgroup of its own | Expected: 0.0.4 |
 | 9 | The program is in the host's session and process group, and keeps the caller's terminal | **Defect**: [#105](https://github.com/vEraICH/plaster/issues/105). An ordinary script can kill host processes by accident. #107 fixes it |
 | 10 | A signal that ends plaster leaves the program running | **Defect**: [#104](https://github.com/vEraICH/plaster/issues/104). `runc` passes the signal on and keeps waiting. For `KILL` the two are the same. #107 fixes it |
-| 11 | The caller's group and extra groups pass to the program | **Defect**: [#109](https://github.com/vEraICH/plaster/issues/109). The file says group 0, and plaster itself refuses a file that says any other. Yet the program runs with another |
+| 11 | The caller's group and extra groups pass to the program | **Defect**: [#109](https://github.com/vEraICH/plaster/issues/109). The file says group 0, and plaster itself refuses a file that says any other. Yet the program runs with another. #107 fixes it |
 | 12 | Ignored and blocked signals and the `umask` pass from the caller to the program | Expected: the architect put both in 0.0.3, where `create` decides in full what a program inherits |
 | 13 | The allowed processors and the session keyring pass from the caller to the program | Expected: neither is in the file. They belong to the same decision in 0.0.3. No issue names them yet |
-| 14 | A name that is twice in `process.env` is passed on twice, and the first `PATH` is used | Expected: #9 asks for exactly the environment in the file. But it can decide whether the program runs, and nothing says which entry should win. For the architect |
+| 14 | A name that is twice in `process.env` is passed on twice, and the first `PATH` is used | Expected until #107: #9 asks for exactly the environment in the file. But it can decide whether the program runs, so with #107 the last one wins, for the program and for plaster's own search |
 | 15 | `domainname` and `process.user.umask` are ignored silently | Expected: #63 now lists both and will warn |
 | 16 | 125, 126 and 127, where `runc` uses 1 and 255 | Expected: plaster chose the numbers `docker run` uses |
 | 17 | Other words in the messages | Expected for `plaster run`. Docker reads some of `runc`'s words, and #94 and #96 ask for those |
