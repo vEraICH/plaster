@@ -595,7 +595,7 @@ So a script can stand in its place. Docker is told where it is when the engine s
 | What Docker does when a runtime fails | The `fail-` and `linger` files in `try.sh` make the recorder misbehave on purpose |
 | What a real `config.json` looks like | `config-alpine-sh.json` |
 
-The lesson for plaster's Blood code: a runtime command is a short program that reads its arguments, does one thing, writes the files it was told to write, and exits with 0 or says why not in the log file.
+The lesson for plaster's Blood code: a runtime command is a short program that reads its arguments, does one thing, writes the files it was told to write, and exits with 0 or says why not. It says why in two places, the log file and standard error, because Docker reads the one for some commands and the other for others.
 
 ## When Blood is upgraded
 

@@ -47,12 +47,13 @@ fi
 [ -z "$socket" ] || ls -l "$socket" > "$D/socket"
 
 # --- Pass it on, or fail on purpose. ---
-# try.sh can leave a file named fail-<command>. The recorder then plays a runtime that breaks.
+# try.sh can leave a file named fail-<command>. The recorder then plays a runtime that breaks. The
+# file's first word says where the reason goes, `stderr` or `log`. The rest is the reason.
 if [ -f "$HOME_DIR/fail-$command" ]; then
-    how=$(cat "$HOME_DIR/fail-$command")
-    case $how in
-        stderr) echo "recorder: broken on purpose, on standard error" >&2 ;;
-        log) echo '{"level":"error","msg":"recorder: broken on purpose, in the log","time":"2027-01-01T00:00:00Z"}' >> "$log" ;;
+    read -r where why < "$HOME_DIR/fail-$command"
+    case $where in
+        stderr) echo "$why" >&2 ;;
+        log) printf '{"level":"error","msg":"%s","time":"2027-01-01T00:00:00Z"}\n' "$why" >> "$log" ;;
     esac
     status=1
 elif [ "$command" = create ] || [ "$command" = exec ]; then

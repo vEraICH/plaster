@@ -11,6 +11,9 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 H=/run/recorder
+for program in docker dockerd script; do
+    command -v $program >/dev/null || { echo "$program is not installed" >&2; exit 1; }
+done
 if docker info >/dev/null 2>&1; then echo "a Docker engine is already running: stop it first" >&2; exit 1; fi
 rm -rf $H; mkdir -p $H/calls
 install -m 755 "$here/recorder.sh" $H/recorder
@@ -66,17 +69,37 @@ docker run --runtime=recorder alpine /no-such-program; echo "exit status: $?"
 for how in stderr log; do
     for command in create start; do
         step "$command fails, and says so in: $how"
-        echo $how > $H/fail-$command
+        echo "$how recorder: broken on purpose, in: $how" > $H/fail-$command
         docker run --runtime=recorder hello-world; echo "exit status: $?"
         rm $H/fail-$command
     done
 done
-step "delete fails"
-echo log > $H/fail-delete
-docker run --name stuck --runtime=recorder alpine true; echo "exit status: $?"
-rm $H/fail-delete
-docker ps -a --format '{{.Names}} {{.Status}}' | grep stuck
-docker rm -f stuck
+step "create fails with permission denied, in: log"
+echo "log recorder: permission denied" > $H/fail-create
+docker run --runtime=recorder hello-world; echo "exit status: $?"
+rm $H/fail-create
+
+# `kill` and `delete` can fail only because the container is already gone. Docker knows that from the
+# words. The same words in the two places show which one it reads.
+helpers='^/usr/bin/containerd-shim-runc-v2'
+pkill -9 -f "$helpers"; sleep 5    # a failed `delete` above left one behind
+for how in stderr log; do
+    step "kill fails with 'container not running', in: $how"
+    docker run -d --name running --runtime=recorder alpine sleep 1000 >/dev/null
+    echo "$how container not running" > $H/fail-kill
+    timeout 60 docker kill running; echo "exit status: $?"
+    rm $H/fail-kill
+    docker ps -a --format '{{.Names}} {{.Status}}' | grep running
+    docker rm -f running
+    pkill -9 -f "$helpers"; sleep 5
+    step "delete fails with 'container does not exist', in: $how"
+    echo "$how container does not exist" > $H/fail-delete
+    docker run --name gone --runtime=recorder alpine true; echo "exit status: $?"
+    rm $H/fail-delete; sleep 3
+    docker rm -f gone
+    echo "helper processes still there: $(pgrep -fc "$helpers")"
+    pkill -9 -f "$helpers"; sleep 5
+done
 
 step "docker run --network none"
 docker run --network none --runtime=recorder alpine true; echo "exit status: $?"

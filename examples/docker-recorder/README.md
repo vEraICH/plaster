@@ -33,4 +33,5 @@ One row for each time this example was run. Newest first. It uses no Blood, so t
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
+| 2027-01-01 | none | The same machine and versions as the row below | `try.sh`, after it gained the steps where `kill`, `delete` and a "permission denied" fail on purpose | Passed. 90 calls. Docker reads the reason for a failed `kill` or `delete` from standard error, not from the log file |
 | 2027-01-01 | none | Docker 29.10.2, containerd 2.4.3, `runc` 1.5.3. A throwaway virtual machine, x86-64, kernel 6.8, cgroup version 2, no systemd, no AppArmor, no network outside. Docker's default bridge network worked | `try.sh`, with the images loaded from files: `hello-world` `sha256:d1a8d0a4…` and `alpine` 3.22 `sha256:9db29348…` | Passed. 75 calls recorded. The 8 calls for the two runs had the same arguments when `strace` watched them with no recorder in between |
