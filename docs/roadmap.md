@@ -1,0 +1,46 @@
+# Road map
+
+Agreed by the owner and the architect on 1 January 2027, as [decision 14](decisions/0014-road-map-by-version.md). It will be adjusted as we learn. plaster is at the design stage, and every version below 0.1.0 is a building step, not something to use.
+
+Each version is a milestone on GitHub with the same name. The issues in a milestone are the work for that version.
+
+## The versions
+
+| Version | What it can do | Ends with |
+|---|---|---|
+| **0.0.1** | plaster runs a container from a folder | `plaster run` starts a program from a bundle, isolated. It refuses what it cannot do safely, warns about every setting it ignores, cannot damage the machine it runs on, and gives the same result as `runc` on a test bundle |
+| **0.0.2** | It works on ARM | The same, checked on the Linux virtual machine of an ARM Mac, with any fixes that brings |
+| **0.0.3** | The commands Docker uses | `create`, `start`, `state`, `kill` and `delete`, and plaster remembers each container between calls |
+| **0.0.4** | What a real image needs | The standard mounts, a read-only root, a terminal and whatever else the research for 0.0.3 shows a real container expects |
+| **0.1.0** | **Docker can call plaster** | `docker run --runtime=plaster` starts a small real image and a shell in it, on x86-64 and on ARM. The README says what it does not hold yet. There is no watching |
+| 0.1.x | No new functions | Fixes, hardening, tests and docs |
+| **0.2.0** | plaster observes, and plastermon shows it | plaster records what a container did, report only, and offers it on a local socket. plastermon connects and shows it live. No asking and no rules |
+| 0.2.x | No new functions | Fixes, hardening, tests and docs |
+| next | The backlog | See below |
+
+## The backlog, in the order we expect to take it
+
+1. Asking and rules: plaster asks, plastermon answers, rules are written.
+2. OpenTelemetry export, for Grafana and other tools.
+3. A remote plastermon, the local web page, and an AI agent as a surface.
+4. A dry run: a container whose writes and network calls are simulated.
+
+## The rules that go with it
+
+- **0.1.0 is the first version that "works".** The owner's test: Docker can call it. If Docker cannot, nobody can use it.
+- **One version for the whole repository.** plaster, plastermon and the `protocol` package share it, because they must match each other.
+- **The number in the code is the version being built.** A tag marks the day it is released.
+- **A release is a merge into `main`, with a tag.** Only the owner can release. `main` always holds the last released version.
+- **From 0.1.0 on, a patch version adds no functions.** Before 0.1.0, each 0.0.x is a building step and does add functions.
+- **Each version has questions to answer first.** They are issues labelled `kind:research`, in the milestone of the version they protect. A research issue is done when it has a runnable example, its own trial record, and a report. See [Research that runs code](README.md).
+- **Issues for a later version are written when the one before it is nearly done.** Written earlier, they go out of date.
+
+## What changes for what already exists
+
+- The milestone "Milestone 1: a container runs" is now **0.0.1**.
+- **plastermon pauses after its skeleton.** The `protocol` package and `plastermon --version` are in. Its next work is 0.2.0.
+- The five milestones in [the architecture](design/architecture.md) are replaced by this page. Its "Dry run" is in the backlog.
+
+## What we are least sure of
+
+0.0.3 and 0.0.4. Nobody has yet seen what Docker really sends to a runtime. The first research issue of 0.0.3 puts a recorder under a real Docker engine. It may show that 0.0.4 is more than one step, and then it will be split.
