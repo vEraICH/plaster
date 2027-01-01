@@ -89,6 +89,24 @@ test "the child makes its calls in order, and closes files last before the progr
     assert result.said == ""
 }
 
+test "a child that cannot see whether plaster lives says so, and starts nothing" {
+    provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
+        write_proc("40", "40")?
+        std.sys.Fs.make_dir_all("/bundle")?
+        std.sys.write_text("/bundle/config.json", CONFIG)?
+        // The file is there without the line, and then it is not there.
+        std.sys.write_text("/proc/40/status", "Name:\tplaster-bin\n")?
+        assert run("/bundle") == 125
+        std.sys.Fs.remove("/proc/40/status")?
+        assert run("/bundle") == 125
+        let said = std.sys.Stdio.Capture.stderr_text()?.lines()
+        assert said.len() == 2
+        assert said[0] == "plaster: cannot read /proc/self/status: ${std.sys.IoKind.Invalid}"
+        assert said[1] == "plaster: cannot read /proc/self/status: ${std.sys.IoKind.NotFound}"
+        for call in plaster.kernel.Calls.made() { assert call != attempt("/one/app") }
+    }
+}
+
 /// The parent's calls: those before the child's, and then `waiting`.
 priv fn parent_calls(waiting: Vec<plaster.kernel.Call>) -> Vec<plaster.kernel.Call> {
     let calls = set_up_calls()[0..PARENTS].to_vec()
@@ -163,7 +181,6 @@ test "a signal that plaster's caller had blocked stays blocked" {
 }
 
 test "a child whose parent is not plaster any more starts nothing" {
-    // Empty text is what a `/proc` that cannot be read gives.
     for parent in ["1", "4", "400", ""] {
         provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
             write_proc("40", parent)?
@@ -397,7 +414,7 @@ test "the program is looked for with the last PATH, and gets only that one" {
 }
 
 /// Runs a bundle whose `root.path` is `path`. In it, `rootfs` is a folder, `link` a link to that,
-/// and `up` a link to the folder above. The bundle itself is reached through a link.
+/// `up` a link to the folder above, and the one with odd characters in its name a link as well. The bundle itself is reached through a link.
 priv fn ran_from_root(path: str) -> Ran fails { std.sys.IoError, std.Malformed } {
     provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
         write_proc("40", "40")?
@@ -405,6 +422,7 @@ priv fn ran_from_root(path: str) -> Ran fails { std.sys.IoError, std.Malformed }
         std.sys.Fs.symlink("/real", "/bundle")?
         std.sys.Fs.symlink("rootfs", "/real/link")?
         std.sys.Fs.symlink("..", "/real/up")?
+        std.sys.Fs.symlink("rootfs", "/real/a\"b\u{1b}")?
         std.sys.write_text("/real/config.json", CONFIG.replace(r#""path":"rootfs""#, "\"path\":${std.json.encode(path)}"))?
         let code = run("/bundle")
         Ran { code, said: std.sys.Stdio.Capture.stderr_text()?, calls: plaster.kernel.Calls.made() }
@@ -418,6 +436,12 @@ test "a root folder that is a link is refused, however it is written" {
         assert result.said == "plaster: config.json sets root.path to \"${path}\", which is a symbolic link. The root folder must be the folder itself\n"
         assert result.calls.is_empty()
     }
+}
+
+test "the name of a root folder that is a link cannot end its quotes" {
+    let result = ran_from_root("a\"b\u{1b}")?
+    assert result.code == 125
+    assert result.said == "plaster: config.json sets root.path to \"a\\\"b\\u001b\", which is a symbolic link. The root folder must be the folder itself\n"
 }
 
 test "a link above the root folder is fine, and the path is folded before it is used" {
@@ -564,13 +588,17 @@ priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
 
 /// Runs in a forked child: runs the bundle with mounts and a hostname of the test's own, so that a
 /// mistake cannot change the machine's. plaster is started with what the program must not get: two open
-/// files, group 27, and the extra groups 4 and 27. `SIGCHLD` and `SIGUSR1` are ignored, and `SIGUSR2` and
+/// files, group 27, and the extra groups 4 and 27. It is also left a child that has ended with 3, whose
+/// status is not the program's. `SIGCHLD` and `SIGUSR1` are ignored, and `SIGUSR2` and
 /// `SIGCHLD` blocked. Answers what `run` did, or 254 with a line that says
 /// why when the mounts or the hostname are not as they were before.
 priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.set_apart()?
         plaster.kernel.Kernel.unshare(plaster.kernel.NEW_HOSTNAME)?
+        let other = plaster.kernel.Kernel.fork()?
+        if other == 0 { plaster.kernel.Kernel.exit(3) }
+        if !(soon() { state_of(other) == "Z" }) { return 253 }
         // The namespaces plaster is started in, written as the program writes its own.
         let started_in = ""
         for kind in KINDS { started_in.push("namespace: ${std.sys.Fs.read_link("/proc/self/ns/${kind}")?}\n") }
@@ -762,6 +790,12 @@ test "signals sent to plaster reach the program, and plaster answers with its ex
         let bundle = make_bundle()?
         let running = started(bundle, [reporting(", \"--catch\", \"--exit\", \"5\"")])?
         assert soon_reports(bundle, "ready")
+        // plaster waits, and is stopped and continued. That interrupts its wait. It comes before the
+        // program is stopped: a signal about that would end the same wait in the ordinary way.
+        assert soon() { state_of(running) == "S" }
+        plaster.kernel.Kernel.kill(running, std.os.SIGSTOP)?
+        assert soon() { state_of(running) == "T" }
+        plaster.kernel.Kernel.kill(running, std.os.SIGCONT)?
         // A program that only stopped makes the kernel send plaster the same signal as one that ended.
         let program = child_of(running)?
         plaster.kernel.Kernel.kill(program, std.os.SIGSTOP)?
@@ -776,11 +810,11 @@ test "signals sent to plaster reach the program, and plaster answers with its ex
     }
 }
 
-/// The only child of the process `pid`.
+/// The child of the process `pid` that has not ended. There must be only one.
 priv fn child_of(pid: i32) -> i32 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     for entry in std.sys.Fs.list("/proc")? {
         let number = std.num.parse_i64(entry.name) ?? 0
-        if number > 1 && status_of(number.to_i32(), "PPid") == "${pid}" { return number.to_i32() }
+        if number > 1 && status_of(number.to_i32(), "PPid") == "${pid}" && state_of(number.to_i32()) != "Z" { return number.to_i32() }
     }
     fail std.Malformed { at: 0 }
 }
@@ -812,6 +846,8 @@ test "the program ends when plaster is killed" {
         plaster.kernel.Kernel.kill(running, std.sys.SIGKILL)?
         assert plaster.kernel.Kernel.waitpid(running)? == .Killed { signal: 9 }
         assert soon() { "ZX".contains(state_of(program)) }
+        // It was not asked to end: it would have said so, and one that ignores that would run on.
+        assert !std.sys.Fs.read_text("${bundle}/rootfs/report")?.contains("got: ")
         std.sys.Fs.remove_tree(bundle)?
     }
 }
@@ -823,7 +859,7 @@ priv fn run_beside_another(bundle: str) -> u8 needs { plaster.kernel.Kernel, pla
     try {
         plaster.kernel.Kernel.new_session()?
         // The test must not go on if this is still the group of whoever runs it.
-        if !std.sys.Fs.read_text("/proc/self/stat")?.contains(") R ${parent_number()} ${plaster.kernel.Kernel.getpid()} ") { return 201 }
+        if !std.sys.Fs.read_text("/proc/self/stat")?.contains(") R ${parent_number()?} ${plaster.kernel.Kernel.getpid()} ") { return 201 }
         let _ = plaster.kernel.Kernel.block_signals([std.os.SIGUSR2])?
         let beside = plaster.kernel.Kernel.fork()?
         if beside == 0 {

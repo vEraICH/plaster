@@ -533,7 +533,7 @@ test "an ignored signal is set back to its default, and no other" {
 
 /// Runs in a forked child, and sends signals to itself only. Answers 0 if each call for signals does
 /// what it says, or the number of the step that went wrong.
-priv fn signals_as_child(parent: i32) -> u8 needs { Kernel, Signals } {
+priv fn signals_as_child(parent: i32) -> u8 needs { Kernel, Signals, std.sys.Fs } {
     let first = std.os.SIGUSR1
     let second = std.os.SIGUSR2
     let me = Kernel.getpid()
@@ -546,6 +546,10 @@ priv fn signals_as_child(parent: i32) -> u8 needs { Kernel, Signals } {
         if Kernel.block_signals([first])? != [first] { return 201 }
         if Kernel.block_signals([first, second])? != [second] { return 202 }
         if Kernel.kept_signal([first, second])?.is_some() { return 203 }
+        // Looking does not wait. Twenty looks that did would take far longer than this allows.
+        let before = uptime()?
+        for _ in 0..20 { if Kernel.kept_signal([first])?.is_some() { return 213 } }
+        if uptime()? - before > 10.0 { return 214 }
         // Two of a kind are kept as one.
         Kernel.kill(me, first)?
         Kernel.kill(me, first)?
@@ -569,12 +573,20 @@ priv fn signals_as_child(parent: i32) -> u8 needs { Kernel, Signals } {
         Kernel.kill(me, first)?
         Kernel.unblock_signals([first])?
         212
-    } catch { error => error.code.to_u8() }
+    } catch {
+        std.os.Errno { code } => code.to_u8(),
+        std.sys.IoError { .. } | std.Malformed { .. } => 215,
+    }
+}
+
+/// How many seconds the machine has been up.
+priv fn uptime() -> f64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.num.parse_f64(std.sys.Fs.read_text("/proc/uptime")?.split(" ")[0])?
 }
 
 @target(os: "linux")
 test "signals are kept while blocked, taken one by one, and unblocked by name" {
-    provide { Kernel.LiveWithSignals } {
+    provide { Kernel.LiveWithSignals, std.sys.SystemFs } {
         let parent = Kernel.getpid()
         let child = Kernel.fork()?
         if child == 0 { Kernel.exit(signals_as_child(parent)) }
@@ -582,7 +594,8 @@ test "signals are kept while blocked, taken one by one, and unblocked by name" {
     }
 }
 
-/// Runs in a forked child. Answers 0 if a child of its own is said to have ended only when it has.
+/// Runs in a forked child. Answers 0 if a child of its own is said to have ended only when it has, and
+/// not when another has.
 priv fn ended_as_child() -> u8 needs { Kernel } {
     try {
         let _ = Kernel.block_signals([std.os.SIGCHLD, std.os.SIGUSR1])?
@@ -591,7 +604,12 @@ priv fn ended_as_child() -> u8 needs { Kernel } {
             let _ = Kernel.next_signal([std.os.SIGUSR1])?
             Kernel.exit(7)
         }
+        let other = Kernel.fork()?
+        if other == 0 { Kernel.exit(3) }
+        // This is about the other one.
+        let _ = Kernel.next_signal([std.os.SIGCHLD])?
         if Kernel.ended(child)?.is_some() { return 201 }
+        if Kernel.ended(other)? != .Some(.Exited { code: 3 }) { return 204 }
         Kernel.kill(child, std.os.SIGUSR1)?
         let _ = Kernel.next_signal([std.os.SIGCHLD])?
         if Kernel.ended(child)? != .Some(.Exited { code: 7 }) { return 202 }

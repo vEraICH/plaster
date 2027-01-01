@@ -181,7 +181,8 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
         until_not_interrupted() { try Libc.sigtimedwait(signal_set(signals), 0, .None) }?
     }
     fn kept_signal(signals: Vec<i32>) -> Option<i32> fails { std.os.Errno } {
-        match try { until_not_interrupted() { try Libc.sigtimedwait(signal_set(signals), 0, .Some([0, 0])) }? } {
+        // No signal interrupts this, because it does not wait.
+        match try Libc.sigtimedwait(signal_set(signals), 0, .Some([0, 0])) {
             .Ok(signal) => .Some(signal),
             .Err(error) => if error.code == std.os.EAGAIN { .None } else { fail error },
         }
@@ -226,7 +227,8 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     }
     fn ended(pid: i32) -> Option<Ending> fails { std.os.Errno } {
         let status: i32 = 0
-        let found = until_not_interrupted() { try Libc.waitpid(pid, mut status, DO_NOT_WAIT) }?
+        // No signal interrupts this, because it does not wait.
+        let found = Libc.waitpid(pid, mut status, DO_NOT_WAIT)?
         if found == 0 { .None } else { .Some(ending(status)) }
     }
     fn exit(code: u8) {
