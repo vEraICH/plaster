@@ -14,6 +14,9 @@ priv const SIGNAL: u8 = 128
 /// no name for it.
 priv const ENOEXEC: i32 = 8
 
+/// How many bytes of a name from the file a warning shows.
+priv const LONGEST: u64 = 200
+
 /// The signals plaster passes on to the program while it waits. Each would otherwise end plaster.
 priv const PASSED_ON: [i32; 6] = [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGUSR1, std.os.SIGUSR2, std.os.SIGTERM]
 
@@ -22,7 +25,7 @@ priv const PASSED_ON: [i32; 6] = [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, 
 /// 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
 /// signal ends the program, the answer is 128 plus the signal's number. When one of `PASSED_ON`
 /// arrives before the program has started, the answer is the same and the program never starts.
-/// Before that, each setting plaster does not apply yet is named in a warning on standard error.
+/// Before that, everything in the file that plaster does not apply is named in warnings on standard error.
 pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
     let spec = plaster.spec.load(bundle) catch {
         std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),
@@ -75,18 +78,56 @@ priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
     .None
 }
 
-/// Pure: one line for each setting that `spec` asks for and plaster does not apply yet.
+/// Pure: one line for each thing that `spec` asks for and plaster does not apply yet, and one for all
+/// the mounts.
 priv fn warnings(spec: plaster.spec.Spec) -> Vec<str> {
     let lines: Vec<str> = []
-    for name in spec.not_applied { lines.push("plaster: warning: config.json sets ${name}, which is not applied yet") }
+    for setting in spec.not_applied { lines.push("plaster: warning: config.json sets ${described(setting)}, which is not applied yet") }
+    if spec.more_not_applied > 0 { lines.push("plaster: warning: config.json sets ${spec.more_not_applied} more names, which are not applied yet") }
     let places: Vec<str> = []
+    let more: u64 = 0
     for place in spec.mounts {
         // plaster mounts this one by itself.
         if place == "/proc" { continue }
-        places.push(if place.is_empty() { "an entry with no destination" } else { quoted(place) })
+        if places.len() == plaster.spec.MOST_NAMED {
+            more += 1
+            continue
+        }
+        places.push(if place.is_empty() { "an entry with no destination" } else { shortened(place) })
     }
+    if more > 0 { places.push("and ${more} more") }
     if !places.is_empty() { lines.push("plaster: warning: config.json sets mounts, which is not applied yet for ${std.text.join(places, ", ")}") }
     lines
+}
+
+/// The setting as a warning names it, such as `process.terminal`. A part of the name with anything but
+/// plain letters, digits, `-` and `_` in it is in quotes, so that it cannot pass for two parts or for
+/// plaster's own words.
+priv fn described(setting: plaster.spec.Setting) -> str {
+    let parts: Vec<str> = []
+    for part in setting.name { parts.push(if is_plain(part) { part.clone() } else { shortened(part) }) }
+    let text = std.text.join(parts, ".")
+    if setting.value is .Some(value) { text.push(" ${shortened(value)}") }
+    if setting.name[0] == "mounts" { text.push(" for \"/proc\"") }
+    text
+}
+
+/// Whether `text` is short and needs no quotes.
+priv fn is_plain(text: str) -> bool {
+    if text.is_empty() || text.len() > LONGEST { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+/// Text from the file in double quotes, and only the start of it when it is very long. That is said
+/// outside the quotes.
+priv fn shortened(text: str) -> str {
+    if text.len() <= LONGEST { return quoted(text) }
+    let start: str = text[0..text.floor_char_boundary(LONGEST)]
+    "${quoted(start)} (the start of ${text.len()} bytes)"
 }
 
 /// Text from the file in double quotes, with every quote, line break and control character in it

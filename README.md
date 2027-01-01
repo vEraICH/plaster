@@ -99,7 +99,7 @@ sudo ./plaster-bin run /tmp/b
 
 A `config.json` that `runc spec` writes on a machine with cgroup version 2 is refused for now, because it asks for a `cgroup` namespace, which plaster cannot create yet. The sample in this repository, [`plaster/spec_samples/runc-default.json`](plaster/spec_samples/runc-default.json), asks for none, and runs.
 
-To stop the program, send a signal to plaster, or press Ctrl-C. plaster passes `TERM`, `INT`, `HUP`, `QUIT`, `USR1` and `USR2` on to the program, and waits for it to end. When plaster itself is killed with `KILL`, the kernel ends the program too, with one exception: **a program that changed its user runs on**, and nothing watches it. Many servers change their user.
+To stop the program, send a signal to plaster, or press Ctrl-C. plaster passes `TERM`, `INT`, `HUP`, `QUIT`, `USR1` and `USR2` on to the program, and waits for it to end. A program that does not catch the signal runs on, as it does under `runc`. When plaster itself is killed with `KILL`, the kernel ends the program too, with one exception: **a program that changed its user runs on**, and nothing watches it. Many servers change their user.
 
 Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:
 
