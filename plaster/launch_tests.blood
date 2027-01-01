@@ -271,6 +271,99 @@ test "the default file from runc spec is not refused" {
     }
 }
 
+/// What plaster warns about for the text `config`, without the words every line has.
+priv fn warned(config: str) -> Vec<str> fails { std.sys.IoError, plaster.spec.Error } {
+    let spec = provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bundle")?
+        std.sys.write_text("/bundle/config.json", config)?
+        plaster.spec.load("/bundle")?
+    }
+    let short: Vec<str> = []
+    for line in warnings(spec) {
+        assert line.starts_with("plaster: warning: config.json sets ")
+        // Whatever the file holds, a line is one line and changes nothing on the screen.
+        assert std.text.escape_term_hazards(line) == line
+        short.push(line["plaster: warning: config.json sets ".len()..line.len()].clone())
+    }
+    short
+}
+
+test "the file Docker sends gets one line for each setting, and no more" {
+    provide { std.sys.SystemFs } {
+        // plaster refuses this file for its `time` and `cgroup` namespaces, so only the lines are asked for.
+        let folder = if std.sys.Fs.exists("package.blood")? { "../examples" } else { "examples" }
+        assert warned(std.sys.Fs.read_text("${folder}/docker-recorder/config-alpine-sh.json")?)? == [
+            "process.terminal, which is not applied yet",
+            "process.user.additionalGids, which is not applied yet",
+            "process.capabilities, which is not applied yet",
+            "process.oomScoreAdj, which is not applied yet",
+            "linux.sysctl, which is not applied yet",
+            "linux.resources, which is not applied yet",
+            "linux.cgroupsPath, which is not applied yet",
+            "linux.seccomp, which is not applied yet",
+            "linux.maskedPaths, which is not applied yet",
+            "linux.readonlyPaths, which is not applied yet",
+            r#"mounts, which is not applied yet for "/dev", "/dev/pts", "/sys", "/sys/fs/cgroup", "/dev/mqueue", "/dev/shm", "/etc/hostname", "/etc/hosts", "/etc/resolv.conf""#,
+        ]
+    }
+}
+
+test "any name in the file is named, and none can pass for another or for plaster's own words" {
+    let long = ""
+    for _i in 0..200 { long.push("a") }
+    // 199 bytes and then a letter of three, so the cut comes before the letter.
+    let thai = "${long[0..199]}ง"
+    let many = ""
+    for _i in 0..50000 { many.push(r"\n") }
+    let cut = ""
+    for _i in 0..200 { cut.push(r"\n") }
+    let cases: Vec<(str, str)> = [
+        ("moon-2_B", "moon-2_B"),
+        ("process.terminal", r#""process.terminal""#),
+        ("", r#""""#),
+        ("two words", r#""two words""#),
+        ("a, which is not applied yet", r#""a, which is not applied yet""#),
+        (r"a\nplaster: \r\u001b[2K\u0000\u007f\u009b\u202e", r#""a\nplaster: \r\u001b[2K\u0000\x7f\u{009b}\u{202e}""#),
+        (r#"a\" \\"#, r#""a\" \\""#),
+        ("งาน", r#""งาน""#),
+        ("caf\u{e9}", "\"caf\u{e9}\""),
+        (long.clone(), long.clone()),
+        ("${long}a", "\"${long}\" (the start of 201 bytes)"),
+        (thai, "\"${long[0..199]}\" (the start of 202 bytes)"),
+        (many, "\"${cut}\" (the start of 50000 bytes)"),
+    ]
+    for (key, shown) in cases {
+        assert warned(CONFIG.replace(r#""hostname":"#, "\"${key}\":1,\"hostname\":"))? == ["${shown}, which is not applied yet"]
+        assert warned(CONFIG.replace(r#""linux":{"#, "\"linux\":{\"${key}\":1,"))? == ["linux.${shown}, which is not applied yet"]
+    }
+}
+
+test "what the mount on /proc asks for and does not get is named with its value" {
+    let config = CONFIG.replace(r#""hostname":"#, r#""mounts":[{"destination":"/proc","type":"bind","source":"/a\" b\n","options":["nosuid","ro"],"moon":1}],"hostname":"#)
+    assert warned(config)? == [
+        r#"mounts.type "bind" for "/proc", which is not applied yet"#,
+        r#"mounts.source "/a\" b\n" for "/proc", which is not applied yet"#,
+        r#"mounts.options "ro" for "/proc", which is not applied yet"#,
+        r#"mounts.moon for "/proc", which is not applied yet"#,
+    ]
+}
+
+test "a file with very many names or mounts cannot fill the screen" {
+    let names = ""
+    let mounts = ""
+    for i in 0..50000 {
+        names.push("\"n${i}\":1,")
+        if i > 0 { mounts.push(",") }
+        mounts.push("{\"destination\":\"/m${i}\"}")
+    }
+    let lines = warned(CONFIG.replace(r#""hostname":"#, "${names}\"mounts\":[${mounts}],\"hostname\":"))?
+    assert lines.len() == 102
+    assert lines[99] == "n99, which is not applied yet"
+    assert lines[100] == "49900 more names, which are not applied yet"
+    assert lines[101].starts_with(r#"mounts, which is not applied yet for "/m0", "/m1", "#)
+    assert lines[101].ends_with(r#", "/m98", "/m99", and 49900 more"#)
+}
+
 test "the warnings come after every refusal, and before anything is asked of the kernel" {
     let config = CONFIG.replace(r#""cwd":"/srv""#, r#""cwd":"/srv","terminal":true"#)
     let refused = ran(config.replace(r#"{"type":"ipc"}"#, r#"{"type":"user"}"#), [], child())?
@@ -298,6 +391,8 @@ test "one line names every mount but /proc, and no name can end it or hide it" {
         // one that turns the reading direction around.
         (r#"[{"destination":"/a\", \"/b\\\u007f\u009b\u202e"}]"#, r#""/a\", \"/b\\\x7f\u{009b}\u{202e}""#),
         (r#"[{"destination":"/งาน"}]"#, r#""/งาน""#),
+        // A list with something else in front of it is still read.
+        (r#""/x","mounts":[{"destination":"/a"}]"#, r#"an entry with no destination, "/a""#),
     ]
     for (mounts, names) in cases {
         assert mount_warning(mounts)? == "plaster: warning: config.json sets mounts, which is not applied yet for ${names}\n"

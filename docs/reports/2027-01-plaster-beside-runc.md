@@ -185,7 +185,7 @@ There are 25. Three are defects, and 22 are expected for now. "Expected" means t
 | 12 | Ignored and blocked signals and the `umask` pass from the caller to the program | Expected: the architect put both in 0.0.3, where `create` decides in full what a program inherits |
 | 13 | The allowed processors and the session keyring pass from the caller to the program | Expected: neither is in the file. They belong to the same decision in 0.0.3. No issue names them yet |
 | 14 | A name that is twice in `process.env` is passed on twice, and the first `PATH` is used | Expected until #107: #9 asks for exactly the environment in the file. But it can decide whether the program runs, so with #107 the last one wins, for the program and for plaster's own search |
-| 15 | `domainname` and `process.user.umask` are ignored silently | Expected: since #63 plaster warns about both |
+| 15 | `domainname` and `process.user.umask` were ignored silently at `f9750a9` | Expected: since #63 plaster warns about both |
 | 16 | 125, 126 and 127, where `runc` uses 1 and 255 | Expected: plaster chose the numbers `docker run` uses |
 | 17 | Other words in the messages | Expected for `plaster run`. Docker reads some of `runc`'s words, and #94 and #96 ask for those |
 | 18 | A `rootfs` that is a link is followed | Expected until #107, which refuses it |

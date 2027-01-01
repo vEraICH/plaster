@@ -13,6 +13,19 @@ priv fn load_sample(name: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoEr
     }
 }
 
+priv fn setting(name: Vec<str>) -> Setting { Setting { name: name.clone(), value: .None } }
+
+/// What the file asks for and plaster does not apply, as text: the parts of a name with a `/` between
+/// them, which shows a part with a `.` in it, and then the value if there is one.
+priv fn names(spec: Spec) -> Vec<str> {
+    let found: Vec<str> = []
+    for setting in spec.not_applied {
+        let name = std.text.join(setting.name, "/")
+        found.push(if setting.value is .Some(value) { "${name}=${value}" } else { name })
+    }
+    found
+}
+
 /// Why a sample is refused, or "no error".
 priv fn sample_refusal(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     try { let _ = load_sample(name)?; "no error" } catch {
@@ -51,15 +64,16 @@ test "the default file from runc spec is read" {
             ],
             mounts: ["/proc", "/dev", "/dev/pts", "/dev/shm", "/dev/mqueue", "/sys", "/sys/fs/cgroup"],
             not_applied: [
-                "process.terminal",
-                "process.capabilities",
-                "process.rlimits",
-                "process.noNewPrivileges",
-                "root.readonly",
-                "linux.resources",
-                "linux.maskedPaths",
-                "linux.readonlyPaths",
+                setting(["process", "terminal"]),
+                setting(["process", "capabilities"]),
+                setting(["process", "rlimits"]),
+                setting(["process", "noNewPrivileges"]),
+                setting(["root", "readonly"]),
+                setting(["linux", "resources"]),
+                setting(["linux", "maskedPaths"]),
+                setting(["linux", "readonlyPaths"]),
             ],
+            more_not_applied: 0,
         }
     }
 }
@@ -141,10 +155,23 @@ test "each setting that is not applied is named when the file asks for it, and o
         ("process", r#""terminal":true,"terminal":false"#, "process.terminal"),
         ("process", r#""terminal":false,"terminal":true"#, "process.terminal"),
         ("process", r#""termin\u0061l":true"#, "process.terminal"),
+        // Names that were on no list before, and names plaster has never heard of.
+        ("linux", r#""devices":[{"path":"/dev/a"},{"path":"/dev/b"}]"#, "linux.devices"),
+        ("linux", r#""rootfsPropagation":"shared""#, "linux.rootfsPropagation"),
+        ("process", r#""apparmorProfile":"p""#, "process.apparmorProfile"),
+        ("", r#""annotations":{"a":"b"}"#, "annotations"),
+        ("", r#""moon":{"ociVersion":{"deep":[1,{"x":null}]}}"#, "moon"),
+        ("linux", r#""moon":-1e999"#, "linux.moon"),
+        ("user", r#""username":"app""#, "process.user.username"),
+        ("root", r#""moon":1"#, "root.moon"),
+        // A capital letter makes another name.
+        ("", r#""Linux":{"namespaces":[]}"#, "Linux"),
+        ("process", r#""Args":["b"]"#, "process.Args"),
     ]
     for (inside, more, name) in cases {
         let spec = with_more(inside, more)?
-        assert spec.not_applied == [name.clone()]
+        assert names(spec) == [name.replace(".", "/")]
+        assert spec.more_not_applied == 0
         assert spec.mounts.is_empty()
     }
 }
@@ -161,9 +188,85 @@ test "a setting that asks for nothing, or is in another place, is not named" {
         }
     }
     assert with_more("root", r#""readonly":false"#)?.not_applied.is_empty()
-    assert with_more("", r#""terminal":true,"process.terminal":true,"x":{"process":{"terminal":true},"hooks":1}"#)?.not_applied.is_empty()
+    // `capabilities` is the one empty object that asks for something, and only in `process`.
+    assert names(with_more("", r#""capabilities":{},"terminal":true,"x":{"process":{"terminal":true},"hooks":1}"#)?) == ["terminal", "x"]
     // `linux` may be `null`.
     assert parse(r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/","user":null},"root":{"path":"/r"},"linux":null}"#)?.not_applied.is_empty()
+}
+
+test "a name with a dot or an equals sign in it does not pass for a setting plaster applies" {
+    for (inside, key, name) in [
+        ("", "process.args", "process.args"),
+        ("", "process.terminal", "process.terminal"),
+        ("", "linux.namespaces", "linux.namespaces"),
+        ("process", "user.uid", "process/user.uid"),
+        ("", "", ""),
+        ("process", "", "process/"),
+        ("", "mounts.type=proc", "mounts.type=proc"),
+        ("linux", "namespaces.type", "linux/namespaces.type"),
+    ] {
+        assert names(with_more(inside, "\"${key}\":1")?) == [name.clone()]
+    }
+    assert names(with_more("", r#""mounts":[{"destination":"/proc","type=proc":1,"options=rw":1}]"#)?) == ["mounts/type=proc", "mounts/options=rw"]
+}
+
+test "an unknown name in the entries of a list is named once, and the entries are still read" {
+    let spec = parse(r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/"},"root":{"path":"/r"},"linux":{"namespaces":[{"type":"pid","moon":1,"path":null},{"moon":2,"type":"ipc","sun":false}]}}"#)?
+    assert names(spec) == ["linux/namespaces/moon"]
+    assert spec.namespaces.len() == 2
+}
+
+test "the mount on /proc is looked into, and the others are not" {
+    let cases: Vec<(str, Vec<str>)> = [
+        // What the real files ask for, and what plaster does anyway.
+        (r#"{"destination":"/proc","type":"proc","source":"proc"}"#, []),
+        (r#"{"destination":"/proc","type":"proc","source":"proc","options":["nosuid","noexec","nodev"]}"#, []),
+        (r#"{"destination":"/proc","type":null,"source":"","options":["rw",null,""]}"#, []),
+        (r#"{"options":["ro","nosuid","hidepid=2","ro"],"destination":"/proc"}"#, ["mounts/options=ro", "mounts/options=hidepid=2"]),
+        (r#"{"destination":"/proc","type":"bind","source":"/etc"}"#, ["mounts/type=bind", "mounts/source=/etc"]),
+        (r#"{"destination":"/proc","options":"ro","type":7}"#, ["mounts/options=ro", "mounts/type"]),
+        (r#"{"destination":"/proc","options":[5]}"#, ["mounts/options"]),
+        (r#"{"destination":"/proc","uidMappings":[{"size":1}],"gidMappings":[]}"#, ["mounts/uidMappings"]),
+        (r#"{"destination":"/sys","type":"sysfs","options":["ro"],"moon":1}"#, []),
+        (r#"{"type":"bind","options":["ro"]}"#, []),
+    ]
+    for (entry, found) in cases { assert names(with_more("", "\"mounts\":[${entry}]")?) == found }
+    // Something other than a list is one mount that does not say where it goes.
+    assert names(with_more("", r#""mounts":{"destination":"/proc","options":["ro"]}"#)?).is_empty()
+}
+
+test "a name that is there twice is named once, and so are the same names in another order" {
+    assert names(with_more("", r#""moon":1,"sun":1,"moon":null,"moon":[2]"#)?) == ["moon", "sun"]
+}
+
+test "at most 100 names are held, and the rest are counted" {
+    let more = "\"n0\":1"
+    for i in 1..100 { more.push(",\"n${i}\":1") }
+    let full = with_more("linux", more)?
+    assert full.not_applied.len() == 100
+    assert full.more_not_applied == 0
+    more.push(r#","n5":1,"last":1,"none":[],"last":1"#)
+    let over = with_more("linux", more)?
+    assert over.not_applied == full.not_applied
+    assert over.more_not_applied == 2
+}
+
+test "every setting plaster reads is on the list, or is warned about" {
+    // A field added to `File` does not compile here until it is filled in, and then its name must be in
+    // `APPLIED`. `root.readonly` is the one that is read and not applied.
+    let everything = File {
+        oci_version: .Some("1.0.0"),
+        process: .Some(FileProcess {
+            args: .Some(["a"]),
+            env: .Some(["A=1"]),
+            cwd: .Some("/"),
+            user: .Some(FileUser { uid: .Some(1), gid: .Some(1) }),
+        }),
+        root: .Some(FileRoot { path: .Some("/r"), readonly: .Some(true) }),
+        hostname: .Some("box"),
+        linux: .Some(FileLinux { namespaces: .Some([FileNamespace { type: .Pid, path: .Some("/p") }]) }),
+    }
+    assert names(parse(std.bytes.of_str(std.json.encode(everything)))?) == ["root/readonly"]
 }
 
 test "the place of every mount is read, and one that does not say is not lost" {
@@ -171,8 +274,10 @@ test "the place of every mount is read, and one that does not say is not lost" {
         (r#""mounts":[{"type":"proc","destination":"/proc"},{"destination":"\/a\nb"}]"#, ["/proc", "/a\nb"]),
         (r#""mounts":[{"type":"bind"},{"destination":5},{"destination":null},null,"/x"]"#, ["", "", "", "", ""]),
         (r#""mounts":"/x""#, [""]),
+        (r#""mounts":{"destination":"/x"},"mounts":[{"destination":"/b"}]"#, ["", "/b"]),
         (r#""mounts":[{"destination":"/a"}],"mounts":[{"destination":"/b"}]"#, ["/a", "/b"]),
         (r#""mounts":[{"destination":"/proc","destination":"/etc"}]"#, ["/etc"]),
+        (r#""mounts":[{"destination":"/proc","destination":5}]"#, [""]),
     ]
     for (more, places) in cases {
         let spec = with_more("", more)?

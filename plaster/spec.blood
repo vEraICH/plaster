@@ -1,30 +1,38 @@
 /// Reads an OCI bundle's `config.json` into typed values. It reads the fields plaster
-/// uses, and which of the settings it does not apply yet the file asks for. It acts on none of them.
+/// uses, and finds every other setting the file asks for. It acts on none of them.
 namespace plaster.spec
 
 /// The file a bundle keeps its configuration in.
 priv const FILE_NAME: str = "config.json"
 
-/// The settings plaster does not apply yet, by their full names. `mounts` is one more, read by
-/// itself. Take a name out when plaster applies it.
-priv const NOT_APPLIED: [str; 16] = [
-    "process.terminal",
-    "process.user.additionalGids",
-    "process.user.umask",
-    "process.capabilities",
-    "process.rlimits",
-    "process.noNewPrivileges",
-    "process.oomScoreAdj",
-    "root.readonly",
-    "domainname",
-    "linux.resources",
-    "linux.seccomp",
-    "linux.maskedPaths",
-    "linux.readonlyPaths",
-    "linux.sysctl",
-    "linux.cgroupsPath",
-    "hooks",
+/// Every setting plaster applies, and `ociVersion`, which it reads and needs nothing from. Any other
+/// name in the file is warned about, so **a change that makes plaster apply a setting adds its name here**.
+/// A name that only leads to one here, such as `process`, is looked into and not warned about. After
+/// a `=` is the one value that is applied: these are for the mount on `/proc`, which plaster makes by
+/// itself. `root.readonly` is read and not applied, so it is not here.
+priv const APPLIED: [str; 17] = [
+    "ociVersion",
+    "process.args",
+    "process.env",
+    "process.cwd",
+    "process.user.uid",
+    "process.user.gid",
+    "root.path",
+    "hostname",
+    "mounts.destination",
+    "mounts.type=proc",
+    "mounts.source=proc",
+    "mounts.options=nosuid",
+    "mounts.options=nodev",
+    "mounts.options=noexec",
+    "mounts.options=rw",
+    "linux.namespaces.type",
+    "linux.namespaces.path",
 ]
+
+/// How many names from the file plaster holds for its warnings, and how many mounts it names. It only
+/// counts the rest, so that no file can fill the screen. The specification has fewer settings than this.
+pub const MOST_NAMED: u64 = 100
 
 /// What plaster knows about a container before it starts one.
 @derive(std.Eq, std.Show)
@@ -38,9 +46,22 @@ pub struct Spec {
     /// Where each entry of `mounts` goes, in the file's order. Empty text for an entry that does not
     /// say. plaster applies none of them yet, and mounts `/proc` by itself.
     pub mounts: Vec<str>,
-    /// The settings the file asks for that plaster does not apply yet, by their full names, such as
-    /// `process.terminal`. `mounts` is not among them.
-    pub not_applied: Vec<str>,
+    /// What the file asks for that plaster does not apply yet, each once, in the file's order. Whole
+    /// entries of `mounts` are not among them. At most `MOST_NAMED`.
+    pub not_applied: Vec<Setting>,
+    /// How many more there are. Here a name that is there twice counts twice.
+    pub more_not_applied: u64,
+}
+
+/// One thing the file asks for.
+@derive(std.Eq, std.Show)
+pub struct Setting {
+    /// Its full name, from the outside in: `process`, then `terminal`. Each part is as the file has
+    /// it, so it may hold anything, a `.` too. Parts of a list's entries follow the list's name. One
+    /// that starts with `mounts` is about the mount on `/proc`.
+    pub name: Vec<str>,
+    /// The value, when plaster applies the setting for another one.
+    pub value: Option<str>,
 }
 
 /// The app to run.
@@ -100,12 +121,12 @@ pub fn load(bundle: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoError, E
 
 /// Pure: the bytes of a `config.json` in, typed values out.
 priv fn parse(bytes: [u8]) -> Spec fails { Error } {
-    let (file, mounts, not_applied) = try {
+    let found = Found { settings: [], more: 0 }
+    let (file, mounts) = try {
         let file = std.json.decode_bytes<File>(bytes)?
         let whole = std.json.Cursor.new(bytes)
-        let not_applied: Vec<str> = []
-        for name in NOT_APPLIED { if asks_for(whole, name)? { not_applied.push(name.clone()) } }
-        (file, mount_places(whole)?, not_applied)
+        find_not_applied(whole, [], mut found)?
+        (file, mount_places(whole)?)
     } catch { bad => fail .Malformed { reason: bad.format_in(bytes) } }
     let process = file.process ?? FileProcess { args: .None, env: .None, cwd: .None, user: .None }
     let root = file.root ?? FileRoot { path: .None, readonly: .None }
@@ -127,32 +148,83 @@ priv fn parse(bytes: [u8]) -> Spec fails { Error } {
         hostname: file.hostname,
         namespaces,
         mounts,
-        not_applied,
+        not_applied: found.settings,
+        more_not_applied: found.more,
     }
 }
 
-// The settings plaster does not apply are looked up by key and not listed in `File` below. There, a
-// value of the wrong type, or a key that is there twice, would refuse a file over a setting that is
-// not used.
+// What plaster does not apply is looked up in the text and not through `File` below. There, a value of
+// the wrong type, or a key that is there twice, would refuse a file over a setting that is not used.
 
-/// Whether `object` asks for the setting `name`, such as `process.terminal`. When a key is there
-/// twice, one that asks is enough.
-priv fn asks_for(object: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
-    if object.kind()? != .Object { return false }
-    let dot = name.find(".") ?? name.len()
-    let key: str = name[0..dot]
+/// What `find_not_applied` has found so far.
+priv struct Found {
+    settings: Vec<Setting>,
+    more: u64,
+}
+
+/// Adds to `found` everything `object` asks for that is not in `APPLIED`. `above` is the full name
+/// of `object`. It looks into an object or a list only when `APPLIED` has a name inside it, so a
+/// setting plaster does not know gets one line, whatever it holds.
+priv fn find_not_applied(object: std.json.Cursor, above: Vec<str>, mut found: Found) fails { std.json.Bad } {
+    if object.kind()? != .Object { return }
     let members = object
     while members.next_field()? is .Some(member) {
-        if !member.key_eq(key) { continue }
-        let asked = if dot < name.len() {
-            let rest: str = name[dot + 1..name.len()]
-            asks_for(member.value, rest)?
-        } else {
+        let key = member.key_str()?
+        let name = above.clone()
+        name.push(key.clone())
+        let full = std.text.join(name, ".")
+        // `APPLIED` has no part with these two in it. Without this, a key `user.uid` in `process` would
+        // pass for the `uid` in `user`.
+        let plain = !key.contains(".") && !key.contains("=")
+        if plain && in_list(full) { continue }
+        if plain && leads_to_list("${full}=") {
+            find_other_values(member.value, name, mut found)?
+        } else if plain && leads_to_list("${full}.") {
+            if member.value.kind()? == .Object && full != "mounts" { find_not_applied(member.value, name, mut found)? }
+            if member.value.kind()? != .Array { continue }
+            let entries = member.value
+            while entries.next_elem()? is .Some(entry) {
+                // `mount_places` tells about every other mount.
+                if full == "mounts" && destination(entry)? != "/proc" { continue }
+                find_not_applied(entry, name, mut found)?
+            }
+        } else if !is_nothing(member.value)? || (full == "process.capabilities" && member.value.kind()? == .Object) {
             // An empty `capabilities` asks that the program has none at all.
-            !is_nothing(member.value)? || (key == "capabilities" && member.value.kind()? == .Object)
+            add(mut found, Setting { name, value: .None })
         }
-        if asked { return true }
     }
+}
+
+/// Adds each text in `value`, which is one text or a list of them, that plaster does not apply for the
+/// setting `name`. Anything else that asks for something is added without its value.
+priv fn find_other_values(value: std.json.Cursor, name: Vec<str>, mut found: Found) fails { std.json.Bad } {
+    if is_nothing(value)? { return }
+    match value.kind()? {
+        .Str => {
+            let text = value.as_str()?
+            if !in_list("${std.text.join(name, ".")}=${text}") { add(mut found, Setting { name: name.clone(), value: .Some(text) }) }
+        },
+        .Array => {
+            let entries = value
+            while entries.next_elem()? is .Some(entry) { find_other_values(entry, name, mut found)? }
+        },
+        _ => add(mut found, Setting { name: name.clone(), value: .None }),
+    }
+}
+
+priv fn add(mut found: Found, move setting: Setting) {
+    for known in found.settings { if known == setting { return } }
+    if found.settings.len() < MOST_NAMED { found.settings.push(setting) } else { found.more += 1 }
+}
+
+priv fn in_list(name: str) -> bool {
+    for applied in APPLIED { if applied == name { return true } }
+    false
+}
+
+/// Whether a name in `APPLIED` starts with `start`.
+priv fn leads_to_list(start: str) -> bool {
+    for applied in APPLIED { if applied.starts_with(start) { return true } }
     false
 }
 
