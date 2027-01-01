@@ -8,6 +8,8 @@ priv enum Answer {
     Refused { error: std.os.Errno },
     /// The kernel ended the process that asked, as a strict seccomp filter does.
     Killed { signal: u8 },
+    /// The signal that tells of an ended process could not be set to its default, so nothing was asked.
+    NotReady { error: std.os.Errno },
     /// No process could be started to ask from.
     NotAsked { error: std.os.Errno },
     /// A process was started to ask from, but how it ended could not be read.
@@ -42,6 +44,8 @@ priv fn threads() -> str needs { std.sys.Fs } {
 /// Asks from a child process, so that no answer changes this process or the next answer. The child
 /// reports the kernel's error code as its exit code. Linux's codes all fit: they stop at 133.
 priv fn ask(flag: i32) -> Answer needs { plaster.kernel.Kernel } {
+    // With this signal ignored, as whoever started plaster may have left it, the wait below fails.
+    plaster.kernel.Kernel.reset_signal(std.os.SIGCHLD) catch { error => return .NotReady { error } }
     let child = plaster.kernel.Kernel.fork() catch { error => return .NotAsked { error } }
     if child == 0 {
         let code: u8 = try { plaster.kernel.Kernel.unshare(flag)?; 0 } catch { e => e.code.to_u8() }
@@ -60,6 +64,7 @@ priv fn in_words(answer: Answer) -> str {
         .Allowed => "allowed",
         .Refused { error } => "refused (${error_name(error)})",
         .Killed { signal } => "refused (the process that asked was ended by signal ${signal})",
+        .NotReady { error } => "not known (cannot set the signal SIGCHLD back to its default: ${error_name(error)})",
         .NotAsked { error } => "not known (cannot start a process to ask: ${error_name(error)})",
         .NotHeard { error } => "not known (started a process to ask, but could not wait for it: ${error_name(error)})",
     }
