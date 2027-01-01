@@ -98,7 +98,6 @@ A setting without `execve` starts nothing. `runc` fails in the same way, with "o
 | Names newer than `libseccomp` 2.5.5, such as `mseal` | The rule is applied | The rule is skipped | No harm. It depends on the age of each table |
 | Two conditions on the same argument in one entry | Both must hold | Either is enough | If the entry allows, the example is the stricter. **If it refuses, the less strict.** Docker sends none |
 | x32 not listed, and a call number of `0x80000000` or `0xffffffff` | Killed | An error | No real call has such a number |
-
 | Two entries whose conditions overlap: `socket` above 3 allowed, `socket` equal to 5 refused with error 7. Asked with 5 | **Allowed.** The first entry wins | Error 7 | **The example is the less strict.** Docker sends no entries that disagree |
 | Default action "trace", and a call newer than all names | Error 38 | Trace | The example is the stricter. Docker's default is to refuse |
 | `SCMP_CMP_MASKED_EQ` where `valueTwo` has bits that `value` lacks | Never holds | The extra bits are ignored, so it can hold | **If the entry refuses, the example is the less strict.** If it allows, the stricter. Docker sends none |
