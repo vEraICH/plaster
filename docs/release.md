@@ -19,7 +19,7 @@ Then:
 | 1. Marked | An annotated tag, such as `v0.0.1`, on that commit of `develop`. A branch `version/0.0.1` at the same commit, so that later work on `develop` does not slip in | Orchestrator |
 | 2. Offered | A pull request from `version/0.0.1` into `main`, titled with the version. It says what the version can do, what was checked and on which machines, and what was not | Orchestrator |
 | 3. **The owner is told** | The Orchestrator tells the owner directly that the pull request waits, with its number, and writes the same in its log | Orchestrator |
-| 4. **Merged** | The owner merges it, or says no. `main` is the owner's | **Owner** |
+| 4. **Merged** | The owner merges it with "Create a merge commit", or says no. `main` is the owner's. With squash or rebase, the tagged commit would not be part of `main` | **Owner** |
 | 5. Next | The version number on `develop` moves on, as the first task of the next version. The `version/` branch is removed once merged | Architect writes the task |
 
 - **This is the one tag an agent may make.** Only the Orchestrator, only for a version before 0.1.0, only when the three conditions hold. It never moves or deletes a tag. A wrong tag is reported to the owner and left alone.
@@ -34,7 +34,7 @@ Then:
 | 2. Proved | The automatic checks pass on `develop`. The version's own test passes on both machines: x86-64 in the lab, and ARM on the owner's Mac | Orchestrator, with the owner for the Mac |
 | 3. Honest | The changelog entry is written in [`CHANGELOG.md`](../CHANGELOG.md): what is new, what is fixed, and what plaster still does not protect against. The README's limits are read against it | Architect |
 | 4. **The owner approves** | The architect brings the owner one screen: what the version does, the results of step 2, what was not checked, and the known limits. The owner says yes or no | **Owner** |
-| 5. Merged | Only after the owner's yes: a pull request from `develop` to `main`. The owner merges it | Architect opens, **owner merges** |
+| 5. Merged | Only after the owner's yes: a pull request from `develop` to `main`. The owner merges it with "Create a merge commit" | Architect opens, **owner merges** |
 | 6. Tagged | The owner publishes the release on GitHub, which creates the tag, such as `v0.1.0` | **Owner** |
 | 7. Next | The version number on `develop` moves on | Architect |
 
