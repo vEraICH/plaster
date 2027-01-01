@@ -6,6 +6,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | --- | --- |
 | [`manifesto.md`](manifesto.md) | Why plaster exists, what it is and is not, what we believe, and the decisions still open |
 | [`roadmap.md`](roadmap.md) | The plan by version: what each version can do, what it ends with, the backlog, and the rules that go with it |
+| [`release.md`](release.md) | How a version is released: seven steps, and the owner approves each release before anything is merged into `main` |
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
 | [`orchestrator.md`](orchestrator.md) | How the Orchestrator carries out the rules: one pass, the briefs for builders and reviewers, and its first-run check |
 | [`glossary.md`](glossary.md) | The terms these docs use, each explained in one or two plain sentences |
