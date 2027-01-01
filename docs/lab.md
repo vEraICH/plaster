@@ -1,9 +1,11 @@
 # The throwaway virtual machine
 
-How to make a small Linux machine, run one command in it as root, and throw it away. The smallest command takes about 10 seconds, and longer when another machine runs beside it. For builders and reviewers in a cloud machine.
+How to make a small Linux machine, run one command in it as root, and throw it away. The smallest command takes about 10 seconds. For builders and reviewers in a cloud machine.
 
 - **It protects the machine outside from damage.** The files outside can be read but not written. What is written inside is kept in memory and is gone at the end.
 - **It does not keep the files outside secret.** Everything inside can read every file outside, keys and tokens too. Do not run a program in it that you would not trust to read them.
+- **Never unmount `/proc` inside.** That uncovers the list of programs running outside, and commands inside then read about the wrong machine.
+- **Times measured inside mean nothing for a real machine.** The processor is emulated.
 
 ## When to use it
 
@@ -19,12 +21,12 @@ Always, for these:
 | Need | Why |
 |---|---|
 | Ubuntu 24.04 on x86-64 | The only system this was tried on. The scripts do not work on ARM as they are |
-| Root | To install the packages. The machine also reads the files outside as the user who starts it, and only root was tried |
-| About 1 GB of disk | about 170 MB for the folder, the rest for the packages. Docker needs more |
+| Root | To install the packages. Only root was tried |
+| About 1 GB of disk | About 170 MB for the folder, the rest for the packages. Docker needs more |
 | 2 processors and 4 GB of memory for each machine | More than half of the memory holds the files written inside |
-| Blood and a C compiler named `cc`, installed outside | For plaster's tests. See [Building](../README.md#building) |
+| `blood` on your `PATH`, and a C compiler named `cc` | For plaster's tests. See [Building](../README.md#building) |
 
-It needs no processor support for virtual machines. The processor is emulated in software, so it works inside a cloud machine too, and is slow.
+It works inside a cloud machine too: it needs no processor support for virtual machines.
 
 ## Make it
 
@@ -48,7 +50,7 @@ cp "x/boot/vmlinuz-$K" kernel
 depmod -b x "$K"
 ```
 
-A warning from `apt-get download` about "unsandboxed" does no harm. This installs no kernel outside. It only unpacks one.
+A warning from `apt-get download` about "unsandboxed" does no harm. No kernel is installed outside, only unpacked.
 
 **3. What the machine starts with.**
 
@@ -83,6 +85,7 @@ $B mkdir -p /new/dev/pts /new/dev/shm
 $B mount -t devpts devpts /new/dev/pts -o ptmxmode=666
 $B mount -t tmpfs tmpfs /new/dev/shm
 $B ln -sf /proc/self/fd /new/dev/fd
+n=0; for d in stdin stdout stderr; do $B ln -sf /proc/self/fd/$n /new/dev/$d; n=$((n+1)); done
 $B ip link set lo up
 $B cp /job.sh /cmd.sh /new/vmjob/
 $B umount /proc
@@ -100,7 +103,10 @@ set -u
 V=$(cd "$(dirname "$0")" && pwd)
 [ $# -ge 2 ] || { echo "usage: vmrun <folder> <command>" >&2; exit 2; }
 dir=$1; shift
-T=$(mktemp -d "$V/run.XXXXXX"); trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d "$V/run.XXXXXX"); machine=
+trap '[ -z "$machine" ] || { kill $machine; wait $machine; } 2>/dev/null; rm -rf "$T"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+mark=VM-$(cat /proc/sys/kernel/random/uuid)   # new each time, so no command prints it by chance
 cp -a "$V/ird" "$T/ird"
 printf '%s\n' "$*" > "$T/ird/cmd.sh"
 cat > "$T/ird/job.sh" <<J
@@ -110,26 +116,36 @@ hostname throwaway-vm
 mkdir -p /vmcache && mount -t tmpfs tmpfs /vmcache
 cp -a $(printf %q "$V")/seed/blood /vmcache/ 2>/dev/null
 export XDG_CACHE_HOME=/vmcache
-echo; echo VM-BEGIN
+echo; echo $mark BEGIN
 cd $(printf %q "$dir") && /bin/bash -c "set -o pipefail; /bin/bash /vmjob/cmd.sh </dev/null 2>&1 | cat"
-echo "VM-EXIT \$?"
+echo "$mark \$?"
 sync
 echo o > /proc/sysrq-trigger
 sleep 60
 J
 (cd "$T/ird" && find . | cpio -o -H newc --quiet | gzip -1) > "$T/i.gz"
-# Two at once is the most that 4 processors hold. This waits for as long as it takes.
-while [ "$(pgrep -c -x qemu-system-x86)" -ge 2 ]; do sleep 5; done
+# Two at once is the most that 4 processors hold. This waits for as long as it takes. The lock is kept
+# until the new machine can be counted, so that two starts in the same instant see each other.
+exec 9>/run/lock/throwaway-vm
+until flock -n 9 && [ "$(pgrep -c -x qemu-system-x86)" -lt 2 ]; do flock -u 9; sleep 1; done
+# setpriv stops the machine when this script is gone, even after kill -9.
 # readonly=on is what protects the files outside. Never take it out.
-timeout "${VM_TIMEOUT:-300}" qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 2 -m 4G \
+setpriv --pdeathsig TERM timeout -k 10 "${VM_TIMEOUT:-300}" qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 2 -m 4G \
   -kernel "$V/kernel" -initrd "$T/i.gz" -append "console=ttyS0 quiet loglevel=3 panic=-1" \
   -fsdev local,id=h,path=/,security_model=none,readonly=on,multidevs=remap \
   -device virtio-9p-pci,fsdev=h,mount_tag=host \
-  -nic none -nographic -no-reboot -monitor none -serial stdio </dev/null 2>"$T/err" | tr -d '\r' > "$T/out"
+  -nic none -nographic -no-reboot -monitor none -serial stdio </dev/null >"$T/raw" 2>"$T/err" 9>&- &
+machine=$!
+while kill -0 $machine 2>/dev/null && ! pgrep -x -P $machine qemu-system-x86 >/dev/null; do sleep 0.1; done
+flock -u 9
+wait $machine; ended=$?; machine=
+tr -d '\r' < "$T/raw" > "$T/out"
 cp "$T/out" "$V/last-raw.txt"
-sed '1,/^VM-BEGIN$/d' "$T/out" | sed -n '/VM-EXIT [0-9]*$/{s///;/./p;q};p'
-code=$(sed -n 's/.*VM-EXIT \([0-9]*\)$/\1/p' "$T/out" | tail -1)
-if [ -z "$code" ]; then echo "vmrun: the command did not finish. Last lines:" >&2; tail -15 "$T/out" >&2; cat "$T/err" >&2; exit 124; fi
+sed "1,/^$mark BEGIN\$/d" "$T/out" | sed -n "/$mark [0-9]*\$/{s///;/./p;q};p"
+code=$(sed -n "s/.*$mark \([0-9]*\)\$/\1/p" "$T/out" | tail -1)
+if [ $ended -ne 0 ] || [ -z "$code" ]; then
+  echo "vmrun: the command did not finish. Last lines:" >&2; tail -15 "$T/out" >&2; cat "$T/err" >&2; exit 124
+fi
 exit "$code"
 ```
 
@@ -147,31 +163,29 @@ LAB=$PWD
 ls /root/lab-proof
 ```
 
-The first line must print `throwaway-vm` and `written inside`. The second must say `No such file or directory`. **If it finds the file, stop: do not use the machine.**
+The first must print `throwaway-vm` and `written inside`, the second `No such file or directory`. **If it finds the file, stop: do not use the machine.**
 
-**6. A small build cache.** From the top folder of this repository. Without it, each start compiles everything again.
+**6. A small build cache.** From the top folder of this repository. Without it, each start compiles everything again. Do not copy the whole `~/.cache/blood` instead: it grows, and then the machine starts too slowly.
 
 ```sh
 XDG_CACHE_HOME=$LAB/seed blood test --skip-tag root
 ```
 
-Do not copy the whole `~/.cache/blood` instead. It grows, and then the machine takes too long to start.
-
 ## Use it
 
-`vmrun` takes a folder and one command, in quotes. `$LAB` is the folder you made above. From the top folder of the repository:
+`vmrun` takes a folder and one command, in quotes. `$LAB` is the folder you made above: set it again in a new shell. From the top folder of the repository:
 
 ```sh
 VM_TIMEOUT=900 $LAB/vmrun "$PWD" 'blood test'
 ```
 
-- **Code gets in by itself.** Every file outside is there inside, at the same path. Build outside or inside, as you like.
-- **Programs too.** Install what you need outside. There is no network inside.
-- **Results get out only as output.** To get files out, print them as text and send everything else away:
+- **Code gets in by itself.** Every file outside is there inside, at the same path. Programs too: install what you need outside. There is no network inside.
+- **Results get out only as output.** To get files out, print them as text. Keep other output apart, and show it if something fails:
 
   ```sh
   mkdir -p /tmp/results
-  $LAB/vmrun "$PWD" '{ blood build plaster.main -o /tmp/out/p; } >/dev/null 2>&1; tar -C /tmp/out -cz . | base64' | base64 -d | tar -xz -C /tmp/results
+  $LAB/vmrun / '{ mkdir /tmp/out && uname -a > /tmp/out/kernel.txt; } > /tmp/log 2>&1 || { cat /tmp/log; exit 1; }
+    tar -C /tmp/out -cz . | base64' > /tmp/out.txt && base64 -d /tmp/out.txt | tar -xz -C /tmp/results || cat /tmp/out.txt
   ```
 
 - **Something that needs a terminal**: use `script`, as in `script -qec "tty" /dev/null`.
@@ -181,19 +195,11 @@ VM_TIMEOUT=900 $LAB/vmrun "$PWD" 'blood test'
   [ "$(hostname)" = throwaway-vm ] || { echo "only in the throwaway machine" >&2; exit 2; }
   ```
 
-**How many at once.** At most two on 4 processors. This counts them: `pgrep -c -x qemu-system-x86`. `vmrun` waits by itself until fewer than two are running. Never start one around that wait, however long it takes: with three, commands run out of time and look like failures.
+**How many at once.** At most two on 4 processors. `vmrun` waits by itself until fewer than two are running. Never start one around that wait, however long it takes: with three, commands run out of time and look like failures. To count them: `pgrep -c -x qemu-system-x86`.
 
 ## Throw it away
 
-There is nothing to do. When the command ends, the machine is switched off, and its memory is gone with everything in it. Each `vmrun` is a new machine.
-
-To stop one early, press Ctrl-C, or stop the machines of this folder from another shell:
-
-```sh
-pkill -f "[i]nitrd $LAB/run"
-```
-
-To remove the lab itself, delete its folder.
+There is nothing to do. When the command ends, the machine is gone with everything in it. Each `vmrun` is a new machine. To stop one early, press Ctrl-C, or end `vmrun` with `kill`. Both stop the machine at once and leave nothing. `kill -9` stops the machine too, but leaves a `run.*` folder in the lab folder: delete it. To remove the lab itself, delete its folder.
 
 ## `runc` inside
 
@@ -221,7 +227,7 @@ Save this as `docker.sh` in the lab folder:
 ```bash
 #!/bin/bash
 # docker.sh <command>: starts a Docker engine, loads images/*.tar, runs a shell command, stops the engine.
-# DOCKERD_FLAGS: more flags for the engine, such as --add-runtime.
+# DOCKERD_FLAGS: more flags for the engine. Set it inside vmrun's quotes.
 [ "$(hostname)" = throwaway-vm ] || { echo "only in the throwaway machine" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 # The engine cannot keep its layers on the machine's own layered disk, so it gets plain memory.
@@ -246,23 +252,17 @@ Then, in the lab folder:
 VM_TIMEOUT=900 ./vmrun "$PWD" 'bash docker.sh "docker run --rm alpine:3.22 ping -c 1 172.17.0.1"'
 ```
 
-`172.17.0.1` is the engine's side of Docker's bridge network, so an answer shows that the network works. [`examples/docker-recorder`](../examples/docker-recorder/README.md) and [what Docker sends](reports/2027-01-what-docker-sends.md) were made in such a machine.
+`172.17.0.1` is the engine's side of Docker's bridge network, so an answer shows that the network works. Flags for the engine go inside the quotes: `'DOCKERD_FLAGS="--debug" bash docker.sh "..."'`. [`examples/docker-recorder`](../examples/docker-recorder/README.md) and [what Docker sends](reports/2027-01-what-docker-sends.md) were made in such a machine.
 
 ## What it cannot do
 
-- **Keep a secret**, as said at the top.
-- **Measure time.** It is emulated, so times measured inside mean nothing for a real machine.
-- **Reach a network**, or be reached.
-- **Keep anything.** Large files also fill its memory: at most 2.5 GB can be written.
-- **Show an ordinary server.** There is no systemd, no AppArmor, and one kernel version.
+- Keep a secret, reach a network, or keep anything. At most 2.5 GB can be written inside.
+- Show an ordinary server. There is no systemd, no AppArmor, and one kernel version.
 
 ## What goes wrong
 
 | What you see | Why, and what to do |
 |---|---|
-| The command is done, but `vmrun` waits until the time limit | A process left running inside, such as `sleep 1000`, holds the output open. Stop it at the end of your command, or start it with its output sent to a file |
-| The same, with no process left | A program waits for a key. `vmrun` sets the pager to `cat` for this reason. Turn off anything else that asks |
+| The command is done, but `vmrun` waits until the time limit | A process left running inside, such as `sleep 1000`, holds the output open: stop it, or send its output to a file. Or a program waits for a key. The pager is set to `cat` for this reason |
 | `the command did not finish`, exit status 124 | The time limit, or the machine stopped. Raise `VM_TIMEOUT`. `last-raw.txt` in the lab folder has everything the last machine printed, the kernel's messages too |
 | A file changed outside is old inside | The machine may keep what it has read. Do not change files outside while it runs |
-
-**Never unmount `/proc` inside.** Under it is the `/proc` of the machine outside. After that, programs inside read about the wrong machine, and the settings and keys of programs outside are in plain view.
