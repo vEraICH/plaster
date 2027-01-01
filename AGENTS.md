@@ -12,7 +12,7 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 
 | Need | Where it lives |
 |---|---|
-| Milestone | GitHub milestone |
+| Version | GitHub milestone, named for the version in [the road map](docs/roadmap.md) |
 | Task | Issue made from the Task template, ordered with "blocked by" links |
 | Risk | Label `risk:low` or `risk:high`, set by the architect |
 | Where it must run | Label `env:cloud`, `env:mac` or `env:any` |

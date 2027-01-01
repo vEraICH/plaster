@@ -200,17 +200,9 @@ Each row is a small program in [`examples/`](../../examples/README.md) that ran,
 
 ## Milestones
 
-Each milestone ends with something a person can run.
+The plan by version is in [the road map](../roadmap.md). It replaced the five milestones this section used to hold ([decision 14](../decisions/0014-road-map-by-version.md)). In short: 0.0.1 to 0.0.4 lead to 0.1.0, where Docker can call plaster; 0.2.0 is plaster observing and plastermon showing it; asking and rules come after.
 
-| Milestone | Ends with | Proves |
-|---|---|---|
-| 1. A container runs | `plaster run` starts a program in a bundle, isolated, and its behaviour matches `runc` on a checklist | Blood can do the kernel work |
-| 2. Docker can call it | `docker run --runtime=plaster hello-world` works | plaster fits where `runc` sits |
-| 3. Observe mode | A readable report of what a container did | Watching works, and which mechanism to keep |
-| 4. plastermon and rules | A person reviews what is new in plastermon, and plaster remembers and can refuse | The harness idea holds |
-| 5. Dry run | A container whose writes and network calls are simulated | The loop from the seeds is complete |
-
-Milestone 1 is written as issues. Later milestones are written when the one before them ends, because each depends on what the last one found.
+Each version ends with something a person can run.
 
 ## Open questions
 
