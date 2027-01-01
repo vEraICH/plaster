@@ -7,7 +7,7 @@
 /// `ffi` lists every C function plaster calls. All of them are declared in `kernel.blood`.
 Package {
     name: "plaster"
-    version: "0.1.0"
+    version: "0.0.1"
     entry: "plaster.main"
     caps: [.Env, .Fs, .Stdio]
     ffi: Ffi {
