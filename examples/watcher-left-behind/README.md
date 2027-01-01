@@ -23,6 +23,12 @@ VM_TIMEOUT=1500 $LAB/vmrun "$PWD" "DOCKERD_FLAGS='--add-runtime left-behind=$PWD
 
 Each line from the watcher or the runtime starts with the seconds since the first line shown. After `engine`, two complaints that there is no engine are expected: that part stops it.
 
+`others` leaves one helper process and one cgroup folder behind on purpose. Its last trial shows that they stay when a watcher in the container's cgroup works on for too long. They go with the machine.
+
+`keeps` gives `docker run -dt` 40 seconds and `docker start` 60, and then stops them. Exit status 137 or 124 there means that it hung. Before its `docker start`, it deletes the old watcher's lock file, because that lock alone would make the start hang. The report says why.
+
+The example is not a pattern to copy as it is. Its wait in `create`, and the second one in `delete`, have no limit, and it opens the process descriptor from a bare number. The report says what to do instead.
+
 `create` and `start` are two calls, so "ready" comes before the app runs. "Parent: sh(1)" is the lab's first process. On a server that would be systemd.
 
 ## Checked

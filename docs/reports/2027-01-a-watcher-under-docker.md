@@ -55,11 +55,11 @@ Observed:
 
 | The watcher keeps | `docker run` | `docker run -dt`, with a terminal | `docker start` after the helper was killed |
 |---|---|---|---|
-| Nothing | As usual | As usual | As usual |
+| Nothing | As usual | As usual | As usual, but only with the old watcher's lock taken out of the way. With the lock in place it **hangs**: see [below](#an-old-watcher-blocks-the-next-create) |
 | Only the accidental descriptor | As usual | As usual | **Hangs**, for the 60 seconds it was given |
-| Everything | As usual, because it ends with the app | **Hangs.** It was still waiting after 5 minutes. `create` counts as unfinished until the output is closed, so the app never starts, so the watcher never ends | Not tried |
+| Everything | As usual, because it ends with the app | **Hangs.** `create` counts as unfinished until the output is closed, so the app never starts, so the watcher never ends | Not tried |
 
-[The older report](2027-01-what-docker-sends.md) saw a *delay* of 20 seconds, because its left-behind process was a `sleep 20`. A real watcher waits for the container, and then it is a deadlock.
+[The older report](2027-01-what-docker-sends.md) saw a *delay* of 20 seconds, because its left-behind process was a `sleep 20`. A real watcher waits for the container, and then it is a deadlock. The example gives this trial 40 seconds and then stops it. An earlier version of the script had no such limit, and was still waiting after more than 5 minutes.
 
 **The accidental descriptor is a socket**, number 3. 9 of 11 `create` calls got it in one run, 5 of 6 in another. It is the helper's own listening socket. When the helper is killed, a watcher that holds it keeps the address alive. A new helper for the same container uses the same address. It finds that somebody answers there, takes that for a helper that is already running, and hands the address to Docker (read). Nobody ever replies.
 
@@ -90,7 +90,16 @@ What does cost time is waiting in `delete`. Docker waits with it:
 | 25 seconds, `docker kill` and `docker rm -f` | They returned 25 seconds later, with 0 |
 | 15 seconds, after a `create` that failed | **Docker did not wait.** `delete` never came back to write its last line. There is a limit of 5 seconds on cleaning up after a failure (read) |
 
-If `delete` does not wait, `docker restart` starts a second watcher while the first still works on the same container.
+### An old watcher blocks the next `create`
+
+A watcher that is still alive holds its lock. The next watcher of the same container cannot take it, so it is not ready, so `create` does not return. In the example that wait has no limit.
+
+| The old watcher works on for | `delete` does not wait, and then | What was seen |
+|---|---|---|
+| 15 seconds | `docker restart` | The second watcher started, but was ready only when the first had ended. The restart took about 20 seconds |
+| 1000 seconds | The helper is killed, then `docker start` | It hung, for the 60 seconds it was given here, and for 30 in the reviewer's run |
+
+So the lock keeps two watchers from working on one container. But if `delete` does not wait, the wait only moves to `create`. To show the accidental descriptor by itself, `try.sh` deletes the old lock file before its `docker start`.
 
 ## The engine restarts, and other commands
 
@@ -108,15 +117,33 @@ On a server the engine is a systemd service. Docker's own service files say `Kil
 
 ## How the watcher knows, and how `delete` knows
 
-**The container ended.** The watcher holds a process descriptor (`pidfd_open`) of the container's first process. It becomes readable when that process ends, it means that process for good, and needs no polling. It worked in every trial. The exit status is not in it: the watcher is not the parent, and asking was refused.
+**The container ended.** The watcher holds a process descriptor (`pidfd_open`) of the container's first process. It becomes readable when that process ends, and needs no polling. Once it is open, it means that one process for good. It worked in every trial. The exit status is not in it: the watcher is not the parent, and asking was refused.
+
+**There is a gap before it is open.** The watcher is told a process *number*. If the process ends and the helper collects it before `pidfd_open`, the number is free. The reviewer ran both cases:
+
+- Nobody has the number: `pidfd_open` fails, `create` fails, and nothing is left.
+- The number has a new owner, which was forced: the watcher said "ready" and **watched a stranger**, and `create` ended with 0.
+
+This is unlikely, but the example does not rule it out. Two ways to close the gap, **neither of them run**:
+
+- **The runtime opens the descriptor and hands it over.** It starts the first process itself, as its parent. A number cannot be used again until the parent has collected the process, so the descriptor is the right one. The kernel can also give the descriptor together with the new process (`CLONE_PIDFD`).
+- **The watcher checks after opening.** It opens the descriptor, then checks that the number is in the container's cgroup, then checks that the descriptor does not say "ended". If all three hold, the descriptor is the container's.
 
 With `--pid=host`, other processes of the container can live longer than the first. There the cgroup was empty about a second later. The kernel tells that too, through `cgroup.events` (`populated 0`). In an ordinary container both came together.
 
 **There will be no container.** The watcher is started first, with the reading end of a pipe. `create` writes the process number into it. If `create` fails or is killed, the pipe closes with nothing in it. No other process may hold the writing end.
 
-**The watcher is gone.** The watcher takes a lock (`flock`) on a file in the container's folder before `create` returns, and never lets go. The kernel releases it however the watcher ends. So `delete` waits for the lock, and after a limit kills the watcher and waits again. A process number alone proves nothing, because it can be used again. If the watcher's last step is to write "done", a lock that is free without that word means that it died early and the record is not complete.
+**The watcher is gone.** The watcher takes a lock (`flock`) on a file in the container's folder before `create` returns, and never lets go. The kernel releases it however the watcher ends, **if no other process has a copy of it**. So `delete` waits for the lock, and after a limit kills the watcher and waits again. A process number alone proves nothing, because it can be used again. If the watcher's last step is to write "done", a lock that is free without that word means that it died early and the record is not complete.
 
-All three were run, in shell and Python.
+**A child of the watcher can hold the lock too.** A child gets a copy of every open file, and the lock is free only when the last copy is closed. The reviewer gave the watcher a child. The watcher ended well, but `delete` waited for its limit, sent a kill to a number that was gone, and waited again, **without a limit**. `docker rm -f` came back after 33 seconds with 0, and the helper was left for good.
+
+What follows from that. The example does none of these, and none was run:
+
+- **The watcher** starts no process that keeps the lock. Best, it starts none at all. Otherwise the child closes the lock before it does anything else. "Close on exec" is not enough for a child that only forks.
+- **`delete`** puts a limit on the second wait as well. After it, `delete` stops waiting and says that the lock is still held.
+- **`delete`** does not send a kill to a bare number. It may belong to a stranger by then. It needs a descriptor that was checked, as above.
+
+The three ways themselves were run, in shell and Python, with the gaps named here.
 
 ## What it means for the design
 
@@ -126,12 +153,22 @@ What the architecture could add, for the architect to decide:
 
 | Point | Proposed |
 |---|---|
-| Order in `create` | Start the watcher, make the container, hand over the process number, wait for "ready", return. A `create` whose watcher is not ready fails |
+| Order in `create` | Start the watcher, make the container, hand over the process, wait for "ready", return. "Ready" means that the watcher **has its lock** and its watches. A `create` whose watcher is not ready within a limit fails |
 | What the watcher holds | Only its watches, its lock, its record, and the process descriptor. Close the rest, `setsid`, leave the bundle |
 | cgroup | Never the container's. In manual mode this matters most: a frozen watcher cannot answer |
-| `delete` | End the container, wait for the lock, then kill the watcher if it takes too long. 3 seconds is a proposal: it is below the 5 that Docker allows after a failure |
+| `delete` | End the container, wait for the lock, kill the watcher if it takes too long, and wait once more. Both waits have a limit, and together they stay below the 5 seconds that Docker allows after a failure. 3 and 1 are a proposal |
 | After the container's end | The watcher writes its record first and quickly. Slow work, such as sending telemetry, must not keep `delete` waiting. Where it goes is open |
 | A watcher that dies early | `delete` says so in the record. Whether the container should be stopped at once is a question for manual mode: [the layers report](2027-01-watching-a-layered-root.md) found that the kernel then allows every open |
+
+**Two questions for the architect.** The recommended answer is first. Neither was run.
+
+1. **What does `create` do when it finds an old watcher's lock?**
+   - *Recommended:* wait for a short time, then kill the old watcher, note that its record is incomplete, and wait once more with a limit. If the lock is still held, fail and say so. It is what `delete` does, so there is one rule. The old container is gone by then, and a stuck watcher cannot keep it from starting again.
+   - Fail at once, by name. Simple, and it loses no record. But `docker restart` can then fail because a watcher was a little slow.
+   - Wait without a limit, as the example does. Docker hangs, and nobody is told why.
+2. **Is the watcher given a process number or a descriptor?**
+   - *Recommended:* a descriptor, opened by the runtime while it is the parent. The gap is then gone, and there is nothing to check.
+   - A number, which the watcher checks after opening. It works for a runtime that is not the parent, but it is three steps that must be in the right order.
 
 **Other shapes, not tried:**
 

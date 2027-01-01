@@ -664,8 +664,8 @@ Read `create` in `runtime.sh`, then `watcher.py` from top to bottom, then `delet
 |---|---|
 | **A child gets every open file of its parent**, also those nobody meant to give it. An open output, or a forgotten socket, can make somebody else wait for ever | `KEEP`, in `watcher.py` |
 | **A pipe closes when its last writer is gone.** So a process that waits at the other end learns that `create` has failed, even if `create` was killed and could say nothing | `exec 8>` in `runtime.sh`, `told` in `watcher.py` |
-| **A process descriptor** stands for one process for good. A process number can be used again for another | `pidfd_open` |
-| **A lock is let go by the kernel** when its holder ends, however it ends. So getting the lock proves that the holder is gone | `lock`, and `flock` in `delete` |
+| **A process descriptor**, once open, stands for one process for good. A process number can be used again for another, even just before the descriptor is opened | `pidfd_open` |
+| **A lock is let go by the kernel** when its holder ends, however it ends, unless a child of it has a copy. So getting the lock proves that the holder is gone, but not getting it does not prove that the holder is alive | `lock`, and `flock` in `delete` |
 
 In Blood, the first of these is the one to watch: the compiler makes sure that a `linear` value is closed, but a descriptor that was inherited is no value in the program at all. It has to be closed by its number.
 
