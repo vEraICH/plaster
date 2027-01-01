@@ -1,0 +1,10 @@
+/// plastermon, where a person reviews what is new and answers plaster.
+namespace plastermon
+
+/// Must equal `version` in `package.blood`. Blood 0.0.28 has no way for a program to read its own
+/// manifest, so a test compares the two.
+pub const VERSION: str = "0.1.0"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    plastermon.cli.run(std.os.args())?
+}

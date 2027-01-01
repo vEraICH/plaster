@@ -1,0 +1,37 @@
+namespace plastermon.cli
+
+test "only --version, alone, is a command" {
+    assert parse(["--version"]) == .Version
+    let unknown: Vec<Vec<str>> = [[], [""], ["version"], ["--Version"], ["--help"], ["--version", "extra"]]
+    for args in unknown {
+        assert parse(args) == .Unknown
+    }
+}
+
+test "--version prints the name and version on standard output" {
+    provide { std.sys.Stdio.Capture } {
+        assert run(["--version"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "plastermon ${plastermon.VERSION}\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "any other arguments print one line of usage on standard error" {
+    let cases: Vec<Vec<str>> = [[], ["--help"], ["version"], [""], ["--version", "extra"]]
+    for args in cases {
+        provide { std.sys.Stdio.Capture } {
+            assert run(args)? == 2
+            assert std.sys.Stdio.Capture.stdout_text()? == ""
+            assert std.sys.Stdio.Capture.stderr_text()? == "usage: plastermon --version\n"
+        }
+    }
+}
+
+test "the version matches package.blood" {
+    provide { std.sys.SystemFs } {
+        // Tests run from the repository root or from inside any package's folder.
+        let at_root = std.sys.Fs.exists("plastermon/package.blood")?
+        let manifest = std.sys.Fs.read_text(if at_root { "plastermon/package.blood" } else { "../plastermon/package.blood" })?
+        assert manifest.contains("\n    version: \"${plastermon.VERSION}\"\n")
+    }
+}
