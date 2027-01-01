@@ -3,7 +3,8 @@ namespace plaster.cli
 test "each command is read from its own word, and nothing else is accepted" {
     assert parse(["--version"]) == .Version
     assert parse(["probe"]) == .Probe
-    let unknown: Vec<Vec<str>> = [[], [""], ["--probe"], ["Probe"], ["probe", "extra"], ["--version", "probe"]]
+    assert parse(["run", "/b"]) == .Run { bundle: "/b" }
+    let unknown: Vec<Vec<str>> = [[], [""], ["--probe"], ["Probe"], ["probe", "extra"], ["--version", "probe"], ["run"], ["run", ""], ["run", "--help"], ["run", "/b", "extra"]]
     for args in unknown {
         assert parse(args) == .Unknown
     }
@@ -23,7 +24,7 @@ test "any other arguments print one line of usage on standard error" {
         provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.MemFs, std.sys.Stdio.Capture } {
             assert run(args)? == 2
             assert std.sys.Stdio.Capture.stdout_text()? == ""
-            assert std.sys.Stdio.Capture.stderr_text()? == "usage: plaster --version | probe\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == "usage: plaster --version | probe | run <bundle>\n"
         }
     }
 }
@@ -43,6 +44,13 @@ test "probe exits 0 when it cannot wait for the processes it started" {
     provide { plaster.kernel.Kernel.Fake(answers), std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run(["probe"])? == 0
         assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "run passes the bundle to launch, and answers what it answers" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["run", "/nowhere"])? == 125
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("plaster: cannot read /nowhere/config.json: ")
     }
 }
 

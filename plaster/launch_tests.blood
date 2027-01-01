@@ -1,0 +1,446 @@
+namespace plaster.launch
+
+// Two places a program may be, and a `config.json` that looks in both.
+priv const CONFIG: str = r#"{"ociVersion":"1.0.0","process":{"args":["app","-v"],"env":["A=1","PATH=/one:/two"],"cwd":"/srv"},"root":{"path":"rootfs"},"hostname":"box","linux":{"namespaces":[{"type":"pid"},{"type":"network"},{"type":"ipc"},{"type":"uts"},{"type":"mount"}]}}"#
+
+/// What a run with the fake kernel did.
+priv struct Ran {
+    code: u8,
+    said: str,
+    calls: Vec<plaster.kernel.Call>,
+}
+
+/// Runs a bundle that holds only `config`. `files` are on the disk as well.
+priv fn ran(config: str, files: Vec<str>, move answers: plaster.kernel.Answers) -> Ran fails { std.sys.IoError, std.Malformed } {
+    provide { plaster.kernel.Kernel.Fake(answers), std.sys.MemFs, std.sys.Stdio.Capture } {
+        for file in files {
+            std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+            std.sys.write_text(file, "")?
+        }
+        std.sys.Fs.make_dir_all("/bundle")?
+        std.sys.write_text("/bundle/config.json", config)?
+        let code = run("/bundle")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        Ran { code, said: std.sys.Stdio.Capture.stderr_text()?, calls: plaster.kernel.Calls.made() }
+    }
+}
+
+/// A kernel that allows everything, seen from the child.
+priv fn child() -> plaster.kernel.Answers {
+    plaster.kernel.Answers { fork: .Ok(0), ..plaster.kernel.allowing() }
+}
+
+/// Every call before the child tries to become the program. The first three are the parent's.
+priv fn set_up_calls() -> Vec<plaster.kernel.Call> {
+    [
+        .MountNamespace,
+        .Unshare { flags: plaster.kernel.NEW_PROCESS },
+        .Fork,
+        .Unshare { flags: plaster.kernel.NEW_NETWORK | plaster.kernel.NEW_IPC | plaster.kernel.NEW_HOSTNAME | plaster.kernel.NEW_MOUNT },
+        .MountNamespace,
+        .Mount { source: "none", target: "/", kind: "none", flags: 0x44000 },
+        .Mount { source: "/bundle/rootfs", target: "/bundle/rootfs", kind: "none", flags: 0x5000 },
+        .Chdir { path: "/bundle/rootfs" },
+        .PivotRoot { new_root: ".", put_old: "." },
+        .Detach { target: "." },
+        .Chdir { path: "/" },
+        .Mount { source: "proc", target: "/proc", kind: "proc", flags: 0xe },
+        .Sethostname { name: "box" },
+        .Chdir { path: "/srv" },
+        .CloseFrom { first: 3 },
+    ]
+}
+
+priv fn attempt(path: str) -> plaster.kernel.Call {
+    .Execve { path: path.clone(), args: ["app", "-v"], env: ["A=1", "PATH=/one:/two"] }
+}
+
+test "the child makes its calls in order, and closes files last before the program" {
+    let expected = set_up_calls()
+    expected.push(attempt("/one/app"))
+    expected.push(.Exit { code: 0 })
+    let result = ran(CONFIG, [], child())?
+    assert result.calls == expected
+    assert result.said == ""
+}
+
+test "the parent only asks where it is, creates the process namespace, starts the child and waits" {
+    let result = ran(CONFIG, [], plaster.kernel.allowing())?
+    assert result.code == 0
+    assert result.calls == [.MountNamespace, .Unshare { flags: plaster.kernel.NEW_PROCESS }, .Fork, .Waitpid { pid: 7 }]
+}
+
+test "only the namespaces the file lists are created" {
+    let config = r#"{"ociVersion":"1.0.0","process":{"args":["/app"],"cwd":"/"},"root":{"path":"/full/path"},"linux":{"namespaces":[{"type":"mount"},{"type":"pid"}]}}"#
+    let calls = ran(config, [], child())?.calls
+    assert calls[1] == .Unshare { flags: plaster.kernel.NEW_PROCESS }
+    assert calls[3] == .Unshare { flags: plaster.kernel.NEW_MOUNT }
+    // A root folder written as a full path is not looked for in the bundle.
+    assert calls.contains(.Chdir { path: "/full/path" })
+    assert !calls.contains(.Sethostname { name: "box" })
+}
+
+test "the exit status is the program's, or 128 plus the signal" {
+    let cases: Vec<(plaster.kernel.Ending, u8)> = [
+        (.Exited { code: 0 }, 0),
+        (.Exited { code: 7 }, 7),
+        (.Exited { code: 255 }, 255),
+        (.Killed { signal: 9 }, 137),
+        (.Killed { signal: 15 }, 143),
+    ]
+    for (ending, code) in cases {
+        let answers = plaster.kernel.Answers { waitpid: .Ok(ending), ..plaster.kernel.allowing() }
+        let result = ran(CONFIG, [], answers)?
+        assert result.code == code
+        assert result.said == ""
+    }
+}
+
+test "each refusal names its cause, and nothing is asked of the kernel" {
+    let cases: Vec<(str, str, str)> = [
+        (r#"{"type":"network"}"#, r#"{"type":"network","path":"/proc/1/ns/net"}"#, "config.json gives the network namespace the path \"/proc/1/ns/net\", which asks to join a namespace that exists. Joining is not supported yet"),
+        // An empty path is still a path.
+        (r#"{"type":"mount"}"#, r#"{"type":"mount","path":""}"#, "config.json gives the mount namespace the path \"\", which asks to join a namespace that exists. Joining is not supported yet"),
+        (r#"{"type":"ipc"}"#, r#"{"type":"user"}"#, "config.json lists the namespace type user, which plaster cannot create yet"),
+        (r#"{"type":"ipc"}"#, r#"{"type":"cgroup"}"#, "config.json lists the namespace type cgroup, which plaster cannot create yet"),
+        (r#"{"type":"ipc"}"#, r#"{"type":"time"}"#, "config.json lists the namespace type time, which plaster cannot create yet"),
+        (r#",{"type":"mount"}"#, "", "config.json does not list the namespace type mount. Without it, swapping the root folder would change the host"),
+        (r#"{"type":"pid"},"#, "", "config.json does not list the namespace type pid. Without it, /proc would show the host's processes"),
+        (r#"{"type":"uts"},"#, "", "config.json sets hostname but does not list the namespace type uts. That would rename the host"),
+        (r#""cwd":"/srv""#, r#""cwd":"/srv","user":{"uid":1000,"gid":0}"#, "config.json sets process.user to user 1000 and group 0. plaster can only run as user 0 and group 0 yet"),
+        (r#""cwd":"/srv""#, r#""cwd":"/srv","user":{"uid":0,"gid":5}"#, "config.json sets process.user to user 0 and group 5. plaster can only run as user 0 and group 0 yet"),
+        (r#""cwd":"/srv""#, r#""cwd":"""#, "config.json has no process.cwd"),
+    ]
+    for (old, new, reason) in cases {
+        assert CONFIG.contains(old)
+        let result = ran(CONFIG.replace(old, new), [], child())?
+        assert result.code == 125
+        assert result.said == "plaster: ${reason}\n"
+        assert result.calls.is_empty()
+    }
+}
+
+test "the default file from runc spec is not refused" {
+    provide { std.sys.SystemFs } {
+        // Tests run from the repository root or from inside `plaster/`.
+        let folder = if std.sys.Fs.exists("package.blood")? { "spec_samples" } else { "plaster/spec_samples" }
+        let result = ran(std.sys.Fs.read_text("${folder}/runc-default.json")?, [], plaster.kernel.allowing())?
+        assert result.code == 0
+        assert result.said == ""
+    }
+}
+
+test "a bundle that cannot be read, and a file that is not JSON, are failures of plaster's own" {
+    provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run("/nowhere") == 125
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("plaster: cannot read /nowhere/config.json: ")
+        assert plaster.kernel.Calls.made().is_empty()
+    }
+    let result = ran("not json", [], child())?
+    assert result.code == 125
+    assert result.said.starts_with("plaster: config.json cannot be used: ")
+}
+
+test "a child still in plaster's own mount namespace changes nothing" {
+    let result = ran(CONFIG, [], plaster.kernel.Answers { same_mounts: true, ..child() })?
+    assert result.code == 125
+    assert result.said == "plaster: the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted\n"
+    // It stops at the check: no mount, no root swap, no detach.
+    let expected = set_up_calls()[0..5].to_vec()
+    expected.push(.Exit { code: 125 })
+    assert result.calls == expected
+}
+
+test "when any step is refused, plaster names it, and the program is never started" {
+    let steps = set_up_calls()
+    // What plaster could not do, for each of the steps.
+    let named: Vec<str> = [
+        "read which mount namespace plaster is in",
+        "create the process namespace",
+        "start a process",
+        "create the namespaces",
+        "read which mount namespace the new process is in",
+        "make the mounts private",
+        "mount the root folder /bundle/rootfs",
+        "enter the root folder /bundle/rootfs",
+        "swap the root folder",
+        "let go of the host's root folder",
+        "enter the new root folder",
+        "mount /proc, which must be a folder in the root folder",
+        "set the hostname",
+        "enter process.cwd, /srv",
+        "close plaster's open files",
+    ]
+    assert named.len() == steps.len()
+    for at in 0..steps.len() {
+        // The fake cannot refuse this one here. The next test does.
+        if steps[at] == .Fork { continue }
+        let result = ran(CONFIG, [], plaster.kernel.Answers { refuse_at: .Some(at), ..child() })?
+        assert result.code == 125
+        assert result.said == "plaster: cannot ${named[at]}: EPERM\n"
+        for call in result.calls { assert call != attempt("/one/app") }
+        // The refused call is the last one, but for the child's exit. The first two are the parent's.
+        assert result.calls[at] == steps[at]
+        assert result.calls.len() == if at < 2 { at + 1 } else { at + 2 }
+    }
+}
+
+test "a child that cannot be started or waited for is a failure of plaster's own" {
+    let error = std.os.Errno { code: std.os.ECHILD }
+    let no_fork = ran(CONFIG, [], plaster.kernel.Answers { fork: .Err(error), ..plaster.kernel.allowing() })?
+    assert no_fork.code == 125
+    assert no_fork.said == "plaster: cannot start a process: ECHILD\n"
+    let no_wait = ran(CONFIG, [], plaster.kernel.Answers { waitpid: .Err(error), ..plaster.kernel.allowing() })?
+    assert no_wait.code == 125
+    assert no_wait.said == "plaster: cannot wait for the program: ECHILD\n"
+}
+
+test "a program is looked for in each folder of PATH, in order" {
+    assert places("app", ["A=1", "PATH=/one:/two/"]) == ["/one/app", "/two/app"]
+    assert places("app", ["PATH=:/one::/two:"]) == ["/one/app", "/two/app"]
+    assert places("app", ["PATH="]).is_empty()
+    assert places("app", ["XPATH=/one"]).is_empty()
+    assert places("app", []).is_empty()
+    assert places("", ["PATH=/one"]).is_empty()
+    // The first `PATH` counts, as it does to a program that asks for its own.
+    assert places("app", ["PATH=/one", "PATH=/two"]) == ["/one/app"]
+    // A name with a `/` is a path already.
+    assert places("/bin/app", ["PATH=/one"]) == ["/bin/app"]
+    assert places("./app", ["PATH=/one"]) == ["./app"]
+}
+
+/// Runs as the child, with a kernel that refuses to run any program with the error `code`.
+priv fn not_started(code: i32, files: Vec<str>) -> Ran fails { std.sys.IoError, std.Malformed } {
+    ran(CONFIG, files, plaster.kernel.Answers { execve: .Some(std.os.Errno { code }), ..child() })?
+}
+
+test "a program that is in none of the places is not found" {
+    let result = not_started(std.os.ENOENT, [])?
+    assert result.code == 127
+    assert result.said == "plaster: program not found: app\n"
+    let expected = set_up_calls()
+    expected.push(attempt("/one/app"))
+    expected.push(attempt("/two/app"))
+    expected.push(.Exit { code: 127 })
+    assert result.calls == expected
+}
+
+test "a place that cannot be looked at, or is inside a file, does not hold the program" {
+    let inside_a_file = not_started(std.os.ENOTDIR, [])?
+    assert inside_a_file.code == 127
+    assert inside_a_file.said == "plaster: program not found: app\n"
+
+    // A zero byte in the path makes the file system fail instead of answering yes or no.
+    let answers = plaster.kernel.Answers { execve: .Some(std.os.Errno { code: std.os.ENOENT }), ..child() }
+    let not_known = ran(CONFIG.replace("PATH=/one", r"PATH=/o\u0000ne"), [], answers)?
+    assert not_known.code == 127
+    assert not_known.said == "plaster: program not found: app\n"
+}
+
+test "a name without a folder is not found when there is no PATH" {
+    let result = ran(CONFIG.replace("PATH=", "HTAP="), [], child())?
+    assert result.code == 127
+    assert result.said == "plaster: program not found: app\n"
+}
+
+test "a program that is there and cannot be run says why" {
+    let refused = not_started(std.os.EACCES, [])?
+    assert refused.code == 126
+    assert refused.said == "plaster: cannot run /one/app: EACCES\n"
+    // Not being allowed to run one file does not stop the search.
+    assert refused.calls.contains(attempt("/two/app"))
+
+    let broken = not_started(ENOEXEC, [])?
+    assert broken.code == 126
+    assert broken.said == "plaster: cannot run /one/app: it is not a program this machine can run\n"
+    assert !broken.calls.contains(attempt("/two/app"))
+
+    // Blood has no name for this error, so its number is shown.
+    let no_name = not_started(4095, [])?
+    assert no_name.code == 126
+    assert no_name.said == "plaster: cannot run /one/app: error 4095\n"
+
+    let no_loader = not_started(std.os.ENOENT, ["/two/app"])?
+    assert no_loader.code == 126
+    assert no_loader.said == "plaster: cannot run /two/app: it is there, but the loader or interpreter it needs is not\n"
+}
+
+// The tests below run the bundle in `tests/bundle/` with the real kernel.
+
+/// Becomes a shell that runs `script`. Answers only if it could not be started.
+priv fn become_shell(script: str, arg: str, path: str) -> u8 needs { plaster.kernel.Kernel } {
+    try {
+        plaster.kernel.Kernel.execve("/bin/sh", ["sh", script.clone(), arg.clone()], ["PATH=${path}"])?
+        255
+    } catch { std.os.Errno { code } => code.to_u8() }
+}
+
+/// Builds the test bundle in a new folder and answers its path. The test removes it at the end; one
+/// that fails leaves it, to be looked at.
+priv fn make_bundle() -> str needs { plaster.kernel.Kernel, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.os.Errno } {
+    let bundle = std.r#test.TempDir.with_prefix("plaster")?.keep()
+    let script = if std.sys.Fs.exists("package.blood")? { "../tests/bundle/make.sh" } else { "tests/bundle/make.sh" }
+    let path = std.os.env("PATH") ?? "/usr/bin:/bin"
+    let child = plaster.kernel.Kernel.fork()?
+    if child == 0 { plaster.kernel.Kernel.exit(become_shell(script, bundle, path)) }
+    assert plaster.kernel.Kernel.waitpid(child)? == .Exited { code: 0 }
+    bundle
+}
+
+/// The kinds of namespace, as `/proc/self/ns` names them.
+priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
+
+/// Runs in a forked child: runs the bundle with mounts and a hostname of the test's own, so that a
+/// mistake cannot change the machine's. plaster is started with two files open that the program must not
+/// get. Answers what `run` did, or 254 with a line that says why when
+/// either is not as it was before.
+priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        plaster.kernel.set_apart()?
+        plaster.kernel.Kernel.unshare(plaster.kernel.NEW_HOSTNAME)?
+        // The namespaces plaster is started in, written as the program writes its own.
+        let started_in = ""
+        for kind in KINDS { started_in.push("namespace: ${std.sys.Fs.read_link("/proc/self/ns/${kind}")?}\n") }
+        std.sys.write_text("${bundle}/started-in", started_in)?
+        let hostname = std.sys.Env.hostname()?
+        let mounts = std.sys.Fs.read_text("/proc/self/mountinfo")?
+        let _ = plaster.kernel.leave_files_open()?
+        let code = run(bundle)
+        if std.sys.Fs.read_text("/proc/self/mountinfo")? == mounts && std.sys.Env.hostname()? == hostname { return code }
+        std.sys.Stdio.eprintln("the mounts or the hostname where plaster was started have changed")
+    } catch {
+        std.os.Errno { code } => std.sys.Stdio.eprintln("the test could not set itself apart: error ${code}"),
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("the test cannot use ${path}: ${kind}"),
+        std.Malformed { .. } => std.sys.Stdio.eprintln("the list of mounts is not text"),
+    }
+    254
+}
+
+/// Runs the bundle with each `(old, new)` text of its `config.json` replaced, and answers the exit
+/// status. It runs in a child, because creating a process namespace changes the process that asks.
+priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let file = "${bundle}/config.json"
+    let original = std.sys.Fs.read_text(file)?
+    let config = original.clone()
+    for (old, new) in changes {
+        assert config.contains(old)
+        config = config.replace(old, new)
+    }
+    std.sys.write_text(file, config)?
+    let child = plaster.kernel.Kernel.fork()?
+    if child == 0 { plaster.kernel.Kernel.exit(run_apart(bundle)) }
+    let ending = plaster.kernel.Kernel.waitpid(child)?
+    std.sys.write_text(file, original)?
+    match ending {
+        .Exited { code } => code,
+        .Killed { .. } => 255,
+    }
+}
+
+/// The kinds of namespace the program in `report` shared with plaster.
+priv fn shared_kinds(bundle: str, report: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let started_in = std.sys.Fs.read_text("${bundle}/started-in")?
+    let shared: Vec<str> = []
+    for kind in KINDS {
+        assert started_in.contains("namespace: ${kind}:[")
+        assert report.contains("namespace: ${kind}:[")
+        for line in started_in.lines() {
+            if line.starts_with("namespace: ${kind}:") && report.contains("${line}\n") { shared.push(kind.clone()) }
+        }
+    }
+    shared
+}
+
+/// The signals this process ignores (`SigIgn`) or blocks (`SigBlk`), as the kernel writes them.
+priv fn own_signals(field: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("/proc/self/status")?.lines() {
+        if line.starts_with("${field}:") { return line[field.len() + 1..line.len()].trim() }
+    }
+    ""
+}
+
+priv const ARGS: str = r#""args": ["inside"]"#
+
+/// The `args` that make the program write what it sees to `/report`.
+priv fn reporting(more: str) -> (str, str) { (ARGS.clone(), "\"args\": [\"inside\", \"--report\", \"/report\"${more}]") }
+
+@tag("root")
+@target(os: "linux")
+test "the bundle's program is alone inside, and nothing is left behind" {
+    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("the bundle's program is alone inside, and nothing is left behind")? { return }
+        let bundle = make_bundle()?
+        let hostname = std.sys.Env.hostname()?
+        let mounts = std.sys.Fs.read_text("/proc/self/mountinfo")?
+
+        assert run_changed(bundle, [reporting(", \"--exit\", \"7\"")])? == 7
+
+        assert std.sys.Env.hostname()? == hostname
+        assert std.sys.Fs.read_text("/proc/self/mountinfo")? == mounts
+        let report = std.sys.Fs.read_text("${bundle}/rootfs/report")?
+        let lines = report.lines()
+        let facts: Vec<str> = [
+            "pid: 1",
+            "hostname: plaster-test",
+            "folder: /bin",
+            // The root folder holds the bundle's files and no others.
+            "root: bin proc report",
+            "processes: 1",
+            "descriptors: 0 1 2",
+            // A program inherits these. So they are none when plaster was started normally, and
+            // whatever started the tests may have chosen others.
+            "ignored: ${own_signals("SigIgn")?}",
+            "blocked: ${own_signals("SigBlk")?}",
+            // Had the host's root not been let go, its mounts would be listed here too.
+            "mounts: / /proc",
+        ]
+        let absent = facts.filter { fact => !lines.contains(fact) }
+        if !absent.is_empty() { std.sys.Stdio.write_out("absent: ${std.text.join(absent, "; ")}\n${report}")? }
+        assert absent.is_empty()
+        let env = lines.filter { line => line.starts_with("env: ") }
+        assert env == ["env: PATH=/sbin:/bin", "env: GREETING=hello there"]
+        assert shared_kinds(bundle, report)?.is_empty()
+        std.sys.Fs.remove_tree(bundle)?
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "a namespace the file leaves out is shared, and the signal of a crash is passed back" {
+    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("a namespace the file leaves out is shared, and the signal of a crash is passed back")? { return }
+        let bundle = make_bundle()?
+        // The kernel drops a signal that process 1 sends to itself, but not the one for a crash.
+        let changes: Vec<(str, str)> = [
+            reporting(", \"--crash\""),
+            (r#"{ "type": "network" },"#, ""),
+            (r#"{ "type": "ipc" },"#, ""),
+            (r#"{ "type": "uts" },"#, ""),
+            (r#""hostname": "plaster-test","#, ""),
+        ]
+        assert run_changed(bundle, changes)? == 139
+        let report = std.sys.Fs.read_text("${bundle}/rootfs/report")?
+        assert shared_kinds(bundle, report)? == ["net", "ipc", "uts"]
+        std.sys.Fs.remove_tree(bundle)?
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "the search for the program happens inside the root folder" {
+    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("the search for the program happens inside the root folder")? { return }
+        let bundle = make_bundle()?
+        std.sys.Fs.make_dir_all("${bundle}/rootfs/data")?
+        // Files written here may not be run.
+        std.sys.write_text("${bundle}/rootfs/data/inside", "not a program")?
+        // `sh` is on the host and not in the root folder.
+        assert run_changed(bundle, [(ARGS, r#""args": ["/bin/sh"]"#)])? == 127
+        assert run_changed(bundle, [(ARGS, r#""args": ["sh"]"#)])? == 127
+        assert run_changed(bundle, [(ARGS, r#""args": ["/data/inside"]"#)])? == 126
+        // The search goes on past a file that may not be run.
+        assert run_changed(bundle, [reporting(""), ("PATH=/sbin", "PATH=/data")])? == 0
+        assert run_changed(bundle, [(r#""cwd": "/bin""#, r#""cwd": "/missing""#)])? == 125
+        std.sys.Fs.remove_tree(bundle)?
+    }
+}

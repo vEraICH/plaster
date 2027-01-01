@@ -38,10 +38,17 @@ test "the default file from runc spec is read" {
                 args: ["sh"],
                 env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TERM=xterm"],
                 cwd: "/",
+                user: User { uid: 0, gid: 0 },
             },
             root: Root { path: "rootfs", readonly: true },
             hostname: .Some("runc"),
-            namespaces: [.Pid, .Network, .Ipc, .Uts, .Mount],
+            namespaces: [
+                Namespace { kind: .Pid, path: .None },
+                Namespace { kind: .Network, path: .None },
+                Namespace { kind: .Ipc, path: .None },
+                Namespace { kind: .Uts, path: .None },
+                Namespace { kind: .Mount, path: .None },
+            ],
         }
     }
 }
@@ -78,6 +85,16 @@ test "optional fields may be left out" {
     assert !spec.root.readonly
     assert spec.hostname.is_none()
     assert spec.namespaces.is_empty()
+    assert spec.process.user == User { uid: 0, gid: 0 }
+}
+
+test "the user, the group and the path of a namespace are read" {
+    let spec = parse("{\"ociVersion\":\"1.0.0\",\"process\":{\"args\":[\"a\"],\"cwd\":\"/\",\"user\":{\"uid\":1000,\"gid\":50}},\"root\":{\"path\":\"/r\"},\"linux\":{\"namespaces\":[{\"type\":\"mount\"},{\"type\":\"network\",\"path\":\"/proc/1/ns/net\"}]}}")?
+    assert spec.process.user == User { uid: 1000, gid: 50 }
+    assert spec.namespaces == [
+        Namespace { kind: .Mount, path: .None },
+        Namespace { kind: .Network, path: .Some("/proc/1/ns/net") },
+    ]
 }
 
 test "every missing or empty required field is named in full" {
@@ -101,6 +118,7 @@ test "text that is not usable JSON is refused, whatever is wrong with it" {
         "[]",
         "{} extra",
         "{\"process\":{\"args\":\"sh\"}}",
+        "{\"process\":{\"user\":{\"uid\":-1}}}",
         "{\"linux\":{\"namespaces\":[{\"type\":\"moon\"}]}}",
     ]
     for text in cases {

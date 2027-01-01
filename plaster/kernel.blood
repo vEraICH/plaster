@@ -7,6 +7,10 @@ pub service Kernel {
     /// Moves this process into new namespaces, one for each `NEW_` flag set in `flags`. With
     /// `NEW_PROCESS`, the children move and this process stays.
     fn unshare(flags: i32) fails { std.os.Errno };
+    /// The kernel's own name for the mount namespace this process is in, such as `mnt:[4026531841]`.
+    /// Two processes that get the same name share their mounts. It is read from `/proc`, and fails
+    /// when that is not there.
+    fn mount_namespace() -> str fails { std.os.Errno };
     /// Splits this process in two. Answers 0 in the child, and the child's number in the parent.
     fn fork() -> i32 fails { std.os.Errno };
     /// Replaces this process with the program at `path`. `args` starts with the program's own name,
@@ -20,6 +24,16 @@ pub service Kernel {
     /// Ends this process at once. The real kernel never returns from this; a fake does.
     fn exit(code: u8);
     fn sethostname(name: str) fails { std.os.Errno };
+    /// Mounts `source` at `target`. `kind` is the file system's name, such as `proc`. `flags` are
+    /// `MOUNT_` flags added together; some of them make the kernel ignore `source` and `kind`.
+    fn mount(source: str, target: str, kind: str, flags: u64) fails { std.os.Errno };
+    /// Takes away the mount at `target` at once. Whatever still uses it keeps it until done.
+    fn detach(target: str) fails { std.os.Errno };
+    /// Makes `new_root` this mount namespace's root folder, and puts the old root at `put_old`.
+    fn pivot_root(new_root: str, put_old: str) fails { std.os.Errno };
+    fn chdir(path: str) fails { std.os.Errno };
+    /// Closes every file descriptor numbered `first` or higher. Needs Linux 5.9 or newer.
+    fn close_from(first: u32) fails { std.os.Errno };
     fn getpid() -> i32;
     /// The user this process acts as. 0 is root.
     fn geteuid() -> u32;
@@ -42,6 +56,21 @@ pub const NEW_USER: i32 = 0x10000000      // CLONE_NEWUSER
 pub const NEW_PROCESS: i32 = 0x20000000   // CLONE_NEWPID
 pub const NEW_NETWORK: i32 = 0x40000000   // CLONE_NEWNET
 
+// Flags for `mount`, from the Linux header `sys/mount.h`.
+pub const MOUNT_NO_SETUID: u64 = 0x2      // MS_NOSUID
+pub const MOUNT_NO_DEVICES: u64 = 0x4     // MS_NODEV
+pub const MOUNT_NO_PROGRAMS: u64 = 0x8    // MS_NOEXEC
+pub const MOUNT_FOLDER: u64 = 0x1000      // MS_BIND
+pub const MOUNT_AND_BELOW: u64 = 0x4000   // MS_REC
+pub const MOUNT_PRIVATE: u64 = 0x40000    // MS_PRIVATE
+
+/// `MNT_DETACH`, for `umount2`.
+priv const DETACH: i32 = 2
+
+/// The number of `close_range`, the same on every processor. It is reached by number because older
+/// versions of libc have no name for it.
+priv const CLOSE_RANGE: i64 = 436
+
 /// The real kernel.
 pub layer Kernel.Live = { Libc, Kernel.ThroughLibc }
 
@@ -49,12 +78,18 @@ pub layer Kernel.Live = { Libc, Kernel.ThroughLibc }
 /// `package.blood`. With `fails { std.os.Errno }`, a negative answer becomes a failure.
 priv extern service Libc {
     fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn readlink(path: std.ffi.CStr, mut into: [u8]) -> i64 fails { std.os.Errno } = "readlink"
     fn fork() -> i32 fails { std.os.Errno } = "fork"
     /// `@ptr` passes a list as a bare pointer, which is what C's argument table is.
     fn execve(path: std.ffi.CStr, @ptr args: [u64], @ptr env: [u64]) -> i32 fails { std.os.Errno } = "execve"
     fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
     fn exit(code: i32) = "_exit"
     fn sethostname(name: [u8]) -> i32 fails { std.os.Errno } = "sethostname"
+    fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: u64, data: Option<std.ffi.CStr>) -> i32 fails { std.os.Errno } = "mount"
+    fn umount2(target: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "umount2"
+    fn pivot_root(number: i64, ...new_root: std.ffi.CStr, put_old: std.ffi.CStr) -> i64 fails { std.os.Errno } = "syscall"
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
+    fn close_range(number: i64, ...first: u32, last: u32, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
     fn getpid() -> i32 = "getpid"
     fn geteuid() -> u32 = "geteuid"
 }
@@ -62,6 +97,14 @@ priv extern service Libc {
 priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     fn unshare(flags: i32) fails { std.os.Errno } {
         let _ = Libc.unshare(flags)?
+    }
+    fn mount_namespace() -> str fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            // The name is a word and a number, so it is much shorter than this.
+            let name: Vec<u8> = Vec.filled(64, 0)
+            let length = Libc.readlink(c_text("/proc/self/ns/mnt")?, mut name)?.to_u64()
+            std.text.from_utf8_slice(name[0..length]) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        }
     }
     fn fork() -> i32 fails { std.os.Errno } {
         Libc.fork()?
@@ -83,11 +126,42 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     fn sethostname(name: str) fails { std.os.Errno } {
         let _ = Libc.sethostname(name)?
     }
+    fn mount(source: str, target: str, kind: str, flags: u64) fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            let _ = Libc.mount(c_text(source)?, c_text(target)?, c_text(kind)?, flags, .None)?
+        }
+    }
+    fn detach(target: str) fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            let _ = Libc.umount2(c_text(target)?, DETACH)?
+        }
+    }
+    fn pivot_root(new_root: str, put_old: str) fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            let _ = Libc.pivot_root(pivot_root_number(std.os.host_cpu()), c_text(new_root)?, c_text(put_old)?)?
+        }
+    }
+    fn chdir(path: str) fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            let _ = Libc.chdir(c_text(path)?)?
+        }
+    }
+    fn close_from(first: u32) fails { std.os.Errno } {
+        let _ = Libc.close_range(CLOSE_RANGE, first, std.u32.MAX, 0)?
+    }
     fn getpid() -> i32 {
         Libc.getpid()
     }
     fn geteuid() -> u32 {
         Libc.geteuid()
+    }
+}
+
+/// The number of `pivot_root`, which has no name in libc and differs by processor.
+priv fn pivot_root_number(cpu: std.os.CpuArch) -> i64 {
+    match cpu {
+        std.os.CpuArch.X86_64 => 155,
+        std.os.CpuArch.Aarch64 => 41,
     }
 }
 
