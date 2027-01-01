@@ -184,7 +184,7 @@ priv fn mount_places(file: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
     places
 }
 
-/// The `destination` of one entry of `mounts`, or empty text. The last one counts, as it does to `runc`.
+/// The `destination` of one entry of `mounts`, or empty text. When it is there twice, the last one counts.
 priv fn destination(entry: std.json.Cursor) -> str fails { std.json.Bad } {
     let place = ""
     if entry.kind()? != .Object { return place }
