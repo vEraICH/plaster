@@ -52,12 +52,17 @@ Over time the rules describe what the app needs. That is telemetry on day one, a
 
 ## Roadmap
 
-- [ ] **Milestone 1:** prove that Blood can make the Linux kernel calls plaster depends on.
-- [ ] A minimal OCI runtime that can start a container under Docker.
-- [ ] Observe mode: a readable report of what a container did.
-- [ ] plastermon, a separate program where a person reviews what is new and answers plaster, and rules.
+| Version | What it can do |
+|---|---|
+| 0.0.1 | plaster runs a container from a folder |
+| 0.0.2 | It works on ARM |
+| 0.0.3 | The commands Docker uses |
+| 0.0.4 | What a real image needs |
+| **0.1.0** | **Docker can call plaster** |
+| 0.2.0 | plaster observes, and plastermon shows it |
+| next | Asking and rules, then the rest |
 
-The roadmap will change as we learn what Blood can do.
+We are building 0.0.1. The full plan, and the rules that go with it, are in [the road map](docs/roadmap.md). It will change as we learn.
 
 ## Requirements
 

@@ -23,7 +23,7 @@ Who does what on plaster, how risk is decided, and which machine does what. The 
 1. The architect writes each issue from the Task template, with a checklist, the files it may touch, a risk label and an environment label.
 2. The Orchestrator marks issues `ready` and assigns them to builders.
 3. A builder claims the issue, works on a `task/<number>-<short-name>` branch cut from `develop`, and opens a pull request that does what the issue asks and nothing more. A reviewer agent reviews it.
-4. The Orchestrator approves and merges routine pull requests into `develop`. For anything high risk, the Orchestrator labels it `needs-architect` and waits for the architect's verdict.
+4. The Orchestrator approves and merges routine pull requests into `develop`. For anything high risk, the Orchestrator labels it `needs-architect` once its reviewer is satisfied, and waits for the architect's verdict.
 5. The owner merges `develop` into `main`.
 
 ### While the project is being set up

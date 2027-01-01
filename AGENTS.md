@@ -12,11 +12,11 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 
 | Need | Where it lives |
 |---|---|
-| Milestone | GitHub milestone |
+| Version | GitHub milestone, named for the version in [the road map](docs/roadmap.md) |
 | Task | Issue made from the Task template, ordered with "blocked by" links |
 | Risk | Label `risk:low` or `risk:high`, set by the architect |
 | Where it must run | Label `env:cloud`, `env:mac` or `env:any` |
-| State | Label `ready`, `claimed`, `needs-decision` or `needs-architect`. Closed means done |
+| State | Label `ready`, `claimed`, `in-review`, `needs-decision` or `needs-architect`. Closed means done |
 | Kind | Label `kind:task`, `kind:bug`, `kind:docs` or `kind:research` |
 
 `env:mac` means the task needs a real Linux kernel, which is the Linux virtual machine on the owner's Mac.
@@ -28,7 +28,7 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 3. **One issue, one branch:** `task/<number>-<short-name>`, cut from `develop`.
 4. **Stay inside "May touch".** If the task needs more, stop and comment. Do not widen it yourself.
 5. **Open a pull request into `develop`** that names the issue and says what was done, how it was checked and what was not checked.
-6. **Respect risk.** A pull request is high risk if its issue is `risk:high`, or if it touches FFI or unsafe code, kernel calls, the rule file format, the command-line interface, CI configuration, what a package is allowed to use (`caps`, `test_caps`, or a dependency that needs capabilities), or anything outside its issue's scope. High risk means: label it `needs-architect` and stop. It is merged only after the architect's verdict. One kind of change is excepted: see "One kernel call in the settled shape" below.
+6. **Respect risk.** A pull request is high risk if its issue is `risk:high`, or if it touches FFI or unsafe code, kernel calls, the rule file format, the command-line interface, CI configuration, what a package is allowed to use (`caps`, `test_caps`, or a dependency that needs capabilities), or anything outside its issue's scope. High risk means: label it `in-review` and stop. When its reviewer is satisfied, the Orchestrator swaps that for `needs-architect`, which means "ready for the architect now". It is merged only after the architect's verdict. One kind of change is excepted: see "One kernel call in the settled shape" below.
 7. **Stuck or unsure:** label the issue `needs-decision`, comment the question with your recommended option first, and stop.
 8. **Never** push to `main` or `develop`, merge your own pull request, change repository settings, tag, publish, or handle secrets.
 
