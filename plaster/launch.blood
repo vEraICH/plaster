@@ -34,7 +34,7 @@ priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
     for entry in spec.namespaces {
         let name = kind_name(entry.kind)
         if entry.path is .Some(path) {
-            return .Some("config.json asks to join the existing ${name} namespace at ${path}. Joining is not supported yet")
+            return .Some("config.json gives the ${name} namespace the path \"${path}\", which asks to join a namespace that exists. Joining is not supported yet")
         }
         if flag(entry.kind) == 0 {
             return .Some("config.json lists the namespace type ${name}, which plaster cannot create yet")
@@ -42,6 +42,9 @@ priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
     }
     if !lists(spec, .Mount) {
         return .Some("config.json does not list the namespace type mount. Without it, swapping the root folder would change the host")
+    }
+    if !lists(spec, .Pid) {
+        return .Some("config.json does not list the namespace type pid. Without it, /proc would show the host's processes")
     }
     if spec.hostname.is_some() && !lists(spec, .Uts) {
         return .Some("config.json sets hostname but does not list the namespace type uts. That would rename the host")
@@ -86,15 +89,17 @@ priv fn kind_name(kind: plaster.spec.Kind) -> str {
 
 /// Starts the program in a child process and waits for it.
 priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
-    let doing = "create the process namespace"
+    let doing = "read which mount namespace plaster is in"
     try {
+        let host_mounts = plaster.kernel.Kernel.mount_namespace()?
         // Only children move into a new process namespace, so this one comes before `fork`. The
         // child creates the others, and this process stays in the host's.
-        if lists(spec, .Pid) { plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)? }
+        doing = "create the process namespace"
+        plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)?
         doing = "start a process"
         let child = plaster.kernel.Kernel.fork()?
         if child == 0 {
-            let code = become_the_app(root, spec)
+            let code = become_the_app(root, spec, host_mounts)
             plaster.kernel.Kernel.exit(code)
             // Only a fake kernel gets here.
             return code
@@ -108,13 +113,19 @@ priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.K
 }
 
 /// Everything the child does. It returns only when the program could not be started, and answers
-/// the child's exit code.
-priv fn become_the_app(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+/// the child's exit code. `host_mounts` is the mount namespace plaster was started in.
+priv fn become_the_app(root: str, spec: plaster.spec.Spec, host_mounts: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
     let flags: i32 = 0
     for entry in spec.namespaces { if entry.kind != .Pid { flags = flags | flag(entry.kind) } }
     let doing = "create the namespaces"
     try {
         plaster.kernel.Kernel.unshare(flags)?
+        // The kernel is asked again, because the steps below would take away the host's own root
+        // folder if this were still the host's mount namespace.
+        doing = "read which mount namespace the new process is in"
+        if plaster.kernel.Kernel.mount_namespace()? == host_mounts {
+            return stop(FAILED, "the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted")
+        }
         // Before any other mount, or the changes below would reach the host.
         doing = "make the mounts private"
         plaster.kernel.Kernel.mount("none", "/", "none", plaster.kernel.MOUNT_PRIVATE | plaster.kernel.MOUNT_AND_BELOW)?

@@ -47,6 +47,13 @@ test "probe exits 0 when it cannot wait for the processes it started" {
     }
 }
 
+test "run passes the bundle to launch, and answers what it answers" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["run", "/nowhere"])? == 125
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("plaster: cannot read /nowhere/config.json: ")
+    }
+}
+
 test "the version matches package.blood" {
     provide { std.sys.SystemFs } {
         // Tests run from the repository root or from inside `plaster/`.

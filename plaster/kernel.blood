@@ -7,6 +7,10 @@ pub service Kernel {
     /// Moves this process into new namespaces, one for each `NEW_` flag set in `flags`. With
     /// `NEW_PROCESS`, the children move and this process stays.
     fn unshare(flags: i32) fails { std.os.Errno };
+    /// The kernel's own name for the mount namespace this process is in, such as `mnt:[4026531841]`.
+    /// Two processes that get the same name share their mounts. It is read from `/proc`, and fails
+    /// when that is not there.
+    fn mount_namespace() -> str fails { std.os.Errno };
     /// Splits this process in two. Answers 0 in the child, and the child's number in the parent.
     fn fork() -> i32 fails { std.os.Errno };
     /// Replaces this process with the program at `path`. `args` starts with the program's own name,
@@ -74,6 +78,7 @@ pub layer Kernel.Live = { Libc, Kernel.ThroughLibc }
 /// `package.blood`. With `fails { std.os.Errno }`, a negative answer becomes a failure.
 priv extern service Libc {
     fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn readlink(path: std.ffi.CStr, mut into: [u8]) -> i64 fails { std.os.Errno } = "readlink"
     fn fork() -> i32 fails { std.os.Errno } = "fork"
     /// `@ptr` passes a list as a bare pointer, which is what C's argument table is.
     fn execve(path: std.ffi.CStr, @ptr args: [u64], @ptr env: [u64]) -> i32 fails { std.os.Errno } = "execve"
@@ -92,6 +97,14 @@ priv extern service Libc {
 priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     fn unshare(flags: i32) fails { std.os.Errno } {
         let _ = Libc.unshare(flags)?
+    }
+    fn mount_namespace() -> str fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            // The name is a word and a number, so it is much shorter than this.
+            let name: Vec<u8> = Vec.filled(64, 0)
+            let length = Libc.readlink(c_text("/proc/self/ns/mnt")?, mut name)?.to_u64()
+            std.text.from_utf8_slice(name[0..length]) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        }
     }
     fn fork() -> i32 fails { std.os.Errno } {
         Libc.fork()?

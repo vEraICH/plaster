@@ -1,10 +1,9 @@
 /* The app in the test bundle. It is one static file, so the root folder needs nothing else. It
    prints what it can see from the inside, one fact on each line, and then ends as it is told to.
 
-   usage: inside [--report FILE] [--exit CODE | --signal NUMBER] */
+   usage: inside [--report FILE] [--exit CODE | --crash] */
 #include <ctype.h>
 #include <dirent.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,11 +73,12 @@ static void print_namespaces(void) {
 }
 
 int main(int argc, char **argv) {
-    int code = 0, sig = 0;
-    for (int i = 1; i + 1 < argc; i += 2) {
+    int code = 0, crash = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--crash")) crash = 1;
+        if (i + 1 == argc) break;
         if (!strcmp(argv[i], "--report") && !freopen(argv[i + 1], "w", stdout)) return 99;
         if (!strcmp(argv[i], "--exit")) code = atoi(argv[i + 1]);
-        if (!strcmp(argv[i], "--signal")) sig = atoi(argv[i + 1]);
     }
     char text[4096] = "?";
     printf("pid: %d\n", getpid());
@@ -93,6 +93,10 @@ int main(int argc, char **argv) {
     print_mounts();
     print_namespaces();
     fflush(stdout);
-    if (sig) raise(sig);
+    if (crash) {
+        /* Both are volatile, or the compiler may leave the write out. */
+        volatile int *volatile nowhere = NULL;
+        *nowhere = 1;
+    }
     return code;
 }
