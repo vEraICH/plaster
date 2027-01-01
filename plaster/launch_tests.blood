@@ -625,9 +625,9 @@ priv fn started(bundle: str, changes: Vec<(str, str)>) -> i32 needs { plaster.ke
     child
 }
 
-/// Looks again and again until `found` says yes, for half a minute at most. Answers whether it did.
+/// Looks again and again until `found` says yes, for ten seconds or a little more. Answers whether it did.
 priv fn soon(found: () -> bool) -> bool needs { plaster.kernel.Signals } {
-    for _ in 0..3000 {
+    for _ in 0..1000 {
         if found() { return true }
         plaster.kernel.Signals.rest()
     }
