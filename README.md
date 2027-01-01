@@ -97,6 +97,8 @@ sh tests/bundle/make.sh /tmp/b
 sudo ./plaster-bin run /tmp/b
 ```
 
+A `config.json` that `runc spec` writes on a machine with cgroup version 2 is refused for now, because it asks for a `cgroup` namespace, which plaster cannot create yet. The sample in this repository, [`plaster/spec_samples/runc-default.json`](plaster/spec_samples/runc-default.json), asks for none, and runs.
+
 Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:
 
 - `blood test --skip-tag root` leaves them out.

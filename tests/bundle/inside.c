@@ -1,9 +1,16 @@
 /* The app in the test bundle. It is one static file, so the root folder needs nothing else. It
    prints what it can see from the inside, one fact on each line, and then ends as it is told to.
 
-   usage: inside [--report FILE] [--exit CODE | --crash] */
+   usage: inside [--report FILE] [--exit CODE | --crash] [--catch | --kill-group]
+
+   With --catch it writes "ready" and then each signal it gets, until TERM ends it. With --kill-group
+   it sends TERM to its own group of processes, and goes on if it can. */
+#define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <grp.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +59,18 @@ static void print_signals(void) {
     if (f) fclose(f);
 }
 
+static void print_identity(void) {
+    uid_t u[3];
+    gid_t g[3], extra[64];
+    getresuid(&u[0], &u[1], &u[2]);
+    getresgid(&g[0], &g[1], &g[2]);
+    printf("session and group: %d %d\n", getsid(0), getpgrp());
+    printf("users: %d %d %d\ngroups: %d %d %d\nextra groups:", u[0], u[1], u[2], g[0], g[1], g[2]);
+    int n = getgroups(64, extra);
+    for (int i = 0; i < n; i++) printf(" %d", extra[i]);
+    printf("\n");
+}
+
 static void print_mounts(void) {
     char line[4096], place[4096];
     FILE *f = fopen("/proc/self/mountinfo", "r");
@@ -72,10 +91,32 @@ static void print_namespaces(void) {
     }
 }
 
+/* Blocks the signals and takes them one by one, so that none is lost. It gives up after a minute, so
+   that a test that goes wrong leaves nothing running. */
+static int catch_signals(int code) {
+    const int wanted[] = {SIGHUP, SIGINT, SIGQUIT, SIGUSR1, SIGUSR2, SIGTERM};
+    struct timespec minute = {60, 0};
+    sigset_t set;
+    sigemptyset(&set);
+    for (int i = 0; i < 6; i++) sigaddset(&set, wanted[i]);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    printf("ready\n");
+    for (;;) {
+        fflush(stdout);
+        int got = sigtimedwait(&set, NULL, &minute);
+        if (got < 0 && errno == EINTR) continue; /* It was stopped for a moment. */
+        if (got < 0) return 98;
+        printf("got: %d\n", got);
+        if (got == SIGTERM) return code;
+    }
+}
+
 int main(int argc, char **argv) {
-    int code = 0, crash = 0;
+    int code = 0, crash = 0, catch = 0, kill_group = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--crash")) crash = 1;
+        if (!strcmp(argv[i], "--catch")) catch = 1;
+        if (!strcmp(argv[i], "--kill-group")) kill_group = 1;
         if (i + 1 == argc) break;
         if (!strcmp(argv[i], "--report") && !freopen(argv[i + 1], "w", stdout)) return 99;
         if (!strcmp(argv[i], "--exit")) code = atoi(argv[i + 1]);
@@ -90,6 +131,7 @@ int main(int argc, char **argv) {
     print_processes();
     print_descriptors();
     print_signals();
+    print_identity();
     print_mounts();
     print_namespaces();
     fflush(stdout);
@@ -98,5 +140,6 @@ int main(int argc, char **argv) {
         volatile int *volatile nowhere = NULL;
         *nowhere = 1;
     }
-    return code;
+    if (kill_group) kill(0, SIGTERM);
+    return catch ? catch_signals(code) : code;
 }

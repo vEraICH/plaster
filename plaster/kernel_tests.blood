@@ -6,9 +6,21 @@ pub enum Call {
     Unshare { flags: i32 },
     MountNamespace,
     ResetSignal { signal: i32 },
+    BlockSignals { signals: Vec<i32> },
+    UnblockSignals { signals: Vec<i32> },
+    NextSignal { signals: Vec<i32> },
+    KeptSignal { signals: Vec<i32> },
+    IgnoresSignal { signal: i32 },
+    Kill { pid: i32, signal: i32 },
+    EndWithParent,
+    NewSession,
+    LeaveGroups,
+    SetGroup { gid: u32 },
+    SetUser { uid: u32 },
     Fork,
     Execve { path: str, args: Vec<str>, env: Vec<str> },
     Waitpid { pid: i32 },
+    Ended { pid: i32 },
     Exit { code: u8 },
     Sethostname { name: str },
     Mount { source: str, target: str, kind: str, flags: u64 },
@@ -21,7 +33,6 @@ pub enum Call {
 }
 
 /// What the fake answers.
-@derive(Copy)
 pub struct Answers {
     pub unshare: Option<std.os.Errno>,
     /// Plays a kernel whose `unshare` says yes and makes no new mount namespace.
@@ -30,12 +41,23 @@ pub struct Answers {
     pub fork: Result<i32, std.os.Errno>,
     /// `.None` plays a program that was started, although the fake then returns.
     pub execve: Option<std.os.Errno>,
+    /// For `ended` too.
     pub waitpid: Result<Ending, std.os.Errno>,
+    /// How many times `ended` says that the child has not ended, before it gives `waitpid`.
+    pub not_ended: u64,
+    /// What `next_signal` answers, in order. After these it is `SIGCHLD` each time.
+    pub arrive: Vec<i32>,
+    /// What `kept_signal` answers, in order. After these it is nothing.
+    pub kept: Vec<i32>,
+    /// The signals plaster's caller had ignored, and had blocked.
+    pub ignored: Vec<i32>,
+    pub blocked: Vec<i32>,
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
     /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
     /// call, and works on those that set up a container: `unshare`, `mount_namespace`, `reset_signal`,
-    /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir` and `close_from`.
+    /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir` and `close_from`, and those for signals,
+    /// the session, groups and the user.
     pub refuse_at: Option<u64>,
 }
 
@@ -59,6 +81,45 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
     fn reset_signal(signal: i32) fails { std.os.Errno } {
         set_up(log, answers.refuse_at, .ResetSignal { signal })?
     }
+    fn block_signals(signals: Vec<i32>) -> Vec<i32> fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .BlockSignals { signals: signals.clone() })?
+        signals.filter { signal => !answers.blocked.contains(signal) }
+    }
+    fn unblock_signals(signals: Vec<i32>) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .UnblockSignals { signals: signals.clone() })?
+    }
+    fn next_signal(signals: Vec<i32>) -> i32 fails { std.os.Errno } {
+        let before = made_before(log) { call => call is .NextSignal { .. } }
+        set_up(log, answers.refuse_at, .NextSignal { signals: signals.clone() })?
+        answers.arrive.get_cloned(before) ?? std.os.SIGCHLD
+    }
+    fn kept_signal(signals: Vec<i32>) -> Option<i32> fails { std.os.Errno } {
+        let before = made_before(log) { call => call is .KeptSignal { .. } }
+        set_up(log, answers.refuse_at, .KeptSignal { signals: signals.clone() })?
+        answers.kept.get_cloned(before)
+    }
+    fn ignores_signal(signal: i32) -> bool fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .IgnoresSignal { signal })?
+        answers.ignored.contains(signal)
+    }
+    fn kill(pid: i32, signal: i32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Kill { pid, signal })?
+    }
+    fn end_with_parent() fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .EndWithParent)?
+    }
+    fn new_session() fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .NewSession)?
+    }
+    fn leave_groups() fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .LeaveGroups)?
+    }
+    fn set_group(gid: u32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .SetGroup { gid })?
+    }
+    fn set_user(uid: u32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .SetUser { uid })?
+    }
     fn fork() -> i32 fails { std.os.Errno } {
         record(log, .Fork)
         answers.fork?
@@ -70,6 +131,11 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
     fn waitpid(pid: i32) -> Ending fails { std.os.Errno } {
         record(log, .Waitpid { pid })
         answers.waitpid?
+    }
+    fn ended(pid: i32) -> Option<Ending> fails { std.os.Errno } {
+        let before = made_before(log) { call => call is .Ended { .. } }
+        record(log, .Ended { pid })
+        if before < answers.not_ended { .None } else { .Some(answers.waitpid?) }
     }
     fn exit(code: u8) { record(log, .Exit { code }) }
     fn sethostname(name: str) fails { std.os.Errno } {
@@ -105,6 +171,15 @@ priv fn record(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, move call: Call)
     std.sync.Shared.with_mutex(log) { mut calls => calls.push(call) }
 }
 
+/// How many of the calls made so far are of the `wanted` kind.
+priv fn made_before(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, wanted: Call -> bool) -> u64 {
+    std.sync.Shared.with_mutex(log) { mut calls =>
+        let count: u64 = 0
+        for call in calls { if wanted(call) { count += 1 } }
+        count
+    }
+}
+
 /// Whether any of `calls` asked for a new mount namespace.
 priv fn asked_for_mounts(calls: Vec<Call>) -> bool {
     for call in calls { if call is .Unshare { flags } && flags & NEW_MOUNT != 0 { return true } }
@@ -120,7 +195,7 @@ priv fn set_up(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Optio
 
 /// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), geteuid: 0, refuse_at: .None }
+    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], geteuid: 0, refuse_at: .None }
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
@@ -168,6 +243,18 @@ test "the fake records every call in order" {
     provide { Kernel.Fake(allowing()) } {
         Kernel.unshare(NEW_IPC)?
         Kernel.reset_signal(std.os.SIGCHLD)?
+        assert Kernel.block_signals([std.os.SIGTERM])? == [std.os.SIGTERM]
+        Kernel.unblock_signals([std.os.SIGTERM])?
+        assert Kernel.next_signal([std.os.SIGCHLD])? == std.os.SIGCHLD
+        assert Kernel.kept_signal([std.os.SIGTERM])? == .None
+        assert !Kernel.ignores_signal(std.os.SIGTERM)?
+        Kernel.kill(7, std.os.SIGTERM)?
+        Kernel.end_with_parent()?
+        Kernel.new_session()?
+        Kernel.leave_groups()?
+        Kernel.set_group(5)?
+        Kernel.set_user(6)?
+        assert Kernel.ended(7)? == .Some(.Exited { code: 0 })
         assert Kernel.fork()? == 7
         Kernel.execve("/bin/app", ["app", "-v"], ["A=1"])?
         assert Kernel.waitpid(7)? == .Exited { code: 0 }
@@ -184,6 +271,18 @@ test "the fake records every call in order" {
         assert Calls.made() == [
             .Unshare { flags: NEW_IPC },
             .ResetSignal { signal: std.os.SIGCHLD },
+            .BlockSignals { signals: [std.os.SIGTERM] },
+            .UnblockSignals { signals: [std.os.SIGTERM] },
+            .NextSignal { signals: [std.os.SIGCHLD] },
+            .KeptSignal { signals: [std.os.SIGTERM] },
+            .IgnoresSignal { signal: std.os.SIGTERM },
+            .Kill { pid: 7, signal: std.os.SIGTERM },
+            .EndWithParent,
+            .NewSession,
+            .LeaveGroups,
+            .SetGroup { gid: 5 },
+            .SetUser { uid: 6 },
+            .Ended { pid: 7 },
             .Fork,
             .Execve { path: "/bin/app", args: ["app", "-v"], env: ["A=1"] },
             .Waitpid { pid: 7 },
@@ -218,6 +317,23 @@ test "the fake refuses the one call it is told to" {
         assert try { Kernel.chdir("/b")? } == .Err(std.os.Errno { code: std.os.EPERM })
         Kernel.chdir("/c")?
     }
+}
+
+test "the fake plays the signals it is told to" {
+    let answers = Answers { arrive: [1, 2], kept: [3], ignored: [3], blocked: [15], not_ended: 1, ..allowing() }
+    provide { Kernel.Fake(answers) } {
+        assert Kernel.block_signals([2, 15])? == [2]
+        for signal in [std.os.SIGHUP, std.os.SIGINT, std.os.SIGCHLD, std.os.SIGCHLD] { assert Kernel.next_signal([])? == signal }
+        for signal in [Option<i32>.Some(3), .None] { assert Kernel.kept_signal([])? == signal }
+        assert Kernel.ignores_signal(3)? && !Kernel.ignores_signal(2)?
+        for ending in [Option<Ending>.None, .Some(.Exited { code: 0 })] { assert Kernel.ended(7)? == ending }
+    }
+}
+
+test "a signal's bit is the one the kernel reads" {
+    assert signal_set([]).words[0] == 0
+    assert signal_set([1, 2, 15]).words[0] == 0x4003
+    assert signal_set([64]).words[0] == 0x8000000000000000
 }
 
 test "pivot_root has its own number on each processor" {
@@ -329,12 +445,16 @@ test "waiting for a child answers the code it exited with" {
     }
 }
 
-/// Lets a test put its process in the state someone may start plaster in. A test uses it only in a
+/// Lets a test put its process in a state someone may start plaster in. A test uses it only in a
 /// child it forked: the process that runs the tests waits for children of its own.
 pub service Signals {
     /// Sets what the signal `number` does, to `std.os.SIG_IGN` or `std.os.SIG_DFL`. Answers what it
     /// did before.
     fn set(number: i32, handler: u64) -> u64 fails { std.os.Errno };
+    /// Makes `groups` the extra groups. This needs root.
+    fn join_groups(groups: Vec<u32>) fails { std.os.Errno };
+    /// Does nothing for a hundredth of a second, so that a test can look again after it.
+    fn rest();
 }
 
 /// The real kernel, and `Signals` with it.
@@ -343,6 +463,13 @@ pub layer Kernel.LiveWithSignals = { Kernel.Live, Signals.ThroughLibc }
 priv layer Signals.ThroughLibc: Signals needs { Libc } {
     fn set(number: i32, handler: u64) -> u64 fails { std.os.Errno } {
         Libc.signal(number, handler)?.to_u64()
+    }
+    fn join_groups(groups: Vec<u32>) fails { std.os.Errno } {
+        let _ = Libc.setgroups(groups.len(), .Some(groups))?
+    }
+    fn rest() {
+        // No signal is in the list, so this only ends with its time.
+        let _ = try { Libc.sigtimedwait(signal_set([]), 0, .Some([0, 10000000]))? }
     }
 }
 
@@ -368,6 +495,93 @@ test "an ignored signal is set back to its default, and no other" {
         let child = Kernel.fork()?
         if child == 0 { Kernel.exit(reset_as_child()) }
         assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+/// Runs in a forked child, and sends signals to itself only. Answers 0 if each call for signals does
+/// what it says, or the number of the step that went wrong.
+priv fn signals_as_child(parent: i32) -> u8 needs { Kernel, Signals } {
+    let first = std.os.SIGUSR1
+    let second = std.os.SIGUSR2
+    let me = Kernel.getpid()
+    if me <= 1 || me == parent { return 200 }
+    try {
+        // Whoever runs the tests may have set any of these.
+        for signal in [first, second] { let _ = Signals.set(signal, std.os.SIG_DFL)? }
+        Kernel.unblock_signals([first, second])?
+
+        if Kernel.block_signals([first])? != [first] { return 201 }
+        if Kernel.block_signals([first, second])? != [second] { return 202 }
+        if Kernel.kept_signal([first, second])?.is_some() { return 203 }
+        // Two of a kind are kept as one.
+        Kernel.kill(me, first)?
+        Kernel.kill(me, first)?
+        if Kernel.kept_signal([second])?.is_some() { return 204 }
+        if Kernel.kept_signal([first, second])? != .Some(first) { return 205 }
+        if Kernel.kept_signal([first, second])?.is_some() { return 206 }
+        Kernel.kill(me, second)?
+        if Kernel.next_signal([first, second])? != second { return 207 }
+
+        // One that is ignored is kept too, and asking changes neither.
+        let _ = Signals.set(second, std.os.SIG_IGN)?
+        Kernel.kill(me, second)?
+        if Kernel.kept_signal([second])? != .Some(second) { return 208 }
+        if !Kernel.ignores_signal(second)? || !Kernel.ignores_signal(second)? { return 209 }
+        if Kernel.ignores_signal(first)? || Kernel.ignores_signal(first)? { return 210 }
+
+        // Only what is named is unblocked.
+        Kernel.unblock_signals([second])?
+        if Kernel.block_signals([first, second])? != [second] { return 211 }
+        // This ends the process, because the signal that was kept reaches it.
+        Kernel.kill(me, first)?
+        Kernel.unblock_signals([first])?
+        212
+    } catch { error => error.code.to_u8() }
+}
+
+@target(os: "linux")
+test "signals are kept while blocked, taken one by one, and unblocked by name" {
+    provide { Kernel.LiveWithSignals } {
+        let parent = Kernel.getpid()
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(signals_as_child(parent)) }
+        assert Kernel.waitpid(child)? == .Killed { signal: std.os.SIGUSR1.to_u8() }
+    }
+}
+
+/// Runs in a forked child. Answers 0 if a child of its own is said to have ended only when it has.
+priv fn ended_as_child() -> u8 needs { Kernel } {
+    try {
+        let _ = Kernel.block_signals([std.os.SIGCHLD, std.os.SIGUSR1])?
+        let child = Kernel.fork()?
+        if child == 0 {
+            let _ = Kernel.next_signal([std.os.SIGUSR1])?
+            Kernel.exit(7)
+        }
+        if Kernel.ended(child)?.is_some() { return 201 }
+        Kernel.kill(child, std.os.SIGUSR1)?
+        let _ = Kernel.next_signal([std.os.SIGCHLD])?
+        if Kernel.ended(child)? != .Some(.Exited { code: 7 }) { return 202 }
+        // It is known by now, and its number may belong to another process.
+        if (try Kernel.ended(child)) != .Err(std.os.Errno { code: std.os.ECHILD }) { return 203 }
+        0
+    } catch { error => error.code.to_u8() }
+}
+
+@target(os: "linux")
+test "a child has ended when the kernel says so, and not before" {
+    provide { Kernel.Live } {
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(ended_as_child()) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+@target(os: "linux")
+test "a number that means a group of processes gets no signal" {
+    provide { Kernel.Live } {
+        // Signal 0 reaches nobody, so a mistake here ends nothing.
+        for pid in [0i32, -1, -2] { assert try { Kernel.kill(pid, 0)? } == .Err(std.os.Errno { code: std.os.EINVAL }) }
     }
 }
 
