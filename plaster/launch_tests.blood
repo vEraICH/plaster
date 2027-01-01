@@ -257,6 +257,14 @@ priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster
     }
 }
 
+/// The signals this process ignores (`SigIgn`) or blocks (`SigBlk`), as the kernel writes them.
+priv fn own_signals(field: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("/proc/self/status")?.lines() {
+        if line.starts_with("${field}:") { return line[field.len() + 1..line.len()].trim() }
+    }
+    ""
+}
+
 priv const ARGS: str = r#""args": ["inside"]"#
 
 /// The `args` that make the program write what it sees to `/report`.
@@ -285,12 +293,16 @@ test "the bundle's program is alone inside, and nothing is left behind" {
             "root: bin proc report",
             "processes: 1",
             "descriptors: 0 1 2",
-            "ignored: 0000000000000000",
-            "blocked: 0000000000000000",
+            // A program inherits these. So they are none when plaster was started normally, and
+            // whatever started the tests may have chosen others.
+            "ignored: ${own_signals("SigIgn")?}",
+            "blocked: ${own_signals("SigBlk")?}",
             // Had the host's root not been let go, its mounts would be listed here too.
             "mounts: / /proc",
         ]
-        for fact in facts { assert lines.contains(fact) }
+        let absent = facts.filter { fact => !lines.contains(fact) }
+        if !absent.is_empty() { std.sys.Stdio.write_out("absent: ${std.text.join(absent, "; ")}\n${report}")? }
+        assert absent.is_empty()
         let env = lines.filter { line => line.starts_with("env: ") }
         assert env == ["env: PATH=/sbin:/bin", "env: GREETING=hello there"]
         for kind in ["pid", "net", "ipc", "uts", "mnt"] {
