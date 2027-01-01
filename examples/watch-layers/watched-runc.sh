@@ -19,5 +19,5 @@ printf '%s\n' "$@" > $W/runtime-args
 start_watches $W/plan-before "$root"
 runc "$@"
 status=$?
-[ $status != 0 ] || start_watches $W/plan-after "$root" "$(cat "$pid_file")" "$bundle/config.json"
+[ $status != 0 ] || start_watches $W/plan-after "$root" "$(cat "$pid_file")"
 exit $status

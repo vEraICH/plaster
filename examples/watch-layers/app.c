@@ -4,14 +4,19 @@
      app files         open files in every way the report asks about
      app refused       do things to files whose names say they will be refused
      app wait          open a file, wait for signal 10 (SIGUSR1), then go on with it
+     app escape        step out of the watch without any right, then read refused files again
+     app remount       the same with new mounts, which needs CAP_SYS_ADMIN
+     app names         files whose names are not plain text, and a changed root folder
      app many <n>      make n files, faster than a watch that does not read can keep up */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,16 +25,18 @@ static void say(const char *what, const char *path, int ok) {
     printf("app: %s %s: %s\n", what, path, ok ? "ok" : strerror(errno));
 }
 
-/* Opens, reads or writes a little, closes. */
-static void use(const char *what, const char *path, int flags) {
+/* Opens, reads or writes a little, closes. `shown` is what is printed in place of the path. */
+static void use_as(const char *what, const char *shown, const char *path, int flags) {
     char buf[64];
     int f = open(path, flags, 0644);
-    say(what, path, f >= 0);
+    say(what, shown, f >= 0);
     if (f < 0) return;
     if (flags & (O_WRONLY | O_RDWR)) { if (write(f, "hello\n", 6) != 6) say("write", path, 0); }
     else if (read(f, buf, sizeof buf) < 0) say("read", path, 0);
     close(f);
 }
+
+static void use(const char *what, const char *path, int flags) { use_as(what, path, path, flags); }
 
 /* Starts a program and waits for it. 126 is this file's own way to say "it did not start". */
 static void start(const char *program, const char *argument) {
@@ -69,6 +76,10 @@ static void files(void) {
     use("read", "/data/not-there", O_RDONLY);
     use("read", "/vol/from-host", O_RDONLY);                /* a folder of the host's */
     use("make", "/vol/from-app", O_CREAT | O_WRONLY);
+    use("read", "/vol/sub/deeper", O_RDONLY);               /* another mount of the host's below it */
+    use("read", "/through-link/plug/from-host", O_RDONLY);  /* the same folder, behind a link in the image */
+    use("read", "/with space/from-host", O_RDONLY);
+    use("read", "/proc/sys/kernel/ostype", O_RDONLY);       /* runc mounts /proc/sys over itself, read only */
     use("read", "/etc/hosts", O_RDONLY);                    /* under Docker, one file of the host's */
     use("read", "/proc/self/status", O_RDONLY);
     use("read", "/dev/null", O_RDONLY);
@@ -92,6 +103,52 @@ static void refused(void) {
     start("/bin/cat", "/data/refuse-read");
 }
 
+static void read_refused(const char *when) {
+    printf("app: %s\n", when);
+    use("read", "/data/refuse-read", O_RDONLY);
+    use("read", "/vol/refuse-volume", O_RDONLY);
+}
+
+/* The same file under a name that no rule refuses. */
+static void other_name(const char *path) {
+    char text[64] = "";
+    int f = open(path, O_RDONLY);
+    printf("app: read %s: %s", path, f < 0 ? strerror(errno) : "it says ");
+    if (f >= 0 && read(f, text, sizeof text - 1) > 0) printf("%s", text); else printf("\n");
+    if (f >= 0) close(f);
+}
+
+/* Each mount goes on top of the one before. */
+static void new_mounts(void) {
+    say("mount", "/data/refuse-read on /data/from-image", mount("/data/refuse-read", "/data/from-image", 0, MS_BIND, 0) == 0);
+    other_name("/data/from-image");
+    say("mount", "/data again on /new", mount("/data", "/new", 0, MS_BIND, 0) == 0);
+    use("read", "/new/refuse-read", O_RDONLY);
+    say("mount", "a tmpfs on /new", mount("none", "/new", "tmpfs", 0, 0) == 0);
+    use("make", "/new/refuse-in-memory", O_CREAT | O_WRONLY);
+    say("mount", "an overlay of /data on /new", mount("none", "/new", "overlay", 0, "lowerdir=/data:/other") == 0);
+    use("read", "/new/refuse-read", O_RDONLY);
+}
+
+static void escape(void) {
+    read_refused("as it was started");
+    say("link", "/data/refuse-read as /data/innocent", link("/data/refuse-read", "/data/innocent") == 0);
+    other_name("/data/innocent");
+    say("make", "new user and mount namespaces", unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
+    int f = open("/proc/self/uid_map", O_WRONLY);           /* stay user 0 there, where that is allowed */
+    if (f >= 0) { say("map", "the user", write(f, "0 0 1", 5) == 5); close(f); }
+    read_refused("after that");
+    new_mounts();
+}
+
+static void names(void) {
+    use_as("make", "a name with a line break", "/data/two\nlines", O_CREAT | O_WRONLY);
+    use_as("make", "a name that is not UTF-8", "/data/caf\351", O_CREAT | O_WRONLY);
+    use_as("make", "a refused name that is not UTF-8", "/data/refuse-\377", O_CREAT | O_WRONLY);
+    say("change root to", "/data", chroot("/data") == 0 && chdir("/") == 0);
+    use("read", "/from-image", O_RDONLY);
+}
+
 static void nothing(int signal) { (void)signal; }
 
 static void wait_then_go(void) {
@@ -113,6 +170,9 @@ int main(int argc, char **argv) {
     if (!strcmp(what, "files")) files();
     else if (!strcmp(what, "refused")) refused();
     else if (!strcmp(what, "wait")) wait_then_go();
+    else if (!strcmp(what, "escape")) escape();
+    else if (!strcmp(what, "remount")) { read_refused("as it was started"); new_mounts(); }
+    else if (!strcmp(what, "names")) names();
     else if (!strcmp(what, "many")) {
         char name[64];
         int made = 0;

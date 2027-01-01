@@ -620,6 +620,17 @@ A **file system** is the files themselves. A **mount** is one place where they c
 
 `/proc/<number>/root` is the root folder of the process with that number, as that process sees it. `/proc/<number>/root/vol` goes through the container's own mounts to its `/vol`. The watch is set there without going in.
 
+There is a trap. If `/vol` is a link to `/run` in the image, the kernel follows it to the **host's** `/run`. `watch_container` shows the way round it: open each place once, with the container's root as the top and no link followed, check that it is the mount the kernel's list names, and then work with what is open.
+
+```blood
+const STAY_INSIDE: u64 = 0x10                      // RESOLVE_IN_ROOT: the given folder is "/"
+const FOLLOW_NO_LINK: u64 = 0x4                    // RESOLVE_NO_SYMLINKS
+```
+
+### A file name is not text
+
+Linux allows any byte in a name but `/` and zero. `mounts.blood` keeps names as `Vec<u8>`, a list of bytes, for as long as they are used, and turns them into text only to show them. `as_text` is pure, so its tests need no container.
+
 ### A function can answer two things at once
 
 ```blood

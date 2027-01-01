@@ -5,7 +5,8 @@ Sets several file watches on one container at the same time, each in a different
 | File | Is |
 |---|---|
 | `main.blood` | One watch. Its arguments say where it is set and whether it only reports or asks |
-| `app.c` | The app that is watched. It opens files in every way the report asks about |
+| `mounts.blood` | Reads the kernel's list of a container's mounts, and writes names as text. Pure |
+| `app.c` | The app that is watched. It opens files in every way the report asks about, and tries to get out of the watch |
 | `watched-runc.sh` | Stands where `runc` stands. It sets the watches before and after `create`, and passes every call on to `runc` |
 | `trials.sh` | The trials, the same for both kinds of root folder |
 | `try-by-hand.sh` | Stacks the layers by hand and runs the trials. No Docker engine needed |
@@ -48,4 +49,5 @@ One row for each time this example was run against a version of Blood. Newest fi
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
+| 2027-01-01 | 0.0.28 | The same machine and versions as the row below | After the mounts are read from the kernel's list, and with the trials of stepping out: `blood check`, `blood lint` (no findings), `blood test` (7 passed), `./try-by-hand.sh`, `./try-docker.sh` with both kinds of storage | Passed |
 | 2027-01-01 | 0.0.28 | The lab's virtual machine: x86-64, kernel 6.8, `runc` 1.5.3, Docker 29.10.2, containerd 2.4.3, Compose 5.8.1, `alpine` 3.22 | `blood check`, `blood test` (4 passed), `./try-by-hand.sh`, `./try-docker.sh` with Docker's default storage and with `--storage-driver overlay2` | Passed. Two refusals on the way: a slice of a borrowed `str` needs `.clone()` to be given back inside a tuple, and a `catch` arm names an error as `std.os.Errno { code }`, not `std.os.Errno => e` |

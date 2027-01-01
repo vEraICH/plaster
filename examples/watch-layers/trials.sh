@@ -4,6 +4,7 @@
 #   ended                 waits for the container that `start` started
 #   signal <n>            sends it a signal
 #   remove                removes it
+# They read PRIVILEGE: `admin` gives the container CAP_SYS_ADMIN.
 # LIBRARY is a library, and NEEDS_LIBRARY a program that needs it.
 # VOL is the host's folder behind /vol.
 trial_where() {
@@ -16,11 +17,13 @@ layers report filesystem {upper} {root}
 P
     cat > $W/plan-after <<P
 inside-root report mount {inside} {root}
-inside-all report mount {mounts} {root}
+inside-mounts report mounts {pid} {root}
+inside-filesystems report filesystems {pid} {root}
 volume-filesystem report filesystem $VOL {root}
 P
     container /bin/app files
-    cat "$VOL/from-host" > /dev/null    # somebody else on the host opens a file of the volume
+    # Somebody else on the host opens a file of the volume, and two files no container was given.
+    cat "$VOL/from-host" /run/host-secret /proc/sys/kernel/ostype > /dev/null
     remove
     finish
 }
@@ -30,7 +33,7 @@ trial_late() {
         begin "what if the reports are read only after the container is removed? Are its mounts held open: $hold"
         [ $hold = no ] || touch $W/hold
         echo "host-filesystem late filesystem {root} {root}" > $W/plan-before
-        echo "inside-all late mount {mounts} {root}" > $W/plan-after
+        echo "inside-mounts late mounts {pid} {root}" > $W/plan-after
         container /bin/app files > /dev/null
         remove
         finish
@@ -43,9 +46,9 @@ trial_already_running() {
     sleep 2
     cat > $W/plan-now <<P
 host-filesystem report filesystem {root} {root}
-inside-all report mount {mounts} {root}
+inside-mounts report mounts {pid} {root}
 P
-    start_watches $W/plan-now "$(cat $W/root)" "$(pid)" $W/config.json
+    start_watches $W/plan-now "$(cat $W/root)" "$(pid)"
     signal 10
     ended
     finish
@@ -67,13 +70,34 @@ trial_ask() {
     echo "-- in the container's own layer afterwards:"; ls -s "$(cat $W/upper)/data"
     remove
     begin "asking, on every mount inside, set between create and start. Refused: names with 'refuse'"
-    ask after mount '{mounts}' refuse /bin/app refused; remove
+    ask after mounts '{pid}' refuse /bin/app refused; remove
     begin "the app's program itself is refused"
-    ask after mount '{mounts}' /bin/app /bin/app files; remove
+    ask after mounts '{pid}' /bin/app /bin/app files; remove
     begin "the loader of a dynamic program is refused"
-    ask after mount '{mounts}' /ld- /bin/cat /data/for-cat; remove
+    ask after mounts '{pid}' /ld- /bin/cat /data/for-cat; remove
     begin "a library is refused"
-    ask after mount '{mounts}' "$LIBRARY" $NEEDS_LIBRARY; remove
+    ask after mounts '{pid}' "$LIBRARY" $NEEDS_LIBRARY; remove
+}
+
+trial_names() {
+    begin "names that are not plain text, and another root folder. Refused: names with 'refuse'"
+    ask after mounts '{pid}' refuse /bin/app names; remove
+}
+
+# Each way to watch, against an app that tries to get out of it. Only refusals and trouble are printed.
+trial_escape() {
+    for way in "filesystem {root}" "mounts {pid}" "both {pid}" "filesystems {pid}"; do
+        for how in escape remount; do
+            begin "asking on: ${way% *}. The app tries: $how. Refused: names with 'refuse'"
+            echo "ask ask $way {root} refuse" > $W/plan-after
+            PRIVILEGE=
+            [ $how = escape ] || PRIVILEGE=admin
+            container /bin/app $how
+            finish | grep -E 'REFUSE|CANNOT|NOT WATCHED'
+            PRIVILEGE=
+            remove
+        done
+    done
 }
 
 trial_no_answer() {
@@ -82,7 +106,7 @@ trial_no_answer() {
         start /bin/app wait
         sleep 2
         echo "ask ask mount {inside} {root}" > $W/plan-now
-        start_watches $W/plan-now "$(cat $W/root)" "$(pid)" $W/config.json
+        start_watches $W/plan-now "$(cat $W/root)" "$(pid)"
         pkill -STOP -x layerwatch
         signal 10
         sleep 5

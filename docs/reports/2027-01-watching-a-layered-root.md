@@ -10,9 +10,11 @@ And one recording for [decision 16](../decisions/0016-what-0-1-0-holds-and-what-
 
 ## Short answer
 
-**Yes. Opens are reported, and the path that arrives is already the app's own.** It made no difference whether a layered root folder was mounted by hand or by Docker, nor which of Docker's two ways of storing layers was used.
+**Yes. Opens are reported, and the path that arrives is already the app's own, unless the app has changed its own root folder.** It made no difference whether a layered root folder was mounted by hand or by Docker, nor which of Docker's two ways of storing layers was used.
 
-- **The best place is every mount inside the container, set between `create` and `start`.** It hears the root folder, volumes and `/etc/hosts`, and not Docker's own work, except what `runc` does inside. A watch on the root folder's file system also works, but hears no volume.
+- **No single place hears everything.** A watch on the root folder's **file system** cannot be stepped out of, but hears no volume. A watch on **every mount inside** hears volumes, but an app can step out of it without any privilege. Proposed: **both together, set between `create` and `start`**. What stays open is a volume, after the app has stepped out.
+- **The mounts must be read from the kernel, not from `config.json`**, and opened with care. An image can otherwise lead the watch to the host's own files.
+- **A rule about a name can be avoided** wherever the watch is set: the app gives the file another name first.
 - **The path is the real file, as the container's mounts give it at the moment plaster reads the report.** A symbolic link is already followed. A file renamed since has its new name. Once the container has ended, a volume's file loses the folder it was mounted on, unless plaster holds the container's mounts open.
 - **Asking works too.** A refused app gets "Operation not permitted".
 - **Some things are never reported**: devices such as `/dev/null`, files that do not exist, and deleting, renaming or looking at a file.
@@ -28,11 +30,11 @@ The example is [`examples/watch-layers`](../../examples/watch-layers/). A watch 
 | By hand | Two layers and an overlay mount, run with `runc` 1.5.3. No Docker |
 | Docker | 29.10.2, containerd 2.4.3, an image on top of `alpine` 3.22. Once with the default storage (containerd's snapshotter, `overlayfs`), once with the older `overlay2` driver |
 
-In this report, **observed** means it was in the output of a run. Everything is observed unless the line says **read** or **not tried**. Nothing here comes from reading the kernel's source.
+In this report, **observed** means it was in the output of a run. Everything is observed unless the line says **read** or **not tried**. Nothing here comes from reading the kernel's source. The reviewer's findings on the first version were repeated here before they were written down.
 
 ## Where the watch can be set
 
-The same app was watched from seven places at once. "Report only".
+The same app was watched from eight places at once. "Report only".
 
 | Set on | When | Root folder | Volume, `/etc/hosts`, `/proc`, `/dev/shm` | What else it hears |
 |---|---|---|---|---|
@@ -43,12 +45,52 @@ The same app was watched from seven places at once. "Report only".
 | The **mount** of the root folder, through `/proc/<pid>/root` | After `create`, before `start` | Yes | No | |
 | **Every mount** inside, the same way, in one watch | After `create`, before `start` | Yes | **Yes** | `runc` inside, `docker exec`. Not `docker cp` |
 | The file system that holds the volume | After `create` | No | The volume only | Every host program that opens a file there |
+| The **file system behind every mount** inside | After `create`, before `start` | Yes | Yes | The host's disk behind each volume and behind `/etc/hosts`, which is Docker's own disk: its images, settings and logs, and the other containers. `/sys` of the whole machine |
 
 - **The container's own set of mounts is a copy.** That is why a watch on the host's mount hears nothing, and why a watch on the file system does not care.
-- **The list of mounts to watch is in `config.json`**, under `mounts`. Each was reached at `/proc/<pid>/root` with its `destination` behind it. All of them fit in one watch with one queue.
+- **All mounts inside fit in one watch** with one queue.
 - **A watch can be added to a container that is already running.** From then on it reports every new open. A file that was already open stays readable, and nothing is reported about it.
 - **Each container has an overlay of its own.** A second container from the same image caused no report on the first one's watch.
 - The watch on the layers reported the app's opens on this kernel, and for a changed file also the kernel's copying. Its paths do not say which container they belong to. It is the wrong place.
+
+### Finding the mounts
+
+**`config.json` is not the list of mounts.** The first version of this example took it from there, and the reviewer showed that this is wrong. Repeated here on Docker:
+
+| What was opened | With the mounts from `config.json` |
+|---|---|
+| `/proc/sys/kernel/ostype` | Not reported. `runc` makes `/proc/sys` a mount of its own, because of `readonlyPaths` |
+| `/vol/sub/deeper`, where the host has another mount below the volume's folder | Not reported. One line in `config.json` brings two mounts |
+| A volume at `/var/run/plug`, in an image where `/var/run` is a link to `/run` | Not reported. **The watch was set on the host's `/run`**, and the host's own files were reported as if the app had opened them |
+
+The last one is dangerous. An image chooses its own links. When asking, the host's own programs would wait for plaster's answers.
+
+**What works**, by hand and on Docker:
+
+1. Read `/proc/<pid>/mountinfo` between `create` and `start`. It is the kernel's own list, as the container sees it, and its paths have no links in them. A space, tab, line break or backslash is written as `\` and three digits, such as `\040`, and must be turned back.
+2. Open each place with `openat2`, without opening the file itself (`O_PATH`), with two conditions: the container's root counts as `/` (`RESOLVE_IN_ROOT`), and no link is followed (`RESOLVE_NO_SYMLINKS`). So the path cannot lead to the host.
+3. Compare the mount's number. `/proc/self/fdinfo/<fd>` has it, and so has the list. If they differ, another mount is in its place.
+4. Set the watch on what is open, through `/proc/self/fd/<fd>`, not on the path again.
+
+With that, all three files above were reported, and nothing of the host's. A mount that is hidden under another is named as not watched. In a separate check, the program was held for some seconds between step 1 and step 2. Meanwhile one place was replaced by a link to the host's `/run`, one mount was taken away, and one got another mount on top. None of the three was watched, and each was named.
+
+`openat2` needs kernel 5.6 (read).
+
+### Stepping out of the watch
+
+An app asked about names with `refuse` in them, and then tried to get at such files all the same. Docker ran without its system call filter here, because [decision 16](../decisions/0016-what-0-1-0-holds-and-what-it-says-it-does-not.md) leaves that filter out of 0.1.0.
+
+| The watch is on | Hears | Misses | How an app gets out of it | Hears too much |
+|---|---|---|---|---|
+| The root folder's **file system** | Every file of the root folder | Volumes, `/etc/hosts`, `/proc`, `/dev/shm` | For the root folder's files, nothing tried got out | `docker cp`, host programs in the merged folder |
+| **Every mount** inside | All of these | Mounts made later | **Without privilege:** new user and mount namespaces. Their mounts are copies with no watch on them, and every refused file could be read. **With `CAP_SYS_ADMIN`:** any new mount | Only what `runc` does inside |
+| **Both**, in one watch | All of these, asked once | The same, except for the root folder's files | The same ways, but **only to files of volumes** and of new file systems | What the first two rows say (put together from them, not run) |
+| The **file system behind every mount** | All of these | A file system mounted later | New file systems only. Volumes stayed watched | **Very much**: see the table above. When asking, all of these would wait for plaster |
+
+- **With Docker's own system call filter, the way without privilege was closed**: the new namespaces were refused.
+- **A mount made later** was tried as the same folder in a second place, as an overlay of it, and as a new `tmpfs`. A watch on the root folder's file system heard the first two, and not the `tmpfs`, which starts empty.
+- **In every one of the four, a rule about a name could be avoided.** The app made a hard link to the refused file, which needs no privilege beyond writing to a folder on the same file system. Or it mounted the refused file over an allowed one. The name it then used arrived, and the rule let it pass. A new mount or overlay changes the folder in the path too: `/new/refuse-read` or `/refuse-read` instead of `/data/refuse-read`.
+- One oddity of the last row: with the layers on a watched disk, the kernel's own copying up was asked about as well. The hard link failed for that reason on Docker.
 
 ## Which path arrives
 
@@ -63,9 +105,13 @@ The same app was watched from seven places at once. "Report only".
 | Either of two hard links | The name that was used | Yes |
 | A file in a volume, or `/etc/hosts` | `/vol/from-host`, `/etc/hosts` | Yes, while the mounts exist |
 | `/proc/self/status` | `/proc/1/status` | The real file |
+| `/from-image`, after `chroot("/data")` | `/data/from-image` | The path from the container's root, not from the app's new one. It is the better one for a rule |
+| A name with a line break, or one that is not UTF-8 | The bytes, unchanged | See below |
 | A program, `/bin/cat` in `alpine` | `/bin/busybox`, because `cat` is a link to it | The real file |
 
 **So plaster hardly has to translate.** The kernel writes the path as the mounts of whoever opened it give it. The app stands inside, so its path has nothing of the host's in front. The host's folder is in front only when somebody on the host opens the file through the merged folder (`/var/lib/docker/rootfs/overlayfs/<id>/data/from-image`, or `/var/lib/docker/overlay2/<id>/merged/...` with the older driver). The path of the folder is `root.path` in `config.json`, so cutting it off is simple.
+
+**A name is bytes, not text.** It may hold a line break, and it need not be UTF-8. The kernel gives it as it is. A first version of the example turned a name that was not UTF-8 into `?`, and then no rule by name matched it: the file was allowed. A line break made a second line in the list, which an app could use to write a false report. The example now writes such bytes as `\351` or `\012`, as the kernel does, and a backslash too, so that no two names look the same. `/data/refuse-\377` was then refused. plaster's record and its rule file need the same care. A path the kernel cannot give, because it is too long, is refused by the example (not run).
 
 **When the container is gone, its mounts are gone.** Reports read after the end gave `/from-host` instead of `/vol/from-host`, `/` instead of `/etc/hosts`, and `/1/status` instead of `/proc/1/status`. Files of the root folder kept their paths. This is not rare: it also hit the last opens of an app that ended right after them, with a watch that was reading all the time. **Holding `/proc/<pid>/ns/mnt` open cured it.** With that, the same late reports had full paths, even after `docker rm`, which worked all the same. Docker had deleted the file behind `/etc/hosts` by then, so that one came as `/etc/hosts (deleted)`.
 
@@ -90,8 +136,8 @@ The app waits for each answer. The rule refused every path with a given word in 
 
 - **Each program is asked about twice**: "may run", then "may open". The loader too. So one `cat`, with this machine's own libraries, was five questions before it came to its file.
 - **Set between `create` and `start`, the first question is about the app's program.** Set before `create`, `runc`'s own opens inside are asked first, and `create` would wait for plaster.
-- **`/proc` cannot be asked about.** The kernel refuses that watch with "Invalid argument". Reporting on it works. The other mounts took the asking watch. No question came from `/sys`, because the app opened nothing there.
-- **Nobody answers:** the app hangs, in state `D`. It can still be killed.
+- **`/proc` cannot be asked about.** The kernel refuses that watch with "Invalid argument". Reporting on it works. The same goes for the mounts below it, such as `/proc/sys`. The other mounts took the asking watch. No question came from `/sys`, because the app opened nothing there.
+- **Nobody answers:** the app hangs, in state `D`. It can still be killed. `docker exec` on that container hangs too. `docker rm -f` works.
 - **The watcher dies:** every waiting open is **allowed**, and all later ones.
 
 ## What is missed
@@ -105,6 +151,7 @@ The app waits for each answer. The rule refused every path with a given word in 
 | How often | Two equal reports are joined while the first still waits. Two reads in a row were sometimes one report, sometimes two |
 | Everything after the queue is full | 17,000 new files with nobody reading: 16,383 opens arrived, then one notice that reports were lost |
 | A file that was open before the watch | See above |
+| What an app does after it has stepped out | See [above](#stepping-out-of-the-watch). It depends on where the watch is |
 | Folder listings | Not asked for here. See [the container report](2026-12-container-in-blood.md) |
 
 ## What is reported that the app did not do
@@ -117,7 +164,7 @@ The app waits for each answer. The rule refused every path with a given word in 
 | `cat` on the host, in the merged folder | The file, with the host's path | No | Yes |
 | `docker diff`, `logs`, `top`, `commit`, and another container of the same image | Nothing | No | No |
 
-The path alone does not say who it was. The process number does, if it is looked up while the process lives. When it is asking, it always lives.
+The path alone does not say who it was. The process number does, if it is looked up while the process lives. Before plaster has answered, the process is still waiting, unless somebody killed it. That is the best moment to look.
 
 ## How `PLASTER_RULES` arrives
 
@@ -144,7 +191,12 @@ It was nowhere else: not in another part of `config.json`, not in the runtime's 
 ## What it means for the design
 
 - **The watch holds on Docker's layers.** [Decision 5](../decisions/0005-watch-with-fanotify-and-seccomp-notification.md) listed "a real container with several mounts" and "watching programs being started" as not tried. For files, both now work. Nothing found here reopens it.
-- **Proposed: watch every mount inside, between `create` and `start`, in one watch, and hold the container's mounts open.** The last is one open file.
+- **Proposed: one watch on both the root folder's file system and every mount inside**, set between `create` and `start`, with the container's mounts held open. The evidence is in [the table](#stepping-out-of-the-watch). The choice is the architect's.
+  - **This differs from the architecture page.** That page marks the root folder's file system alone, before the child exists. It is right that the child's own mounts do not hide from it. But it hears nothing of volumes and `/etc/hosts`. Every mount alone would hear them, and give up what the page promises. So the proposal adds to the page and takes nothing away.
+  - The file system can still be marked before `create`. Then `runc`'s own opens inside are heard too, or asked about. When plaster is the runtime, they are its own.
+  - **What stays open:** volumes, for an app that makes new namespaces or mounts. A filter that refuses those calls closes it, as Docker's does. That is a reason to bring [issue #101](https://github.com/vEraICH/plaster/issues/101) forward, or to say in the report to the person that volumes are not guarded.
+  - Watching the file system behind every mount hears the most, but when asking, Docker's own work would wait for plaster's answers. Not proposed.
+- **A rule by name stops mistakes, not an app that wants to get round it.** That fits what the architecture says about the network: telemetry first, not a wall. It should be said for files as well.
 - **A correction that is left to the architect.** [The container report](2026-12-container-in-blood.md) says "Paths arrive as the host sees them", and [the architecture](../design/architecture.md) gives the `watch` part the job to turn "the host's view" back. The container example printed its paths only after translating them. Run again here with the kernel's own text printed, it gave `/bin/inside` and `/etc/motd`, with nothing in front. The requirement is smaller than written, and a different one: keep the mounts, cut off ` (deleted)`, and tell the app from others.
 - **Rules name real files.** A rule for `/bin/cat` never matches in `alpine`. A rule that refuses `/bin/busybox` refuses nearly every command there. plastermon should show the path that arrived.
 - **plaster is not a wall when its watcher dies.** The kernel then allows everything. Manual mode needs an answer to that: for example, stop the container when the watcher ends.
@@ -156,8 +208,10 @@ It was nowhere else: not in another part of `config.json`, not in the runtime's 
 
 - **Any kernel but 6.8**, and ARM. What the watch on the layers hears, and that devices are not reported, may differ elsewhere.
 - **`podman`, other storage drivers** (`btrfs`, `zfs`, `fuse-overlayfs`), rootless Docker, and user namespaces.
-- **Mounts made after `start`**, by the app or by Docker. The watch on every mount inside is set on those that exist at that moment. A volume mounted with shared changes, `--tmpfs`, `--read-only` and named volumes were not tried either.
+- **Adding a watch to mounts made after `start`.** Whether plaster could notice them in time was not looked at. A volume with shared changes, `--tmpfs`, `--read-only` and named volumes were not tried either.
+- **`io_uring`, and opening a file by its handle.**
 - **Asking while Docker itself opens files**, such as `docker cp`. It would wait for plaster's answer.
+- **Both watches together, reporting only**, and both on a container that Docker copies files into.
 - **Telling the kernel to stop asking about an allowed file**, and the report forms that name a file without opening it.
 - **Speed.** The machine is emulated, so no time here means anything.
 - **Who put the setting there.** Whether plaster can ask Docker if `PLASTER_RULES` came from the image was not looked at.

@@ -12,3 +12,5 @@ ln hard-1 hard-2
 printf '#!/bin/sh\nread line < /data/for-cat\n' > script.sh
 chmod +x script.sh
 cp "$APP" refuse-program
+mkdir -p ../run ../other ../new
+ln -s /run ../through-link    # an image chooses its own links, and this one is absolute
