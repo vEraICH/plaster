@@ -9,12 +9,14 @@ namespace asksystemd
 
 /// The bus that every service of the machine can be reached over. A program of its own carries it.
 const BUS: str = "/run/dbus/system_bus_socket"
+const BUS_NAME: str = "org.freedesktop.DBus"
 /// systemd's own socket. Nothing is between it and systemd, and only root may use it.
 const PRIVATE: str = "/run/systemd/private"
 
-/// How long systemd may take for everything together, in nanoseconds.
+/// How long one conversation may take in nanoseconds, with connecting, writing and reading.
 const PATIENCE: u64 = 10_000_000_000
-const POLLIN: i16 = 1
+const READABLE: i16 = 1                            // POLLIN
+const WRITABLE: i16 = 4                            // POLLOUT
 
 /// What `poll` is given: `struct pollfd`.
 @repr(C) @derive(Copy)
@@ -29,27 +31,43 @@ extern service Kernel {
     fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
 }
 
-/// One conversation. `ended_jobs` keeps what systemd told before it was asked for.
+/// One conversation. `ended_jobs` keeps what systemd told before it was asked for. `systemd` is its
+/// address on the bus, such as `:1.0`, and empty on its own socket.
 struct Talk {
     inbox: std.bytes.Bytes
     serial: u32
     until: u64
+    systemd: str
     ended_jobs: Vec<(str, str)>
 }
 
-/// Waits for bytes and adds them to the inbox. Every wait ends at the same moment, so a side that
+/// Waits until the socket can be read or written. Every wait ends at the same moment, so a side that
 /// sends one byte now and then cannot hold this up.
-fn read_more(fd: std.os.Fd, mut talk: Talk) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+fn wait_until(fd: std.os.Fd, wanted: i16, until: u64) needs { Kernel, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
     let now = std.sys.Clock.now()
-    if now >= talk.until { fail .NoAnswer }
+    if now >= until { fail .NoAnswer }
     // At most PATIENCE, so it fits in an `i32`.
-    let left = ((talk.until - now) / 1_000_000 + 1).to_i32()
-    let one = Watched { fd: fd.borrow().raw_fd(), wanted: POLLIN, happened: 0 }
+    let left = ((until - now) / 1_000_000 + 1).to_i32()
+    let one = Watched { fd: fd.borrow().raw_fd(), wanted, happened: 0 }
     if Kernel.poll(mut one, 1, left)? == 0 { fail .NoAnswer }
+}
+
+fn read_more(fd: std.os.Fd, mut talk: Talk) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    wait_until(fd, READABLE, talk.until)?
     let piece: [u8; 4096] = [0; 4096]
     let count = fd.read(mut piece)?
     if count == 0 { fail .Closed }
     talk.inbox.push_bytes(piece[..count])
+}
+
+/// The socket does not block, so a write takes what there is room for, and the rest waits its turn.
+fn send(fd: std.os.Fd, bytes: [u8], until: u64) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        wait_until(fd, WRITABLE, until)?
+        // `write` never answers less than 0 here: that is a failure.
+        sent += std.os.Libc.write(fd.borrow().raw_fd(), bytes[sent..])?.to_u64()
+    }
 }
 
 /// The opening, in lines of text: a zero byte, who is calling, and "begin". The kernel tells the other
@@ -57,23 +75,25 @@ fn read_more(fd: std.os.Fd, mut talk: Talk) needs { Kernel, std.os.Libc, std.sys
 /// text, and that text again in hexadecimal: root, `0`, is `30`.
 fn introduce(fd: std.os.Fd, mut talk: Talk) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
     let me = "${Kernel.geteuid()}"
-    std.os.write_all(fd, "\0AUTH EXTERNAL ${std.enc.hex_str(me)}\r\n")?
+    send(fd, "\0AUTH EXTERNAL ${std.enc.hex_str(me)}\r\n", talk.until)?
     while !talk.inbox.view_of().ends_with("\r\n") { read_more(fd, mut talk)? }
     if !talk.inbox.view_of().starts_with("OK ") {
         fail dbus.Problem.Refused { name: "the opening", text: std.text.from_utf8_lossy(talk.inbox.view_of()) }
     }
     talk.inbox.clear()                             // nothing else comes before "begin"
-    std.os.write_all(fd, "BEGIN\r\n")?
+    send(fd, "BEGIN\r\n", talk.until)?
 }
 
 /// Sends one call and waits for its answer. Signals may come first: an ended job is remembered, and
 /// everything else is dropped.
 fn ask(fd: std.os.Fd, mut talk: Talk, to: dbus.Target, member: str, letters: str, body: std.bytes.Bytes) -> Vec<u8> needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    // Who must answer. The bus itself writes its plain name, and everyone else gets a number from it.
+    let from = if to.program == BUS_NAME { BUS_NAME } else { talk.systemd.clone() }
     talk.serial += 1
-    std.os.write_all(fd, dbus.call(talk.serial, to, member, letters, body).view_of())?
+    send(fd, dbus.call(talk.serial, to, member, letters, body).view_of(), talk.until)?
     loop {
         let came = next(fd, mut talk)?
-        if came.reply_to != talk.serial { continue }
+        if came.reply_to != talk.serial || (!from.is_empty() && came.sender != from) { continue }
         if came.kind == dbus.RETURN { return came.body }
         if came.kind == dbus.ERROR {
             let text = std.bytes.Reader.new(came.body)
@@ -85,13 +105,7 @@ fn ask(fd: std.os.Fd, mut talk: Talk, to: dbus.Target, member: str, letters: str
 fn next(fd: std.os.Fd, mut talk: Talk) -> dbus.Message needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
     loop {
         if dbus.take_message(mut talk.inbox)? is .Some(came) {
-            if came.kind == dbus.SIGNAL && came.member == "JobRemoved" {
-                let body = std.bytes.Reader.new(came.body)
-                let _ = dbus.take_number(mut body)?
-                let job = dbus.take_text(mut body)?
-                let _unit = dbus.take_text(mut body)?
-                talk.ended_jobs.push((job, dbus.take_text(mut body)?))
-            }
+            if dbus.ended_job(came, talk.systemd)? is .Some(job) { talk.ended_jobs.push(job) }
             return came
         }
         read_more(fd, mut talk)?
@@ -120,12 +134,18 @@ fn manager() -> dbus.Target {
 
 /// Starts the conversation. On the bus, a caller must say hello first and say which signals it wants.
 /// On systemd's own socket there is no bus to say that to, and the signals come unasked.
-fn begin(fd: std.os.Fd, path: str) -> Talk needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
-    let talk = Talk { inbox: std.bytes.Bytes.new(), serial: 0, until: std.sys.Clock.now() + PATIENCE, ended_jobs: [] }
+fn begin(fd: std.os.Fd, path: str, until: u64) -> Talk needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    let talk = Talk { inbox: std.bytes.Bytes.new(), serial: 0, until, systemd: "", ended_jobs: [] }
     introduce(fd, mut talk)?
     if path == PRIVATE { return talk }
-    let bus = dbus.Target { program: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus" }
+    let bus = dbus.Target { program: BUS_NAME, path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus" }
     let _ = ask(fd, mut talk, bus, "Hello", "", std.bytes.Bytes.new())?
+    // Every message carries its sender's address, and only the bus knows whose address is systemd's.
+    let name = std.bytes.Bytes.new()
+    dbus.put_text(mut name, manager().program)
+    let owner = std.bytes.Reader.new(ask(fd, mut talk, bus, "GetNameOwner", "s", name)?)
+    talk.systemd = dbus.take_text(mut owner)?
+    // `sender=` only chooses what the bus passes on by itself. It keeps nobody from sending straight here.
     let wanted = std.bytes.Bytes.new()
     dbus.put_text(mut wanted, "type='signal',sender='org.freedesktop.systemd1',member='JobRemoved'")
     let _ = ask(fd, mut talk, bus, "AddMatch", "s", wanted)?
@@ -133,13 +153,26 @@ fn begin(fd: std.os.Fd, path: str) -> Talk needs { Kernel, std.os.Libc, std.sys.
 }
 
 /// The bus if it is there, else systemd's own socket: the order `runc` uses.
-fn connect(mut options: Options) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
-    if !options.socket.is_empty() { return std.os.unix_connect(options.socket)? }
+fn connect(mut options: Options, until: u64) -> std.os.Fd needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    if !options.socket.is_empty() { return connect_to(options.socket, until)? }
     options.socket = BUS
-    std.os.unix_connect(BUS) catch { std.os.Errno { .. } => {
-        options.socket = PRIVATE
-        std.os.unix_connect(PRIVATE)?
-    } }
+    connect_to(BUS, until) catch {
+        std.os.Errno { .. } => {
+            options.socket = PRIVATE
+            connect_to(PRIVATE, until)?
+        }
+        other => fail other,
+    }
+}
+
+/// A socket with too many callers waiting says so at once (`EAGAIN`), because this one does not block.
+fn connect_to(path: str, until: u64) -> std.os.Fd needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    loop {
+        let why = try { return std.os.unix_connect_nonblocking(path)? } catch { error => error }
+        if why.code != std.os.EAGAIN { fail why }
+        if std.sys.Clock.now() >= until { fail .NoAnswer }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
 }
 
 struct Options {
@@ -160,11 +193,29 @@ fn place_of(path: str) -> Place fails { dbus.Problem } {
     Place { slice: if parts[0].is_empty() { "system.slice" } else { parts[0].clone() }, unit: "${parts[1]}-${parts[2]}.scope" }
 }
 
-/// Asks for the scope, with the waiting process in it.
-fn make_scope(mut options: Options, place: Place, pid: i32) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
-    let fd = connect(mut options)?
+/// The scope's folder, from the top of the cgroups. Each `-` in a slice's name is one folder deeper:
+/// `a-b.slice` is inside `a.slice`, and `-.slice` is the top itself.
+fn folder_of(place: Place) -> str {
+    let folder = ""
+    if place.slice != "-.slice" {
+        for i in 0..place.slice.len() {
+            if place.slice.byte(i) == '-' { folder.push("/${place.slice[..i]}.slice") }
+        }
+        folder.push("/${place.slice}")
+    }
+    "$folder/${place.unit}"
+}
+
+/// What the kernel says about a process, compared with where it must be. With cgroup version 2 that is
+/// one line, `0::` and the folder. Anything else is a no.
+fn is_inside(kernel_says: str, place: Place) -> bool { kernel_says == "0::${folder_of(place)}\n" }
+
+/// Asks for the scope, with the waiting process in it, and believes only the kernel that it is there.
+fn make_scope(mut options: Options, place: Place, pid: i32) needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.os.Errno, dbus.Problem, std.sys.IoError, std.Malformed } {
+    let until = std.sys.Clock.now() + PATIENCE
+    let fd = connect(mut options, until)?
     defer std.os.close_quiet(move fd)
-    let talk = begin(fd, options.socket)?
+    let talk = begin(fd, options.socket, until)?
     let body = std.bytes.Bytes.new()
     dbus.put_text(mut body, place.unit)
     dbus.put_text(mut body, "replace")             // what to do with a job already waiting for this unit
@@ -183,14 +234,17 @@ fn make_scope(mut options: Options, place: Place, pid: i32) needs { Kernel, std.
     let others = dbus.open_list(mut body, 8)       // more units to make with it: none
     dbus.close_list(mut body, others)
     ask_and_wait(fd, mut talk, "StartTransientUnit", "ssa(sv)a(sa(sv))", body)?
+    let folder = std.sys.Fs.read_text("/proc/${pid}/cgroup")?
+    if is_inside(folder, place) { return }
+    // systemd says that this scope is the one asked for, so it may be ended: nobody else's is touched.
+    talk.until = std.sys.Clock.now() + PATIENCE
+    let _ = end_scope(fd, mut talk, place)?
+    fail dbus.Problem.Refused { name: "the kernel", text: "process ${pid} is not in ${folder_of(place)}, but in ${folder.trim()}" }
 }
 
 /// Ends the scope and everything in it, and makes its name free again. A scope that is already gone is
 /// not a failure.
-fn delete(mut options: Options, place: Place) needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, dbus.Problem, std.sys.IoError } {
-    let fd = connect(mut options)?
-    defer std.os.close_quiet(move fd)
-    let talk = begin(fd, options.socket)?
+fn end_scope(fd: std.os.Fd, mut talk: Talk, place: Place) -> str needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
     let stop = std.bytes.Bytes.new()
     dbus.put_text(mut stop, place.unit)
     dbus.put_text(mut stop, "replace")
@@ -205,7 +259,15 @@ fn delete(mut options: Options, place: Place) needs { Kernel, std.os.Libc, std.s
         dbus.Problem.Refused { name, .. } if name == "org.freedesktop.systemd1.NoSuchUnit" => [],
         other => fail other,
     }
-    std.sys.Stdio.write_out("${place.unit}: ${stopped}\n")?
+    stopped
+}
+
+fn delete(mut options: Options, place: Place) needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, dbus.Problem, std.sys.IoError } {
+    let until = std.sys.Clock.now() + PATIENCE
+    let fd = connect(mut options, until)?
+    defer std.os.close_quiet(move fd)
+    let talk = begin(fd, options.socket, until)?
+    std.sys.Stdio.write_out("${place.unit}: ${end_scope(fd, mut talk, place)?}\n")?
 }
 
 /// The child: waits for one byte, then becomes the program. When the other end closes without a byte,
@@ -250,9 +312,7 @@ fn start(mut options: Options, place: Place, words: [str]) needs { Kernel, std.s
     defer finish(move mine, pid)
     make_scope(mut options, place, pid)?
     std.sys.Stdio.write_out("${place.unit}: asked over ${options.socket}, and systemd made it\n")?
-    // The folder is the kernel's answer. It need not be <slice>/<unit>: `a-b.slice` is inside `a.slice`.
-    let folder = std.sys.Fs.read_text("/proc/${pid}/cgroup")?
-    std.sys.Stdio.write_out("process ${pid} waits in ${folder}")?
+    std.sys.Stdio.write_out("process ${pid} waits in ${folder_of(place)}\n")?
     std.os.write_all(mine, [1])?
 }
 

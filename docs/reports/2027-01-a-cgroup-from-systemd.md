@@ -8,18 +8,19 @@ Ordinary servers run Docker with the systemd cgroup driver. Docker then passes `
 
 ## Short answer
 
-**Yes.** About 170 lines of Blood make and read the messages, and about 240 more hold the conversation, the waiting child and the command line, without comments and tests. There is no C file and no library. Blood's standard library has what it takes: Unix sockets, bytes in the right order, and a clock.
+**Yes.** About 180 lines of Blood make and read the messages, and about 280 more hold the conversation, the waiting child and the command line, without comments and tests. There is no C file and no library. Blood's standard library has what it takes: Unix sockets, bytes in the right order, and a clock.
 
-**One call does the work.** `StartTransientUnit` makes a *scope*, which is systemd's word for a cgroup around processes that somebody else started. The same call puts the waiting process in it and sets its limits. The program starts only after systemd has said that the job is done.
+**One call does the work.** `StartTransientUnit` makes a *scope*, which is systemd's word for a cgroup around processes that somebody else started. The same call puts the waiting process in it and sets its limits. The program starts only after systemd has said that the job is done, and the kernel has confirmed that the process is in the scope.
 
-**Two findings matter more than the size:**
+**Three findings matter more than the size:**
 
 - **systemd sets its limits again, over what was written behind its back.** A limit written straight into the cgroup's file was gone after `systemctl daemon-reload`. So every limit must go to systemd, and not only into the file.
 - **systemd makes the device filter itself**, from a list of devices in text. In this way plaster may not need to write that eBPF program.
+- **On the system bus, any user of the machine can say "the job is done".** The first version of the example believed it. What comes over a shared bus is not to be believed without checking who sent it, and the kernel's own answer decides.
 
 ## What was run
 
-The example is [`examples/ask-systemd`](../../examples/ask-systemd/). `trials.sh` and `record-runc.sh` there repeat what this report says, except where a line says otherwise. Machine: [the lab's](../lab.md), changed so that systemd is process 1. x86-64, kernel 6.8, systemd 255, `dbus-daemon` 1.14.10, `runc` 1.5.3.
+The example is [`examples/ask-systemd`](../../examples/ask-systemd/). `trials.sh` and `record-runc.sh` there repeat what this report says, except where a line says otherwise. The trials ran again after the review, with a stricter example. Machine: [the lab's](../lab.md), changed so that systemd is process 1. x86-64, kernel 6.8, systemd 255, `dbus-daemon` 1.14.10, `runc` 1.5.3.
 
 **Observed** means seen there, at least twice. **Seen once** is said where it holds. **Read** means from the source or manual of systemd or `runc`, or from the D-Bus specification, known before and not looked up again for this report.
 
@@ -29,7 +30,7 @@ Recorded with `busctl monitor` on the bus and `strace` on `runc`, for `cgroupsPa
 
 | Step | What |
 |---|---|
-| 1 | Connects to the **system bus**, `/run/dbus/system_bus_socket`. If that fails, to **systemd's own socket**, `/run/systemd/private`. It opens two connections: one for calls, one for signals |
+| 1 | Connects to the **system bus**, `/var/run/dbus/system_bus_socket`. `/var/run` is a link to `/run` here, and the example uses `/run/dbus/system_bus_socket`. If that fails, to **systemd's own socket**, `/run/systemd/private`. It opens two connections: one for calls, one for signals |
 | 2 | On the signals' connection: `AddMatch` for the signal `JobRemoved`. On systemd's own socket this is refused (`UnknownObject`, seen once), and `runc` goes on |
 | 3 | `StartTransientUnit("docker-<id>.scope", "replace", properties, none)`. The answer is the name of a job |
 | 4 | Waits for `JobRemoved` with that job, and the word `done` |
@@ -73,7 +74,7 @@ With no limits in `config.json`, `pids.max` was 4685 and not "no limit": systemd
 - **A list's length does not count the gap before its first entry**, and the gap is there even when the list is empty. That is the easiest mistake to make here, and it has a test.
 - **An error** is a message with a name, such as `org.freedesktop.systemd1.UnitExists`, and a sentence. Decide by the name and show the sentence.
 - **Pieces:** every answer was sent on one byte at a time by a small program in between, and the example worked. Two messages in one piece are covered by a test only.
-- **Signals in between:** `JobNew` came before the answer, each time. The end of the job can come before the answer too (read), so the example keeps it until it is asked for.
+- **Signals in between:** `JobNew` came before the answer, each time. That was read from the whole recording of the bus; the two scripts do not print it. The end of the job can come before the answer too (read), so the example keeps it until it is asked for.
 - **Numbers that do not fit:** lengths are 32 bits, and a type's length is 8. The example stops before it would cut one. Incoming lengths are added as 64-bit numbers, and a message above 1 MiB is refused.
 
 ### Which socket
@@ -83,20 +84,46 @@ With no limits in `config.json`, `pids.max` was 4685 and not "no limit": systemd
 | Path | `/run/dbus/system_bus_socket` | `/run/systemd/private` |
 | Works when | The bus service runs | systemd runs. No bus is needed |
 | Who may use it | Anyone may connect, and systemd decides on each call. Only root was tried | Root only (its mode is `srwx------`) |
-| First steps | `Hello`, then `AddMatch` for the signal | None. Signals come unasked |
+| First steps | `Hello`, `GetNameOwner` to learn systemd's address, `AddMatch` for the signal | None. Signals come unasked |
+| Who else can speak there | **Every user of the machine** | Nobody |
 | Tried with | `runc` and the example | `runc` and the example |
 
-**Recommended: both, the bus first, as `runc` does.** The bus is the way systemd documents for other programs. The private one is systemd's own, kept for its tools, and is not promised to stay (read). The difference between them is about 10 lines. Using only the private one would also work here, and saves little.
+#### Who said it
+
+The reviewer found this, and it was repeated here. A process of user 65534 sent a `JobRemoved` of its own straight to the example, with the number of the coming job. The first version took it for systemd's word.
+
+- **A match rule does not help.** `AddMatch` with `sender='org.freedesktop.systemd1'` chooses what the bus passes on by itself. A signal sent to one address arrives anyway.
+- **The sender in the message does help.** The bus writes it, and the sender cannot choose it (read). It is an address such as `:1.0`, so the example first asks the bus who owns `org.freedesktop.systemd1`. It then drops every answer and signal from anyone else. The same made-up signals were sent to the new version: it ignored them, waited for systemd, and the program ran in its scope.
+- **The job's own number must match**, as before. That alone is no guard, because the next number is easy to guess.
+- **The kernel decides.** Before the child gets its byte, `/proc/<pid>/cgroup` must be exactly the scope's folder. To try this, a program in between put another process into the question. systemd made the scope and said `done`, truly, but the child was not in it. The old version started the program outside its limits. The new one refuses, ends the scope, and the program never runs.
+
+If systemd gets a new address on the bus in the middle, for example by restarting itself, its word would be dropped. The program would then not start (reasoned, not tried).
+
+Whether `runc` checks the sender was not tried.
+
+#### Which one first
+
+For the architect to choose. **Recommended now: systemd's own socket first, and the bus if that cannot be reached.** The first version of this report said the opposite.
+
+| | For | Against |
+|---|---|---|
+| systemd's own socket first | Only root can speak there, so nobody can make up a signal. No bus can hang or be flooded in between. Fewer steps. `runc` uses it too, when there is no bus | It is systemd's own, kept for its tools, and not promised to stay (read). If it goes, the bus is still there |
+| The bus first, as `runc` | The way systemd documents for other programs (read). The same as what Docker users have today | Every user can speak there. It is safe only with the two checks above |
+
+The two checks are needed either way, because the bus stays as the second choice. The kernel's answer is checked on both. The example keeps `runc`'s order, so that it can be compared.
 
 ### The process must be inside before the program starts
 
-It works the way plaster's `create` already does. The child waits at a socket, the scope is made with the child's number in it, and then the child gets one byte. Before that byte, `/proc/<pid>/cgroup` already names the scope.
+It works the way plaster's `create` already does. The child waits at a socket, the scope is made with the child's number in it, `/proc/<pid>/cgroup` is compared with the scope, and then the child gets one byte.
 
 | What goes wrong | What happened |
 |---|---|
 | systemd answers with an error | The child's socket is closed without a byte, and the child ends. The program never ran |
 | The name is taken | `UnitExists: Unit docker-four.scope was already loaded or has a fragment file`. The scope that had the name was not touched |
 | systemd does not answer | The child waits. After 10 seconds the example gives up, and the child ends. The silent side was a socket that answers nothing: systemd itself was not stopped |
+| The connection is not accepted, or the other side stops reading | The same, after 10 seconds. In the first version only reading had a limit, and both waited without end. The second is not in `trials.sh`: it needed a name of 125,000 letters |
+| systemd says `done`, and the child is somewhere else | The scope is ended, and so is the child. The program never ran |
+| The runtime is killed between asking and starting | The child ends, because its socket closes, and nothing is left. The reviewer killed it when the scope was already made, and here it was killed just before. Not in `trials.sh` |
 | The process is gone before it is moved | `Failed to set unit properties: No such process`, and no scope is left. Tried with `busctl` |
 
 For a taken name, `runc` fails too, with a check of its own: "container's cgroup is not empty: 1 process(es) found".
@@ -122,10 +149,11 @@ For a taken name, `runc` fails too, with a check of its own: "container's cgroup
 
 ## What it means for plaster
 
-- **The step is of a middle size**, smaller than the system call filter: about 400 lines in the example with its command line, and no table to keep up to date. In plaster it would be a part for the messages, which needs no kernel and is easy to test, and one for the conversation.
+- **The step is of a middle size**, smaller than the system call filter: about 460 lines in the example with its command line, and no table to keep up to date. In plaster it would be a part for the messages, which needs no kernel and is easy to test, and one for the conversation.
 - **It needs things plaster does not do today:** connecting to a Unix socket, and waiting on it with a time limit. Those are new kernel calls, and perhaps a wider `caps` line, so the change is high risk by rule 6.
 - **What could be left out at first:** the accounting properties, `SetUnitProperties`, the `Version` call, and the second connection. `docker update` would need `SetUnitProperties` later.
-- **What must not be left out:** waiting for `JobRemoved`, a time limit, `ResetFailedUnit`, and sending the limits to systemd.
+- **What must not be left out:** waiting for `JobRemoved`; checking on the bus that it is systemd's; comparing `/proc/<pid>/cgroup` with the scope before the program starts; a time limit on connecting, writing and reading; `ResetFailedUnit`; and sending the limits to systemd.
+- **A lesson for all of plaster:** a message over a shared bus or socket is a claim. Check who sent it, and where the kernel can answer, ask the kernel. That holds for anything plaster will ever listen to.
 - **The same limits, two ways.** The direct way and this one need the same numbers from `config.json`, but swap and processor time are counted differently. One place should do the counting.
 - **The watcher** stays out of the scope, as [the watcher report](2027-01-a-watcher-under-docker.md) says. Here that is more important: a process left in the scope keeps it alive, and `StopUnit` kills it.
 - **The device filter research (#102)** is still needed for the direct way. For the systemd way, try systemd's own first.
@@ -150,5 +178,5 @@ For [`docs/lab.md`](../lab.md). This report does not change that page.
 - **systemd hanging or restarting** in the middle of a conversation, and the bus going away.
 - **Processor time and swap** through the example. They were recorded from `runc` only.
 - **Users other than root.** A rootless Docker asks the user's own systemd, over another socket.
-- **plaster killed between asking and starting.** The child should then end, since its socket closes.
+- **An answer, not a signal, made up by another user.** The example drops it by its sender, and the bus itself should refuse it (read).
 - **Times.** The machine is emulated.

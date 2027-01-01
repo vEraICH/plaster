@@ -7,6 +7,7 @@ Asks a running systemd for a cgroup, as `runc` does when Docker uses the systemd
 | `dbus.blood` | D-Bus messages: made from values, and read from bytes. No kernel call, so its tests run anywhere |
 | `main.blood` | The conversation with systemd, and the child that waits until it is in the scope |
 | `trials.sh` | Everything that was tried with the example: both sockets, limits, errors, names |
+| `between.py` | Stands between the example and the bus for three of the trials: it makes answers slow, holds a question back, or changes it |
 | `record-runc.sh` | What `runc` asks of systemd for the same kind of path, and what it writes into the cgroup's files itself |
 
 How to read it: [the examples guide](../README.md#asking-systemd). What it found: [the report](../../docs/reports/2027-01-a-cgroup-from-systemd.md).
@@ -45,13 +46,13 @@ It prints:
 
 ```
 docker-one.scope: asked over /run/systemd/private, and systemd made it
-process 148 waits in 0::/system.slice/docker-one.scope
+process 148 waits in /system.slice/docker-one.scope
 docker-one.scope loaded active running plaster example docker-one.scope
 init.scope       loaded active running System and Service Manager
 process 148 ended with wait status 0
 ```
 
-All the trials, and the recording of `runc`. Each takes less than two minutes:
+All the trials, and the recording of `runc`. The first takes about two minutes:
 
 ```sh
 $LAB/vmrun "$PWD" 'bash trials.sh /tmp/asksystemd'
@@ -66,4 +67,5 @@ One row for each time this example was run. Newest first. When a new Blood break
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
+| 2027-01-01 | 0.0.28 | The same machine | After the review: `blood check`, `blood lint`, `blood test` (9 passed), then inside: `trials.sh` twice, and the first version once against the new trials. `record-runc.sh` was not run again | Passed. **The first version failed three of them:** it believed a signal from an ordinary user, started a program outside its scope, and waited without end on a socket whose waiting line was full |
 | 2027-01-01 | 0.0.28 | The lab's virtual machine with the change above: x86-64, kernel 6.8, systemd 255, `dbus-daemon` 1.14.10, `runc` 1.5.3 | `blood check`, `blood lint`, `blood test` (6 passed), then inside: `trials.sh` twice, and `record-runc.sh` twice, once in a machine where the bus already ran | Passed. The two runs of `trials.sh` differ only in process numbers |

@@ -17,6 +17,7 @@ const MEMBER: u8 = 3
 const ERROR_NAME: u8 = 4
 const REPLY_TO: u8 = 5
 const DESTINATION: u8 = 6
+const SENDER: u8 = 7
 const SIGNATURE: u8 = 8
 
 const LOW_BYTE_FIRST: u8 = 'l'
@@ -50,6 +51,8 @@ pub struct Message {
     reply_to: u32
     member: str
     error: str
+    /// On a bus, the bus writes this, and a sender cannot choose it. Without a bus it proves nothing.
+    sender: str
     body: Vec<u8>
 }
 
@@ -162,7 +165,7 @@ pub fn take_message(mut inbox: std.bytes.Bytes) -> Option<Message> fails { Probl
     if whole > MOST { fail Problem.NotUnderstood { what: "a message of ${whole} bytes" } }
     if inbox.len() < whole { return .None }
 
-    let message = Message { kind: inbox.byte(1), reply_to: 0, member: "", error: "", body: inbox.view_range(body_at, whole).to_vec() }
+    let message = Message { kind: inbox.byte(1), reply_to: 0, member: "", error: "", sender: "", body: inbox.view_range(body_at, whole).to_vec() }
     let fields = std.bytes.Reader.new(inbox.view_range(0, FIXED_PART + fields_len))
     let _ = fields.skip(FIXED_PART)
     while !fields.is_empty() { read_field(mut fields, mut message)? }
@@ -179,7 +182,12 @@ fn read_field(mut from: std.bytes.Reader, mut message: Message) fails { Problem 
     match letters {
         "s" | "o" => {
             let text = take_text(mut from)?
-            if field == MEMBER { message.member = text } else if field == ERROR_NAME { message.error = text }
+            match field {
+                MEMBER => message.member = text,
+                ERROR_NAME => message.error = text,
+                SENDER => message.sender = text,
+                _ => {},
+            }
         }
         "g" => { let _ = take_signature(mut from)? }
         "u" => {
@@ -215,4 +223,17 @@ fn take_letters(mut from: std.bytes.Reader, length: u64) -> str fails { Problem 
     let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail Problem.NotUnderstood { what: "a text that is not UTF-8" } }
     let _ = from.skip(1) ?? fail cut_short()       // the zero at its end
     text
+}
+
+/// A job that systemd says has ended: its name, and how. `.None` for every other message, and for one
+/// that `systemd` did not send. On the bus, any user can send a signal with this name to anyone.
+/// An empty `systemd` means its own socket, where nobody else can speak.
+pub fn ended_job(came: Message, systemd: str) -> Option<(str, str)> fails { Problem } {
+    if came.kind != SIGNAL || came.member != "JobRemoved" { return .None }
+    if !systemd.is_empty() && came.sender != systemd { return .None }
+    let body = std.bytes.Reader.new(came.body)
+    let _ = take_number(mut body)?
+    let job = take_text(mut body)?
+    let _unit = take_text(mut body)?
+    .Some((job, take_text(mut body)?))
 }

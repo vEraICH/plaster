@@ -5,7 +5,7 @@
 #     blood build -o /tmp/asksystemd
 #     $LAB/vmrun "$PWD" 'bash trials.sh /tmp/asksystemd'
 [ "$(hostname)" = throwaway-vm ] || { echo "only in the throwaway machine" >&2; exit 2; }
-ask=$1 CG=/sys/fs/cgroup/system.slice
+ask=$1 here=$PWD CG=/sys/fs/cgroup/system.slice
 mkdir -p /tmp/work && cd /tmp/work || exit 1
 title() { echo; echo "== $*"; }
 state() { systemctl show -p ActiveState,Result "$1" | paste -sd' '; }
@@ -24,25 +24,41 @@ sleep 1; kill $monitor
 jq -c 'select(.type == "method_call" and .sender != ":1.0" and (.destination // "" | test("freedesktop"))) | [.member, .payload.type, .payload.data]' monitor
 
 title "an answer that comes one byte at a time"
-cat > slow.py <<'P'
-import os, socket, threading
-here = socket.socket(socket.AF_UNIX); here.bind("slow"); here.listen()
-near, _ = here.accept()
-far = socket.socket(socket.AF_UNIX); far.connect("/run/dbus/system_bus_socket")
-def up():
-    while data := near.recv(4096): far.sendall(data)
-    os._exit(0)
-threading.Thread(target=up).start()
-pieces = 0
-while data := far.recv(1): near.sendall(data)
-P
-python3 slow.py & sleep 2
+python3 "$here/between.py" slow & sleep 2
 "$ask" run --socket slow system.slice:docker:slow /bin/echo "the program ran"
 
 title "a socket that never answers"
 python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind("silent"); s.listen(); time.sleep(60)' & silent=$!; sleep 1
 before=$SECONDS; "$ask" run --socket silent system.slice:docker:three /bin/echo "MUST NOT RUN"; echo "after $((SECONDS - before)) seconds"
 kill $silent
+
+title "a socket whose waiting line is full"
+python3 -c 'import socket, time
+s = socket.socket(socket.AF_UNIX); s.bind("full"); s.listen(0); waiting = [socket.socket(socket.AF_UNIX) for _ in range(3)]
+for one in waiting: one.setblocking(False); one.connect_ex("full")
+time.sleep(60)' & full=$!; sleep 1
+before=$SECONDS; timeout 30 "$ask" run --socket full system.slice:docker:full /bin/echo "MUST NOT RUN"; echo "after $((SECONDS - before)) seconds"
+kill $full
+
+title "an ordinary user says that the job has ended"
+python3 "$here/between.py" hold & sleep 1
+"$ask" run --socket hold system.slice:docker:forged /bin/echo "the program ran" & forged=$!; sleep 2
+# The newest connection is the example's. The next job has the number after the last one's.
+newest=$(busctl list --no-legend | grep -o '^:1[.][0-9]*' | sort -t. -k2n | tail -2 | head -1)
+/bin/sleep 1 & last=$(busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit \
+    'ssa(sv)a(sa(sv))' docker-probe.scope replace 1 PIDs au 1 $! 0 | grep -o '[0-9]*"' | tr -d '"'); next=$((last + 1))
+busctl list --no-legend | grep "^$newest "
+for job in $(seq $next $((next + 9))); do
+    setpriv --reuid 65534 --clear-groups busctl emit --destination="$newest" /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+        JobRemoved uoss $job /org/freedesktop/systemd1/job/$job docker-forged.scope word-from-nobody || echo "could not send"
+done
+wait $forged
+
+title "the scope is made, but not around the child"
+/bin/sleep 100 & other=$!
+python3 "$here/between.py" another $other & sleep 1
+"$ask" run --socket another system.slice:docker:another /bin/echo "MUST NOT RUN"
+sleep 1; ls -d $CG/docker-another.scope 2>&1; state docker-another.scope; kill $other 2>/dev/null
 
 title "a name that is taken"
 "$ask" run system.slice:docker:four /bin/sleep 30 & sleep 2

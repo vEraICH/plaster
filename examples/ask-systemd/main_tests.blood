@@ -1,0 +1,16 @@
+namespace asksystemd
+
+test "the child must be in the scope itself" {
+    let place = place_of("system.slice:docker:one")?
+    assert is_inside("0::/system.slice/docker-one.scope\n", place)
+    for wrong in ["0::/system.slice/lab.service\n", "0::/system.slice\n", "0::/\n", "", "0::/docker-one.scope\n",
+        "0::/other.slice/docker-one.scope\n", "0::/system.slice/docker-one.scope/inside\n", "0::/system.slice/docker-one.scope2\n"] {
+        assert !is_inside(wrong, place)
+    }
+}
+
+test "a slice inside a slice" {
+    assert folder_of(place_of("pla-ster-x.slice:docker:one")?) == "/pla.slice/pla-ster.slice/pla-ster-x.slice/docker-one.scope"
+    assert folder_of(place_of("-.slice:docker:one")?) == "/docker-one.scope"
+    assert folder_of(place_of(":docker:one")?) == "/system.slice/docker-one.scope"
+}
