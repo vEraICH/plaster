@@ -1,0 +1,15 @@
+/// `caps` limits which parts of the machine this package may use. `.Env` is its arguments, the
+/// environment variables and the hostname; plastermon reads only the arguments. `.Stdio` is
+/// standard input, output and error.
+///
+/// `test_caps` is for tests alone: one reads this file, to compare the version.
+Package {
+    name: "plastermon"
+    version: "0.1.0"
+    entry: "plastermon.main"
+    caps: [.Env, .Stdio]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "protocol", caps: [] }
+    ]
+}

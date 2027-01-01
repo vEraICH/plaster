@@ -1,0 +1,7 @@
+namespace plastermon
+
+// Nothing in plastermon uses `protocol` yet. This proves that it can.
+test "plastermon can read a pending item written by the protocol package" {
+    let item = protocol.Pending { id: 7, container: "web-api", action: "connect", target: "10.0.0.5:5432" }
+    assert std.json.decode<protocol.Pending>(std.json.encode(item))? == item
+}

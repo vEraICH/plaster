@@ -65,7 +65,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster has three commands, `--version`, `probe` and `run`. Install Blood once, naming the version:
+Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster has three commands, `--version`, `probe` and `run`. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -80,6 +80,8 @@ blood check && blood lint && blood test
 blood build plaster.main -o ./plaster-bin
 ./plaster-bin --version
 ./plaster-bin probe
+blood build plastermon.main -o ./plastermon-bin
+./plastermon-bin --version
 ```
 
 `run` starts the program in a bundle, which is a folder with a `config.json` and a root folder. It needs root and Linux 5.9 or newer. This builds a small test bundle and runs it:
