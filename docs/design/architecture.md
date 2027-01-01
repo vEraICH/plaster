@@ -151,7 +151,8 @@ Nothing runs on a timer. The screen never touches the socket, so a slow or dead 
 | Transport | A Unix socket on the same machine, created for its owner only | Tried |
 | Who is connected | The kernel reports the user at the other end. plaster records who gave each answer | Reading it was tried. Refusing on it was not |
 | Direction | Both. plastermon sends requests and gets replies. plaster also sends notices that expect no reply | Tried. [Decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md) |
-| Message names | `pending.list`, `pending.answer`, `pending.changed` in the sketch | Not decided |
+| Message names | `pending.list`, `pending.answer`, `pending.changed` | Decided, and in the `protocol` package |
+| Changing a message | A field may be added. A field is never removed or renamed | Decided |
 
 The message shapes, the framing and the rule-file reader live in the shared package, so plaster and plastermon cannot drift apart.
 
@@ -209,7 +210,7 @@ Each version ends with something a person can run.
 Answered since version 3:
 
 - `execve`'s argument list can be built in Blood. No C is needed.
-- The protocol's shape is known and has run. Only the message names are open.
+- The protocol's shape is known and has run, and its message names are decided.
 - A rule's keys and patterns are decided ([decision 13](../decisions/0013-rule-keys-and-patterns.md)).
 
 Still open:
@@ -219,7 +220,7 @@ Still open:
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?
 - How a container is matched to its project's rules, and whether rules travel inside the image.
-- The names of the protocol's messages; what plastermon does when plaster goes away and comes back; more than one plastermon at once.
+- What plastermon does when plaster goes away and comes back; more than one plastermon at once.
 - Whether plaster refuses a connection to its socket from another user, or only records who it was.
 - Which TLS does plaster use to reach a remote collector?
 - How does plaster behave on ARM Linux, where Blood is less tested?
