@@ -251,18 +251,25 @@ priv fn make_bundle() -> str needs { plaster.kernel.Kernel, std.sys.Env, std.sys
     bundle
 }
 
-/// Runs in a forked child: runs the bundle in a mount namespace of the test's own, so that a mistake
-/// cannot change the machine. Answers what `run` did, or 254 with a line that says why when the
-/// mounts there are not as they were before.
-priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+/// The kinds of namespace, as `/proc/self/ns` names them.
+priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
+
+/// Runs in a forked child: runs the bundle with mounts and a hostname of the test's own, so that a
+/// mistake cannot change the machine's. Answers what `run` did, or 254 with a line that says why when
+/// either is not as it was before.
+priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.set_apart()?
-        // This is the namespace plaster is started in, so it is the one to compare the program's with.
-        std.sys.write_text("${bundle}/started-in", std.sys.Fs.read_link("/proc/self/ns/mnt")?)?
+        plaster.kernel.Kernel.unshare(plaster.kernel.NEW_HOSTNAME)?
+        // The namespaces plaster is started in, written as the program writes its own.
+        let started_in = ""
+        for kind in KINDS { started_in.push("namespace: ${std.sys.Fs.read_link("/proc/self/ns/${kind}")?}\n") }
+        std.sys.write_text("${bundle}/started-in", started_in)?
+        let hostname = std.sys.Env.hostname()?
         let mounts = std.sys.Fs.read_text("/proc/self/mountinfo")?
         let code = run(bundle)
-        if std.sys.Fs.read_text("/proc/self/mountinfo")? == mounts { return code }
-        std.sys.Stdio.eprintln("the mounts where plaster was started have changed")
+        if std.sys.Fs.read_text("/proc/self/mountinfo")? == mounts && std.sys.Env.hostname()? == hostname { return code }
+        std.sys.Stdio.eprintln("the mounts or the hostname where plaster was started have changed")
     } catch {
         std.os.Errno { code } => std.sys.Stdio.eprintln("the test could not set itself apart: error ${code}"),
         std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("the test cannot use ${path}: ${kind}"),
@@ -273,7 +280,7 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, 
 
 /// Runs the bundle with each `(old, new)` text of its `config.json` replaced, and answers the exit
 /// status. It runs in a child, because creating a process namespace changes the process that asks.
-priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let file = "${bundle}/config.json"
     let original = std.sys.Fs.read_text(file)?
     let config = original.clone()
@@ -292,10 +299,18 @@ priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster
     }
 }
 
-/// Checks that the program had a mount namespace that is not the one plaster was started in.
-priv fn assert_own_mounts(bundle: str, report: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    assert report.contains("namespace: mnt:[")
-    assert !report.contains("namespace: ${std.sys.Fs.read_text("${bundle}/started-in")?}\n")
+/// The kinds of namespace the program in `report` shared with plaster.
+priv fn shared_kinds(bundle: str, report: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let started_in = std.sys.Fs.read_text("${bundle}/started-in")?
+    let shared: Vec<str> = []
+    for kind in KINDS {
+        assert started_in.contains("namespace: ${kind}:[")
+        assert report.contains("namespace: ${kind}:[")
+        for line in started_in.lines() {
+            if line.starts_with("namespace: ${kind}:") && report.contains("${line}\n") { shared.push(kind.clone()) }
+        }
+    }
+    shared
 }
 
 /// The signals this process ignores (`SigIgn`) or blocks (`SigBlk`), as the kernel writes them.
@@ -346,12 +361,7 @@ test "the bundle's program is alone inside, and nothing is left behind" {
         assert absent.is_empty()
         let env = lines.filter { line => line.starts_with("env: ") }
         assert env == ["env: PATH=/sbin:/bin", "env: GREETING=hello there"]
-        assert_own_mounts(bundle, report)?
-        // The test shares the others with plaster, and they are the host's.
-        for kind in ["pid", "net", "ipc", "uts"] {
-            assert report.contains("namespace: ${kind}:[")
-            assert !report.contains("namespace: ${std.sys.Fs.read_link("/proc/self/ns/${kind}")?}\n")
-        }
+        assert shared_kinds(bundle, report)?.is_empty()
         std.sys.Fs.remove_tree(bundle)?
     }
 }
@@ -372,10 +382,7 @@ test "a namespace the file leaves out is shared, and the signal of a crash is pa
         ]
         assert run_changed(bundle, changes)? == 139
         let report = std.sys.Fs.read_text("${bundle}/rootfs/report")?
-        for kind in ["net", "ipc", "uts"] {
-            assert report.contains("namespace: ${std.sys.Fs.read_link("/proc/self/ns/${kind}")?}\n")
-        }
-        assert_own_mounts(bundle, report)?
+        assert shared_kinds(bundle, report)? == ["net", "ipc", "uts"]
         std.sys.Fs.remove_tree(bundle)?
     }
 }
