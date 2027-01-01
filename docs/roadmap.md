@@ -12,8 +12,8 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 | **0.0.2** | It works on ARM | The same, checked on the Linux virtual machine of an ARM Mac, with any fixes that brings |
 | **0.0.3** | The commands Docker uses | `create`, `start`, `kill` and `delete`, called the way a real Docker engine calls them, and plaster remembers each container between calls. `state` too, which the specification asks for and Docker never called |
 | **0.0.4** | A real image starts | What the two recorded images need before they start at all: the `cgroup` and `time` namespaces, the ten mounts, the devices in `/dev`, the cgroup, and the terminal |
-| **0.0.5** | A real image is held | What keeps a container from harming its host: the reduced capabilities, the masked and read-only paths, and the two filters, for system calls and for devices, as far as the research for them allows |
-| **0.1.0** | **Docker can call plaster** | `docker run --runtime=plaster` starts a small real image and a shell in it, on x86-64 and on ARM. The README says what it does not hold yet. There is no watching |
+| **0.0.5** | A real image is held | What keeps a container from harming its host, as far as 0.1.0 needs it: the reduced capabilities, and the masked and read-only paths. plaster says at every run which guard it did not apply |
+| **0.1.0** | **Docker can call plaster** | `docker run --runtime=plaster` starts a small real image and a shell in it, on x86-64 and on ARM, with Docker's direct cgroup driver. The README says at the top what it does not hold yet: the system call filter, the device filter, and the systemd cgroup driver. There is no watching |
 | 0.1.x | No new functions | Fixes, hardening, tests and docs |
 | **0.2.0** | plaster observes, and plastermon shows it | plaster records what a container did, report only, and offers it on a local socket. plastermon connects and shows it live. No asking and no rules |
 | 0.2.x | No new functions | Fixes, hardening, tests and docs |
@@ -31,7 +31,7 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 - **0.1.0 is the first version that "works".** The owner's test: Docker can call it. If Docker cannot, nobody can use it.
 - **One version for the whole repository.** plaster, plastermon and the `protocol` package share it, because they must match each other.
 - **The number in the code is the version being built.** A tag marks the day it is released.
-- **A release is a merge into `main`, with a tag, after the owner has approved it.** There is none before 0.1.0. Only the owner can release. The steps are in [how a version is released](release.md).
+- **A release is a merge into `main`, with a tag, after the owner has approved it.** There is none before 0.1.0, but each 0.0.x version is marked with a tag and offered to `main` in a pull request the owner merges. Only the owner can release. The steps are in [how a version is released](release.md).
 - **From 0.1.0 on, a patch version adds no functions.** Before 0.1.0, each 0.0.x is a building step and does add functions.
 - **Each version has questions to answer first.** They are issues labelled `kind:research`, in the milestone of the version they protect. A research issue is done when it has a runnable example, its own trial record, and a report. See [Research that runs code](README.md).
 - **Issues for a later version are written when the one before it is nearly done.** Written earlier, they go out of date.
@@ -50,11 +50,11 @@ Until 0.0.5, a program started by plaster cannot see the host's files, but it is
 
 0.0.5. What Docker really sends to a runtime has been recorded, in [this report](reports/2027-01-what-docker-sends.md), and it showed that the old 0.0.4 was two steps: starting a real image, and holding it. So 0.0.4 was split on 1 January 2027, as this page said it might be.
 
-Two parts of 0.0.5 are large and unproven from Blood:
+Two guards are large and unproven from Blood, and 0.1.0 does not wait for them ([decision 16](decisions/0016-what-0-1-0-holds-and-what-it-says-it-does-not.md)):
 
-- **The system call filter.** Docker asks for 371 named calls to be allowed, some depending on their arguments. It must be compiled into a filter and installed.
-- **The device filter.** On current Linux it is a small eBPF program. [Decision 5](decisions/0005-watch-with-fanotify-and-seccomp-notification.md) avoided eBPF for watching. This is a different use, and is judged on its own.
+- **The system call filter.** Docker asks for 371 named calls to be allowed, some depending on their arguments. Research: issue #101.
+- **The device filter.** On current Linux it is a small eBPF program. Research: issue #102.
 
-Each gets a research issue first. Whether 0.1.0 waits for both is the owner's choice, and is open. Until they exist, plaster says plainly, each time, that they are not applied.
+They come in 0.1.x or 0.2.0, sized by that research. Until then plaster says at every run that they are not applied.
 
-Also open: ordinary servers run Docker with the systemd cgroup driver. plaster supports it, or says that it needs the other driver.
+**The systemd cgroup driver** is what ordinary servers use. plaster builds the direct way first and refuses the systemd way by name. The systemd way is a step of its own, after its research (issue #114).

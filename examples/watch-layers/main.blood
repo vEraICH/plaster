@@ -1,0 +1,374 @@
+/// One file watch, set where you say, in the way you say. It prints what the kernel reports.
+///
+/// The scripts beside this file start several of these on one container at the same time, each on
+/// a different place, and compare what each of them was told.
+///
+///     layerwatch <name> <how> <what> <path> <root> [word]
+///
+///     name   put in front of every line, to tell two watches apart
+///     how    report: the app never waits.  late: the same, but read only when told to stop.
+///            ask: the app waits for the answer. A path with `word` in it is refused
+///     what   where to watch. With <path> a path: `folder` the files directly in it, `mount` the
+///            mount it is on, `filesystem` the whole file system it is on.
+///            With <path> the number of a container's first process: `mounts` every mount inside,
+///            `both` the same and the whole file system of the root folder, `filesystems` the whole
+///            file system behind every mount inside
+///     root   the container's root folder, as the host sees it
+///
+/// It stops when the file STOP appears.
+namespace layerwatch
+
+const STOP: str = "/run/layer-watch/stop"
+const UNKNOWN: str = "?"                           // a path the kernel could not give
+
+// Numbers from the Linux header `linux/fanotify.h`. Each is named so the code below reads as words.
+const REPORT_ONLY: u32 = 3                         // FAN_CLASS_NOTIF | FAN_CLOEXEC | FAN_NONBLOCK
+const ASK_FIRST: u32 = 7                           // the same with FAN_CLASS_CONTENT
+const WATCH_FOLDER: u32 = 1                        // FAN_MARK_ADD
+const WATCH_MOUNT: u32 = 17                        // FAN_MARK_ADD | FAN_MARK_MOUNT
+const WATCH_FILE_SYSTEM: u32 = 257                 // FAN_MARK_ADD | FAN_MARK_FILESYSTEM
+const OPENED: u64 = 0x20                           // FAN_OPEN
+const RAN: u64 = 0x1000                            // FAN_OPEN_EXEC
+const LOST: u64 = 0x4000                           // FAN_Q_OVERFLOW
+const MAY_OPEN: u64 = 0x10000                      // FAN_OPEN_PERM
+const MAY_RUN: u64 = 0x40000                       // FAN_OPEN_EXEC_PERM
+const FILES_IN_THE_FOLDER: u64 = 0x8000000         // FAN_EVENT_ON_CHILD
+const ALLOW: u32 = 1                               // FAN_ALLOW
+const REFUSE: u32 = 2                              // FAN_DENY
+const NO_FOLDER: i32 = -100                        // AT_FDCWD
+const SOMETHING_TO_READ: i16 = 1                   // POLLIN
+const EVENT_BYTES: u64 = 24
+const ANSWER_BYTES: u64 = 8
+const OPENAT2: i64 = 437                           // the call's number, on x86-64 and on ARM
+const POINT_AT_IT: u64 = 0x200000                  // O_PATH: hold the place without opening the file
+const NOT_FOR_CHILDREN: u64 = 0x80000              // O_CLOEXEC
+const STAY_INSIDE: u64 = 0x10                      // RESOLVE_IN_ROOT: the given folder is "/"
+const FOLLOW_NO_LINK: u64 = 0x4                    // RESOLVE_NO_SYMLINKS
+const HOW_BYTES: u64 = 24
+
+/// One report or question from the kernel: `struct fanotify_event_metadata`.
+@repr(C) @derive(Copy)
+struct Event {
+    event_len: u32
+    vers: u8
+    reserved: u8
+    metadata_len: u16
+    mask: u64
+    fd: i32
+    pid: i32
+}
+
+/// The answer to a question: `struct fanotify_response`.
+@repr(C) @derive(Copy)
+struct Answer {
+    fd: i32
+    response: u32
+}
+
+/// What to wait for: `struct pollfd`.
+@repr(C) @derive(Copy)
+struct Waiting {
+    fd: i32
+    events: i16
+    revents: i16
+}
+
+/// How to open something: `struct open_how`.
+@repr(C) @derive(Copy)
+struct How {
+    flags: u64
+    mode: u64
+    resolve: u64
+}
+
+extern service Kernel {
+    /// libc has no `openat2`, so it goes through the general `syscall` door.
+    fn openat2(number: i64, ...folder: i32, path: std.ffi.CStr, how: How, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn fanotify_init(flags: u32, event_flags: u32) -> i32 fails { std.os.Errno } = "fanotify_init"
+    fn fanotify_mark(fd: i32, flags: u32, mask: u64, folder: i32, path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "fanotify_mark"
+    fn poll(mut on: Waiting, count: u64, milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn read_event(fd: i32, mut event: Event, count: u64) -> i64 fails { std.os.Errno } = "read"
+    fn write_answer(fd: i32, answer: Answer, count: u64) -> i64 fails { std.os.Errno } = "write"
+    fn readlink(path: std.ffi.CStr, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+/// Where to watch. The first three take a path, the others the number of a process.
+@derive(Copy, std.Eq)
+enum Where { Folder, Mount, FileSystem, Mounts, Both, FileSystems }
+
+/// What the command line asked for.
+struct Plan {
+    name: str
+    ask: bool
+    late: bool
+    place: Where
+    path: str
+    root: str
+    word: str
+}
+
+/// Through which set of mounts the file was opened. The kernel writes the path as the opener's own
+/// mounts give it. It does not say who the opener is: `docker cp` also comes through the
+/// container's root folder, so its paths look like the app's.
+@derive(Copy, std.Eq)
+enum View {
+    /// The container's root folder was the opener's root. The path is already the app's own.
+    Inside
+    /// The host's folder is in front: the opener saw the container's files from the host.
+    Outside
+}
+
+/// Pure: the path as the app knows it, and through which mounts it was opened.
+fn as_the_app_sees_it(root: str, reported: str) -> (str, View) {
+    if reported == root { return ("/", .Outside) }
+    if reported.starts_with("${root}/") { return (reported[root.len()..reported.len()].clone(), .Outside) }
+    (reported.clone(), .Inside)
+}
+
+/// Pure: the rule. A path with the refused word in it may not be opened, nor one that is not known.
+fn allowed(path: str, word: str) -> bool {
+    word.is_empty() || (path != UNKNOWN && !path.contains(word))
+}
+
+/// Pure: what the kernel says happened.
+fn what_happened(mask: u64) -> str {
+    if (mask & RAN) != 0 { return "ran" }
+    if (mask & OPENED) != 0 { return "opened" }
+    if (mask & MAY_RUN) != 0 { return "may run" }
+    if (mask & MAY_OPEN) != 0 { return "may open" }
+    "?"
+}
+
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+/// The path of a file the kernel opened for us, worked out by the kernel at this moment.
+/// A path of more than 4096 bytes cannot be given this way, and the app chooses how long it is.
+fn path_of(fd: i32) -> str needs { Kernel } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let buf: Vec<u8> = Vec.filled(4096, 0)
+        let link = std.ffi.CStr.from_str("/proc/self/fd/${fd}")?
+        let n = Kernel.readlink(link, mut buf) catch { std.os.Errno { .. } => return UNKNOWN }
+        as_text(buf[0..n.to_u64()])
+    }
+}
+
+/// The name of the program that did it. A program that has ended has no name any more.
+fn name_of(pid: i32) -> str needs { std.sys.Fs } {
+    let name = std.sys.Fs.read("/proc/${pid}/comm") catch { std.sys.IoError { .. } => return "already gone" }
+    as_text(name[0..name.len() - 1])
+}
+
+/// Reads everything that waits now, prints it, and answers it if it is a question.
+fn read_all(watch: i32, plan: Plan) needs { Kernel, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let event = Event { event_len: 0, vers: 0, reserved: 0, metadata_len: 0, mask: 0, fd: 0, pid: 0 }
+    loop {
+        // The watch was opened "don't wait", so an empty queue is a failure, and we stop. Any other
+        // failure is a report the kernel could not give us, and that must not pass in silence.
+        let got = Kernel.read_event(watch, mut event, EVENT_BYTES) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EAGAIN { break }
+                let why = std.os.Errno { code }
+                say("${plan.name}: A REPORT WAS LOST: ${why.message()}")?
+                continue
+            }
+        }
+        if got < EVENT_BYTES.to_i64() { break }
+        if (event.mask & LOST) != 0 {
+            say("${plan.name}: THE QUEUE WAS FULL. Reports were lost")?
+            continue
+        }
+        if event.fd < 0 {
+            say("${plan.name}: A REPORT CAME WITHOUT A FILE")?
+            continue
+        }
+        let reported = path_of(event.fd)?
+        let (path, view) = as_the_app_sees_it(plan.root, reported)
+        let from = if view == View.Outside { " [from the host: ${reported}]" } else { "" }
+        let verdict = ""
+        if plan.ask {
+            let ok = allowed(path, plan.word)
+            verdict = if ok { " -> allow" } else { " -> REFUSE" }
+            let answer = Answer { fd: event.fd, response: if ok { ALLOW } else { REFUSE } }
+            let taken = Kernel.write_answer(watch, answer, ANSWER_BYTES) catch { std.os.Errno { .. } => 0i64 }
+            if taken == 0 { say("${plan.name}: THE ANSWER FOR ${path} WAS NOT TAKEN")? }
+        }
+        // Said after the answer, so that the app waits no longer than it must.
+        say("${plan.name}: ${what_happened(event.mask)} ${path}${verdict} (${name_of(event.pid)})${from}")?
+        // The kernel gave us our own descriptor for the file. It must be closed, or they pile up.
+        let _ = Kernel.close(event.fd)
+    }
+}
+
+/// Adds one place to the watch. The mask says what to report; `around` says on how much. A place
+/// that cannot be watched is named, and the others still are.
+fn watch_place(watch: i32, plan: Plan, around: u32, path: str, shown: str) needs { Kernel, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let mask = if plan.ask { MAY_OPEN | MAY_RUN } else { OPENED | RAN }
+    if around == WATCH_FOLDER { mask |= FILES_IN_THE_FOLDER }
+    provide { std.mem.Arena } {
+        let target = std.ffi.CStr.from_str(path)?
+        let _ = Kernel.fanotify_mark(watch, around, mask, NO_FOLDER, target) catch {
+            std.os.Errno { code } => {
+                let why = std.os.Errno { code }
+                say("${plan.name}: CANNOT WATCH ${shown}: ${why.message()}")?
+                return
+            }
+        }
+    }
+}
+
+/// The number of the mount an open descriptor is on, as the kernel's list writes it.
+fn mount_of(fd: i64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("/proc/self/fdinfo/${fd}")?.lines() {
+        if line.starts_with("mnt_id:") { return line[7..line.len()].trim() }
+    }
+    ""
+}
+
+/// Adds the mounts a container has now, seen by its first process.
+///
+/// A path is not used twice. Between reading the list and setting the watch, the same path could
+/// come to mean something else: a link, or another mount on top. And an ordinary open would follow
+/// an absolute link in the image to the HOST's folder of that name. So each place is opened first,
+/// with the container's root as the top and no link followed, and its mount number is compared with
+/// the one in the list. Then the watch is set on what is open, not on the path.
+fn watch_container(watch: i32, plan: Plan) needs { Kernel, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let hold = How { flags: POINT_AT_IT | NOT_FOR_CHILDREN, mode: 0, resolve: 0 }
+        let inside = Kernel.openat2(OPENAT2, NO_FOLDER, std.ffi.CStr.from_str("/proc/${plan.path}/root")?, hold, HOW_BYTES)?
+        hold.resolve = STAY_INSIDE | FOLLOW_NO_LINK
+        for mount in mounts_in(std.sys.Fs.read("/proc/${plan.path}/mountinfo")?) {
+            let shown = as_text(mount.path)
+            let path = std.ffi.CStr.from_bytes(mount.path)?
+            let place = Kernel.openat2(OPENAT2, inside.to_i32(), path, hold, HOW_BYTES) catch {
+                std.os.Errno { code } => {
+                    let why = std.os.Errno { code }
+                    say("${plan.name}: NOT WATCHED ${shown}: ${why.message()}")?
+                    continue
+                }
+            }
+            if mount_of(place)? != mount.id {
+                say("${plan.name}: NOT WATCHED ${shown}: another mount is in its place")?
+            } else {
+                let opened = "/proc/self/fd/${place}"
+                if plan.place != Where.FileSystems { watch_place(watch, plan, WATCH_MOUNT, opened, shown)? }
+                if plan.place == Where.FileSystems || (plan.place == Where.Both && shown == "/") {
+                    watch_place(watch, plan, WATCH_FILE_SYSTEM, opened, shown)?
+                }
+            }
+            let _ = Kernel.close(place.to_i32())
+        }
+        let _ = Kernel.close(inside.to_i32())
+    }
+}
+
+/// O_LARGEFILE: without it the kernel could not open a file above 2 GB for us. The kernel opens the
+/// file on our behalf here, so libc does not add the flag. Its value depends on the processor.
+fn large_files() -> u32 {
+    match std.os.host_arch_raw() {
+        .Some(.Aarch64) => 0x20000
+        _ => 0x8000
+    }
+}
+
+fn run(plan: Plan) needs { Kernel, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let watch = Kernel.fanotify_init(if plan.ask { ASK_FIRST } else { REPORT_ONLY }, large_files())?
+    // One watch can hold many places. All of their reports arrive in the same queue.
+    match plan.place {
+        .Folder => watch_place(watch, plan, WATCH_FOLDER, plan.path, plan.path)?
+        .Mount => watch_place(watch, plan, WATCH_MOUNT, plan.path, plan.path)?
+        .FileSystem => watch_place(watch, plan, WATCH_FILE_SYSTEM, plan.path, plan.path)?
+        .Mounts | .Both | .FileSystems => watch_container(watch, plan)?
+    }
+    say("${plan.name}: ready")?
+    let on = Waiting { fd: watch, events: SOMETHING_TO_READ, revents: 0 }
+    while !std.sys.Fs.exists(STOP)? {
+        // Waits for a report, or a fifth of a second, and then looks for STOP again. In the "late"
+        // way, `poll` returns at once when something waits, so it is given nothing to wait for.
+        let _ = Kernel.poll(mut on, if plan.late { 0 } else { 1 }, 200)?
+        if !plan.late { read_all(watch, plan)? }
+    }
+    read_all(watch, plan)?
+    let _ = Kernel.close(watch)
+}
+
+fn plan_from(words: Vec<str>) -> Option<Plan> {
+    if words.len() < 5 { return .None }
+    if !(words[1] == "report" || words[1] == "late" || words[1] == "ask") { return .None }
+    let place = match words[2] {
+        "folder" => Where.Folder
+        "mount" => Where.Mount
+        "filesystem" => Where.FileSystem
+        "mounts" => Where.Mounts
+        "both" => Where.Both
+        "filesystems" => Where.FileSystems
+        _ => return .None
+    }
+    .Some(Plan {
+        name: words[0].clone(),
+        ask: words[1] == "ask",
+        late: words[1] == "late",
+        place: place,
+        path: words[3].clone(),
+        root: words[4].clone(),
+        word: if words.len() > 5 { words[5].clone() } else { "" },
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Kernel } {
+        let .Some(plan) = plan_from(std.os.args()) else {
+            std.sys.Stdio.eprintln("usage: layerwatch <name> report|late|ask folder|mount|filesystem|mounts|both|filesystems <path or process number> <root> [word]")
+            return 2
+        }
+        run(plan) catch {
+            std.os.Errno { code } => {
+                let why = std.os.Errno { code }
+                std.sys.Stdio.eprintln("${plan.name}: stopped: ${why.message()}")
+                return 1
+            }
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("${plan.name}: stopped: something could not be read or written")
+                return 1
+            }
+        }
+        0
+    }
+}
+
+test "a path from inside is already the app's own" {
+    let (path, view) = as_the_app_sees_it("/var/lib/docker/x", "/etc/hosts")
+    assert path == "/etc/hosts"
+    assert view == View.Inside
+}
+
+test "a path from outside loses the host's folder" {
+    let (path, view) = as_the_app_sees_it("/var/lib/docker/x", "/var/lib/docker/x/etc/passwd")
+    assert path == "/etc/passwd"
+    assert view == View.Outside
+    let (root, _) = as_the_app_sees_it("/var/lib/docker/x", "/var/lib/docker/x")
+    assert root == "/"
+    let (other, _) = as_the_app_sees_it("/var/lib/docker/x", "/var/lib/docker/xy/etc")
+    assert other == "/var/lib/docker/xy/etc"
+}
+
+test "only a path with the word in it is refused" {
+    assert !allowed("/data/refuse-read", "refuse")
+    assert allowed("/data/from-image", "refuse")
+    assert allowed("/data/refuse-read", "")
+    assert !allowed(UNKNOWN, "refuse")
+}
+
+test "running is told apart from opening" {
+    assert what_happened(OPENED | RAN) == "ran"
+    assert what_happened(OPENED) == "opened"
+    assert what_happened(MAY_RUN) == "may run"
+}
+
+test "a word it does not know is refused, not guessed" {
+    assert plan_from(["a", "report", "mounts", "1", "/"]).is_some()
+    assert plan_from(["a", "aks", "mounts", "1", "/"]).is_none()
+    assert plan_from(["a", "ask", "mnts", "1", "/"]).is_none()
+}

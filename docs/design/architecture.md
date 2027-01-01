@@ -216,7 +216,7 @@ Answered since version 3:
 Still open:
 
 - Does the watcher survive under the engine's helper process as expected?
-- Do the two watching mechanisms behave the same on a real container, whose root folder Docker builds from layers, and on ARM?
+- Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?
 - How a container is matched to its project's rules, and whether rules travel inside the image.
