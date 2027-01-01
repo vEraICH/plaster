@@ -16,7 +16,7 @@ Version 0.0.1 is meant to give the same result as `runc` on a test bundle. `runc
 2. A program that signals its own process group, as `kill 0` in a script does, kills processes on the host: [#105](https://github.com/vEraICH/plaster/issues/105).
 3. The program keeps the groups of whoever started plaster, although the file says group 0: [#109](https://github.com/vEraICH/plaster/issues/109).
 
-[#107](https://github.com/vEraICH/plaster/issues/107) fixes all three.
+[#107](https://github.com/vEraICH/plaster/issues/107) has fixed all three since. The tables below show plaster before that.
 
 On this machine plaster took about a seventh of `runc`'s time. It also does much less.
 
@@ -161,7 +161,7 @@ So `runc` does not always stop the program either. The program is process 1 of i
 
 ## The two questions from pull request 66
 
-**A `rootfs` that is a link out of the bundle.** `runc` refuses it, and any other link there, even to a folder in the same bundle. plaster follows it and says nothing. The architect has decided that plaster will refuse it too: #107.
+**A `rootfs` that is a link out of the bundle.** `runc` refuses it, and any other link there, even to a folder in the same bundle. plaster follows it and says nothing. Since #107 plaster refuses it too.
 
 **The host's path in `/proc/self/mountinfo`.** Both show it, in the same way. The line for `/` names the root folder's path inside its file system: `/plaster/rootfs` and `/runc/rootfs` here, where the bundles were in a file system of their own. plaster shows no more than `runc` does.
 
@@ -179,9 +179,9 @@ There are 25. Three are defects, and 22 are expected for now. "Expected" means t
 | 6 | Capabilities, `noNewPrivileges`, limits, read-only root, masked and read-only paths are not applied | Expected: since #63 plaster warns. Capabilities and the paths are 0.0.5. The read-only root, limits and `noNewPrivileges` have no issue yet that applies them |
 | 7 | `lo` is down, so a program cannot talk to itself on 127.0.0.1 | Expected: #9 says an empty network namespace is correct for now. The architect put it in 0.0.4 |
 | 8 | No cgroup of its own | Expected: 0.0.4 |
-| 9 | The program is in the host's session and process group, and keeps the caller's terminal | **Defect**: [#105](https://github.com/vEraICH/plaster/issues/105). An ordinary script can kill host processes by accident. #107 fixes it |
-| 10 | A signal that ends plaster leaves the program running | **Defect**: [#104](https://github.com/vEraICH/plaster/issues/104). `runc` passes the signal on and keeps waiting. For `KILL` the two are the same. #107 fixes it |
-| 11 | The caller's group and extra groups pass to the program | **Defect**: [#109](https://github.com/vEraICH/plaster/issues/109). The file says group 0, and plaster itself refuses a file that says any other. Yet the program runs with another. #107 fixes it |
+| 9 | The program is in the host's session and process group, and keeps the caller's terminal | **Defect**: [#105](https://github.com/vEraICH/plaster/issues/105). An ordinary script can kill host processes by accident. #107 fixed it |
+| 10 | A signal that ends plaster leaves the program running | **Defect**: [#104](https://github.com/vEraICH/plaster/issues/104). `runc` passes the signal on and keeps waiting. For `KILL` the two were the same. #107 fixed it, and now plaster's program ends with a `KILL` of plaster too, unless it changed its user |
+| 11 | The caller's group and extra groups pass to the program | **Defect**: [#109](https://github.com/vEraICH/plaster/issues/109). The file says group 0, and plaster itself refuses a file that says any other. Yet the program runs with another. #107 fixed it |
 | 12 | Ignored and blocked signals and the `umask` pass from the caller to the program | Expected: the architect put both in 0.0.3, where `create` decides in full what a program inherits |
 | 13 | The allowed processors and the session keyring pass from the caller to the program | Expected: neither is in the file. They belong to the same decision in 0.0.3. No issue names them yet |
 | 14 | A name that is twice in `process.env` is passed on twice, and the first `PATH` is used | Expected until #107: #9 asks for exactly the environment in the file. But it can decide whether the program runs, so with #107 the last one wins, for the program and for plaster's own search |
@@ -197,7 +197,7 @@ There are 25. Three are defects, and 22 are expected for now. "Expected" means t
 | 24 | A namespace type listed twice, an environment entry with no name, and `PATH=.` are accepted | Expected: harmless here. No issue covers them |
 | 25 | An empty `hostname` empties the name | Expected: plaster does what the file says. No issue covers it |
 
-**The `runc spec` file.** `runc spec` looks at the machine it runs on. On cgroup version 2 it adds the `cgroup` namespace, and plaster refuses that file. The sample in the repository does not have it, and runs. The architect has decided to keep refusing it until 0.0.4, and #107 adds a sentence about it to the README.
+**The `runc spec` file.** `runc spec` looks at the machine it runs on. On cgroup version 2 it adds the `cgroup` namespace, and plaster refuses that file. The sample in the repository does not have it, and runs. The architect has decided to keep refusing it until 0.0.4, and the README says so.
 
 ## Times
 
