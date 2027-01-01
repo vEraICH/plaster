@@ -54,7 +54,6 @@ priv struct Flags { found: Vec<(str, str)>, next: u64 }
 /// twice, a flag after the id, and a value that begins with `-`, which may be a flag whose
 /// neighbour lost its value.
 fn parse(args: Vec<str>) -> Line fails { Wrong } {
-    if args.is_empty() { fail Wrong { reason: "no command was given" } }
     let before = read_flags(args, 0, "", [("--root", .Value), ("--log", .Value), ("--log-format", .Value), ("--systemd-cgroup", .Nothing)])?
     let globals = Globals {
         root: value_of(before, "--root") ?? DEFAULT_ROOT,

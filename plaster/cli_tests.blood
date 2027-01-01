@@ -81,6 +81,7 @@ test "a line that is not clear is refused, and the reason names the word" {
         (["Probe"], "unknown command \"Probe\""),
         (["version"], "unknown command \"version\""),
         (["--root", "/r", "checkpoint", "a"], "unknown command \"checkpoint\""),
+        (["\u{202e}a\u{7f}"], "unknown command \"\\u{202e}a\\x7f\""),
         (["--help"], "unknown flag \"--help\" before the command"),
         (["--debug=x", "probe"], "unknown flag \"--debug\" before the command"),
         (["-root", "/r", "probe"], "unknown flag \"-root\" before the command"),
