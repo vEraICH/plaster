@@ -18,8 +18,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`plastermon-sketch`](plastermon-sketch/) | The earlier pieces joined: a terminal screen fed by a service over a socket, with new questions arriving while it is open |
 | [`rule-patterns`](rule-patterns/) | Matches a rule against folders, kinds of file and ranges of network addresses, and counts how many questions patterns save |
 | [`container-in-blood`](container-in-blood/) | A whole container from Blood with no C: namespaces, its own root folder, a program started with arguments, and a report of the files it touched |
+| [`docker-recorder`](docker-recorder/) | A shell script that Docker calls instead of `runc`. It writes down every call and passes it on |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), and the last to [the container report](../docs/reports/2026-12-container-in-blood.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), and the last to [the Docker report](../docs/reports/2027-01-what-docker-sends.md).
 
 ## Running them
 
@@ -38,7 +39,7 @@ blood test      # the test at the bottom of main.blood
 blood run       # build and run
 ```
 
-None of the examples changes the machine. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
+None of the Blood examples changes the machine. `docker-recorder` does, and must be run on a machine you can throw away: see [its README](docker-recorder/README.md). Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
 
 The two programs in `watch-cost` are C, so they are built with the C compiler:
 
@@ -574,9 +575,31 @@ libc has no `pivot_root` function. Its `syscall` function reaches any kernel cal
 
 Read `run` and `become_the_app` top to bottom. The order is the lesson: start the watch, make new namespaces, fork, and then in the child make the mounts private, swap the root, set the hostname, and become the app.
 
+## The Docker recorder
+
+[`docker-recorder`](docker-recorder/) has no Blood in it. Read it to see what plaster's own commands will have to answer.
+
+When you type `docker run`, three programs work before your app starts. The Docker engine prepares a folder. A helper process, `containerd-shim-runc-v2`, is started to look after the container. The helper then runs the **runtime**, normally `runc`, several times: once to create the container, once to start it, and again to clean up. Each time it is an ordinary program with ordinary arguments:
+
+```
+runc --root <folder> --log <file> --log-format json create --bundle <folder> --pid-file <file> <container>
+```
+
+So a script can stand in its place. Docker is told where it is when the engine starts (`dockerd --add-runtime recorder=/run/recorder/recorder`), and is asked to use it with `docker run --runtime=recorder`.
+
+| To see | Look at |
+|---|---|
+| How a program finds out what it was given | The first lines of `recorder.sh`. Linux shows every process its own arguments, environment and open files under `/proc/<number>/`, and `$$` is the script's own number |
+| Why it must be quiet | Docker reads what a runtime prints. One stray line on standard error broke `docker top` while this was being written |
+| Why `create` and `exec` are passed straight on, while the others have their output copied | The app inherits what `create` and `exec` were given as input and output. Anything put in between would become part of the app's own output |
+| What Docker does when a runtime fails | The `fail-` and `linger` files in `try.sh` make the recorder misbehave on purpose |
+| What a real `config.json` looks like | `config-alpine-sh.json` |
+
+The lesson for plaster's Blood code: a runtime command is a short program that reads its arguments, does one thing, writes the files it was told to write, and exits with 0 or says why not. It says why in two places, the log file and standard error, because Docker reads the one for some commands and the other for others.
+
 ## When Blood is upgraded
 
-The examples are the upgrade guide. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
+The examples are the upgrade guide, except `docker-recorder`, which has no Blood in it. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
 
 For each example, on the new version:
 
