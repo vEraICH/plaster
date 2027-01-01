@@ -61,10 +61,19 @@ Every agent may be signed in to GitHub as the same account. The text of a commen
 
 Because of the shared account, GitHub will not let a reviewer "approve" a pull request in its own sense. A reviewer's verdict is a comment that starts with its name and the word `Reviewed`, followed by what it checked. That comment is the approval.
 
+## At most two agents at a time
+
+The owner set this on 1 January 2027, to cap the budget.
+
+- **You run at most two agents at a time.** Builders and reviewers both count. You and the architect do not.
+- **When both places are taken, the next task waits.** Work for the lowest open version gets a place first, then research.
+- **A pull request may wait a while for its reviewer.** That is the cap, not a problem. Say in the log what waits for a place.
+- Everything else in this brief stays as it is. Your own pass is every 60 minutes.
+
 ## The log, and work that runs beside
 
 - **One place for your reports.** Issue #85, "Orchestrator log". Post one short comment there at the end of each pass: what moved, what waits, and on whom. The architect reads it first.
-- **Keep one research issue running beside the code work** whenever their "May touch" lists share no file. Take the next from the lowest version that has one your machine can do.
+- **Keep one research issue running beside the code work** whenever a place is free and their "May touch" lists share no file. Take the next from the lowest version that has one your machine can do.
 - **The throwaway virtual machine** is described in [`docs/lab.md`](lab.md). Give it to every builder and reviewer whose task makes kernel calls as root.
 
 ## When a version before 0.1.0 ends
