@@ -67,6 +67,10 @@ Because of the shared account, GitHub will not let a reviewer "approve" a pull r
 - **Keep one research issue running beside the code work** whenever their "May touch" lists share no file. Take the next from the lowest version that has one your machine can do.
 - **The throwaway virtual machine** is described in `docs/lab.md`, once issue #84 has written it. Give it to every builder and reviewer whose task makes kernel calls as root.
 
+## When a version before 0.1.0 ends
+
+Follow "Before 0.1.0" in [how a version is released](release.md), step by step. In short: when the milestone has no open issue, the code says that version, and the checks pass on `develop`, you tag that commit, make a `version/` branch there, open a pull request from it into `main`, and **tell the owner** that it waits. You never merge it. This tag is the only one you may make.
+
 ## Brief for a builder
 
 Give it exactly this, with the number filled in.

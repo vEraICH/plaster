@@ -31,7 +31,7 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 - **0.1.0 is the first version that "works".** The owner's test: Docker can call it. If Docker cannot, nobody can use it.
 - **One version for the whole repository.** plaster, plastermon and the `protocol` package share it, because they must match each other.
 - **The number in the code is the version being built.** A tag marks the day it is released.
-- **A release is a merge into `main`, with a tag, after the owner has approved it.** There is none before 0.1.0. Only the owner can release. The steps are in [how a version is released](release.md).
+- **A release is a merge into `main`, with a tag, after the owner has approved it.** There is none before 0.1.0, but each 0.0.x version is marked with a tag and offered to `main` in a pull request the owner merges. Only the owner can release. The steps are in [how a version is released](release.md).
 - **From 0.1.0 on, a patch version adds no functions.** Before 0.1.0, each 0.0.x is a building step and does add functions.
 - **Each version has questions to answer first.** They are issues labelled `kind:research`, in the milestone of the version they protect. A research issue is done when it has a runnable example, its own trial record, and a report. See [Research that runs code](README.md).
 - **Issues for a later version are written when the one before it is nearly done.** Written earlier, they go out of date.
