@@ -112,7 +112,8 @@ fn describe(wanted: setting.Setting, program: [filter.Instruction]) needs { std.
     let native = this_processor()
     let (most, all) = (0u64, 0u64)
     for number in 0..500 {
-        let (_, steps) = filter.decide(program, native.mark, number.to_u32(), [])
+        // 40 is a kind of socket that Docker's list refuses, so that call walks past all its entries.
+        let (_, steps) = filter.decide(program, native.mark, number.to_u32(), [40])
         most = std.num.max(most, steps)
         all += steps
     }

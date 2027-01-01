@@ -64,13 +64,16 @@ pub struct Processor {
     pub first: u32
     /// Its column in `numbers.TABLE`.
     pub column: u64
+    /// Whether its calls use all 64 bits of an argument. The others use the low 32. A program can put
+    /// anything in the high ones, so for them the filter must not look there.
+    pub wide: bool
 }
 
-pub const X86_64: Processor = Processor { word: "SCMP_ARCH_X86_64", mark: 0xc000003e, first: 0, column: 1 }
-const X86: Processor = Processor { word: "SCMP_ARCH_X86", mark: 0x40000003, first: 0, column: 2 }
-const X32_ON_X86_64: Processor = Processor { word: "SCMP_ARCH_X32", mark: 0xc000003e, first: X32, column: 3 }
-pub const ARM_64: Processor = Processor { word: "SCMP_ARCH_AARCH64", mark: 0xc00000b7, first: 0, column: 4 }
-const ARM_32: Processor = Processor { word: "SCMP_ARCH_ARM", mark: 0x40000028, first: 0, column: 5 }
+pub const X86_64: Processor = Processor { word: "SCMP_ARCH_X86_64", mark: 0xc000003e, first: 0, column: 1, wide: true }
+const X86: Processor = Processor { word: "SCMP_ARCH_X86", mark: 0x40000003, first: 0, column: 2, wide: false }
+const X32_ON_X86_64: Processor = Processor { word: "SCMP_ARCH_X32", mark: 0xc000003e, first: X32, column: 3, wide: false }
+pub const ARM_64: Processor = Processor { word: "SCMP_ARCH_AARCH64", mark: 0xc00000b7, first: 0, column: 4, wide: true }
+const ARM_32: Processor = Processor { word: "SCMP_ARCH_ARM", mark: 0x40000028, first: 0, column: 5, wide: false }
 
 /// From this call number on, up to the next piece's, `block` decides.
 struct Piece {
@@ -105,7 +108,7 @@ const PASSED: u8 = 254                             // this condition holds: on t
 const FAILED: u8 = 255                             // it does not: past the end of the entry
 
 /// One condition. An argument has 64 bits and the register 32, so each half is looked at by itself.
-fn condition(wanted: syscallfilter.setting.Condition) -> Vec<Instruction> {
+fn condition(wanted: syscallfilter.setting.Condition, wide: bool) -> Vec<Instruction> {
     let at = AT_ARGUMENTS + 8 * wanted.index
     let by_bits = wanted.op == .MaskedEqual
     let value = if by_bits { wanted.value_two ?? 0 } else { wanted.value }
@@ -120,12 +123,15 @@ fn condition(wanted: syscallfilter.setting.Condition) -> Vec<Instruction> {
         .Less => (IS_GREATER, FAILED, 0, IS_AT_LEAST, FAILED, 0),
         .LessOrEqual => (IS_GREATER, FAILED, 0, IS_GREATER, FAILED, 0),
     }
-    let block: Vec<Instruction> = [step(LOAD, at + 4)]
-    if by_bits { block.push(step(KEEP_BITS, (wanted.value >> 32).to_u32())) }
-    block.push(Instruction { code: high_test, if_true: if_high, if_false: if_not_high, value: high })
-    if high_test == IS_GREATER {
-        let if_smaller = if if_high == PASSED { FAILED } else { PASSED }
-        block.push(Instruction { code: IS_EQUAL, if_true: 0, if_false: if_smaller, value: high })
+    let block: Vec<Instruction> = []
+    if wide {
+        block.push(step(LOAD, at + 4))
+        if by_bits { block.push(step(KEEP_BITS, (wanted.value >> 32).to_u32())) }
+        block.push(Instruction { code: high_test, if_true: if_high, if_false: if_not_high, value: high })
+        if high_test == IS_GREATER {
+            let if_smaller = if if_high == PASSED { FAILED } else { PASSED }
+            block.push(Instruction { code: IS_EQUAL, if_true: 0, if_false: if_smaller, value: high })
+        }
     }
     block.push(step(LOAD, at))
     if by_bits { block.push(step(KEEP_BITS, (wanted.value & 0xffffffff).to_u32())) }
@@ -147,9 +153,9 @@ fn land(mut block: Vec<Instruction>, place: u8) {
 
 /// One entry: if all conditions hold, `answer`. If one does not, go on after the block. This is the
 /// only kind of block that can be left at its end.
-fn entry_block(conditions: [syscallfilter.setting.Condition], answer: u32) -> Vec<Instruction> {
+fn entry_block(conditions: [syscallfilter.setting.Condition], answer: u32, wide: bool) -> Vec<Instruction> {
     let block: Vec<Instruction> = []
-    for one in conditions { block.append_move(condition(one)) }
+    for one in conditions { block.append_move(condition(one, wide)) }
     block.push(step(ANSWER, answer))
     land(mut block, FAILED)
     block
@@ -212,7 +218,7 @@ fn pieces_for(wanted: syscallfilter.setting.Setting, processor: Processor) -> Ve
             if settled.contains(number) { continue }
             let block = if conditions.is_empty() { [] } else { blocks.lookup(number) ?? [] }
             if conditions.is_empty() { let _ = settled.insert(number) }
-            block.append_move(entry_block(conditions, answer))
+            block.append_move(entry_block(conditions, answer, processor.wide))
             blocks.insert(number, block)
         }
     }
@@ -310,7 +316,7 @@ pub fn decide(program: [Instruction], mark: u32, number: u32, arguments: [u64]) 
     }
 }
 
-fn from_text(entries: str) -> syscallfilter.setting.Setting fails { std.json.Bad } {
+priv fn from_text(entries: str) -> syscallfilter.setting.Setting fails { std.json.Bad } {
     std.json.decode<syscallfilter.setting.Setting>("{\"defaultAction\": \"SCMP_ACT_ERRNO\", \"architectures\": [\"SCMP_ARCH_X86_64\", \"SCMP_ARCH_X86\"], \"syscalls\": [${entries}]}")?
 }
 
@@ -342,6 +348,14 @@ test "the same number is judged by the kind of processor" {
     // The same setting on ARM has other numbers.
     let (on_arm, _) = decide(build(from_text(entries)?, ARM_64)?, 0xc00000b7, 173, [])
     assert on_arm == ALLOW
+}
+
+test "for a 32-bit call the high half of an argument means nothing" {
+    let entries = "{\"names\": [\"socket\"], \"action\": \"SCMP_ACT_ALLOW\", \"args\": [{\"index\": 0, \"value\": 2, \"op\": \"SCMP_CMP_EQ\"}]}"
+    let program = build(from_text(entries)?, X86_64)?
+    let (on_32, _) = decide(program, 0x40000003, 359, [0x100000002])
+    let (on_64, _) = decide(program, 0xc000003e, 41, [0x100000002])
+    assert on_32 == ALLOW && on_64 == REFUSE | 1
 }
 
 test "a long way is jumped over" {
