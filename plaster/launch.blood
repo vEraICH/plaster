@@ -20,9 +20,9 @@ priv const PASSED_ON: [i32; 6] = [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, 
 /// Runs the program that `config.json` in the folder `bundle` names, and answers its exit status.
 /// Anything else is said on standard error, and the answer is 127 when the program is not found,
 /// 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
-/// signal ends the program, the answer is 128 plus the signal's number. So it is when one of
-/// `PASSED_ON` arrives before the program has started, and then it never starts. Before the program starts,
-/// each setting that plaster does not apply yet is named in a warning on standard error.
+/// signal ends the program, the answer is 128 plus the signal's number. When one of `PASSED_ON`
+/// arrives before the program has started, the answer is the same and the program never starts.
+/// Before that, each setting plaster does not apply yet is named in a warning on standard error.
 pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
     let spec = plaster.spec.load(bundle) catch {
         std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),

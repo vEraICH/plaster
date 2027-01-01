@@ -2,8 +2,7 @@
 /// environment variables and the hostname; plaster reads only the arguments. `.Fs` is files:
 /// `plaster probe` lists `/proc/self/task` to count its own threads, and `plaster run` reads
 /// `config.json`, asks `/proc/self` for its own number and its parent's, and looks at the root folder
-/// and at a program it could not start. `.Stdio` is standard
-/// input, output and error.
+/// and at a program it could not start. `.Stdio` is standard input, output and error.
 ///
 /// `ffi` lists every C function plaster calls. All of them are declared in `kernel.blood`.
 Package {

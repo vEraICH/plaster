@@ -406,6 +406,39 @@ test "a hostname set in a new namespace does not reach the parent" {
     }
 }
 
+/// Runs in a forked child: gives up root for user 1001 and group 1002. Answers 0 if it has those and no
+/// extra group, and cannot go back.
+priv fn become_another_as_child() -> u8 needs { Kernel, Signals, std.sys.Fs } {
+    try {
+        Signals.join_groups([4, 27])?
+        Kernel.leave_groups()?
+        Kernel.set_group(1002)?
+        Kernel.set_user(1001)?
+        let status = std.sys.Fs.read_text("/proc/self/status")?
+        // Each has four numbers: the real one, the one in effect, the saved one and the one for files.
+        if !status.contains("\nUid:\t1001\t1001\t1001\t1001\nGid:\t1002\t1002\t1002\t1002\n") { return 201 }
+        for line in status.lines() { if line.starts_with("Groups:") && !line["Groups:".len()..line.len()].trim().is_empty() { return 202 } }
+        let refused: Result<(), std.os.Errno> = .Err(std.os.Errno { code: std.os.EPERM })
+        if try { Kernel.set_user(0)? } != refused || try { Kernel.set_group(0)? } != refused || try { Kernel.leave_groups()? } != refused { return 203 }
+        0
+    } catch {
+        std.os.Errno { code } => code.to_u8(),
+        std.sys.IoError { .. } => 204,
+        std.Malformed { .. } => 205,
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "a process gets the user and group it asks for, and root is gone for good" {
+    provide { Kernel.LiveWithSignals, std.sys.SystemFs, std.sys.SystemStdio } {
+        if skipped_without_root("a process gets the user and group it asks for, and root is gone for good")? { return }
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(become_another_as_child()) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
 /// Runs in a forked child: becomes a shell that exits 0 only if it got exactly these two arguments
 /// and this environment. Answers an exit code only if the shell could not be started: the kernel's
 /// error code, or 255 when the call returned without one.
