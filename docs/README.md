@@ -27,6 +27,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`reports/2026-12-container-in-blood.md`](reports/2026-12-container-in-blood.md) | A whole container started and watched from Blood with no C, and what that means for milestone 1 |
 | [`reports/2026-12-first-trial-of-the-team.md`](reports/2026-12-first-trial-of-the-team.md) | What happened when the Orchestrator, builders and reviewers first worked on plaster: what worked, what Blood taught them, and what it means for planning |
 | [`reports/2027-01-what-docker-sends.md`](reports/2027-01-what-docker-sends.md) | What Docker really sends to a runtime: every command and setting, what its helper process expects, and a proposed list of tasks for 0.0.3 and 0.0.4 |
+| [`reports/2027-01-plaster-beside-runc.md`](reports/2027-01-plaster-beside-runc.md) | `plaster run` and `runc run` on the same bundles: what matches, every difference and whether it is a defect, the times, and the scripts to rerun it |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders
