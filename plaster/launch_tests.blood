@@ -328,6 +328,7 @@ test "any name in the file is named, and none can pass for another or for plaste
         ("งาน", r#""งาน""#),
         ("caf\u{e9}", "\"caf\u{e9}\""),
         (long.clone(), long.clone()),
+        ("${long[0..199]} ", "\"${long[0..199]} \""),
         ("${long}a", "\"${long}\" (the start of 201 bytes)"),
         (thai, "\"${long[0..199]}\" (the start of 202 bytes)"),
         (many, "\"${cut}\" (the start of 50000 bytes)"),
@@ -362,6 +363,9 @@ test "a file with very many names or mounts cannot fill the screen" {
     assert lines[100] == "49900 more names, which are not applied yet"
     assert lines[101].starts_with(r#"mounts, which is not applied yet for "/m0", "/m1", "#)
     assert lines[101].ends_with(r#", "/m98", "/m99", and 49900 more"#)
+    let long = "/"
+    for _i in 0..300 { long.push("a") }
+    assert mount_warning("[{\"destination\":\"${long}\"}]")? == "plaster: warning: config.json sets mounts, which is not applied yet for \"${long[0..200]}\" (the start of 301 bytes)\n"
 }
 
 test "the warnings come after every refusal, and before anything is asked of the kernel" {
