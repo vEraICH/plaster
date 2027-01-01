@@ -4,11 +4,17 @@ namespace plaster.kernel
 @derive(std.Eq, std.Show)
 pub enum Call {
     Unshare { flags: i32 },
+    MountNamespace,
     Fork,
     Execve { path: str, args: Vec<str>, env: Vec<str> },
     Waitpid { pid: i32 },
     Exit { code: u8 },
     Sethostname { name: str },
+    Mount { source: str, target: str, kind: str, flags: u64 },
+    Detach { target: str },
+    PivotRoot { new_root: str, put_old: str },
+    Chdir { path: str },
+    CloseFrom { first: u32 },
     Getpid,
     Geteuid,
 }
@@ -17,6 +23,8 @@ pub enum Call {
 @derive(Copy)
 pub struct Answers {
     pub unshare: Option<std.os.Errno>,
+    /// Plays a kernel whose `unshare` says yes and makes no new mount namespace.
+    pub same_mounts: bool,
     /// 0 plays the child, and any other number plays the parent.
     pub fork: Result<i32, std.os.Errno>,
     /// `.None` plays a program that was started, although the fake then returns.
@@ -24,6 +32,10 @@ pub struct Answers {
     pub waitpid: Result<Ending, std.os.Errno>,
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
+    /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
+    /// call, and works on those that set up a container: `unshare`, `mount_namespace`,
+    /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir` and `close_from`.
+    pub refuse_at: Option<u64>,
 }
 
 /// Lets a test read what was called, in order.
@@ -35,8 +47,13 @@ pub service Calls {
 pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
     let log: std.sync.Shared<std.sync.Mutex<Vec<Call>>> = std.sync.Shared.new_mutex<Vec<Call>>([])
     fn unshare(flags: i32) fails { std.os.Errno } {
-        record(log, .Unshare { flags })
+        set_up(log, answers.refuse_at, .Unshare { flags })?
         if answers.unshare is .Some(error) { fail error }
+    }
+    fn mount_namespace() -> str fails { std.os.Errno } {
+        let moved = !answers.same_mounts && std.sync.Shared.with_mutex(log) { mut calls => asked_for_mounts(calls) }
+        set_up(log, answers.refuse_at, .MountNamespace)?
+        if moved { "mnt:[2]" } else { "mnt:[1]" }
     }
     fn fork() -> i32 fails { std.os.Errno } {
         record(log, .Fork)
@@ -51,7 +68,24 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
         answers.waitpid?
     }
     fn exit(code: u8) { record(log, .Exit { code }) }
-    fn sethostname(name: str) fails { std.os.Errno } { record(log, .Sethostname { name: name.clone() }) }
+    fn sethostname(name: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Sethostname { name: name.clone() })?
+    }
+    fn mount(source: str, target: str, kind: str, flags: u64) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Mount { source: source.clone(), target: target.clone(), kind: kind.clone(), flags })?
+    }
+    fn detach(target: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Detach { target: target.clone() })?
+    }
+    fn pivot_root(new_root: str, put_old: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .PivotRoot { new_root: new_root.clone(), put_old: put_old.clone() })?
+    }
+    fn chdir(path: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Chdir { path: path.clone() })?
+    }
+    fn close_from(first: u32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .CloseFrom { first })?
+    }
     fn getpid() -> i32 {
         record(log, .Getpid)
         1
@@ -67,9 +101,22 @@ priv fn record(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, move call: Call)
     std.sync.Shared.with_mutex(log) { mut calls => calls.push(call) }
 }
 
+/// Whether any of `calls` asked for a new mount namespace.
+priv fn asked_for_mounts(calls: Vec<Call>) -> bool {
+    for call in calls { if call is .Unshare { flags } && flags & NEW_MOUNT != 0 { return true } }
+    false
+}
+
+/// Records `call`, then fails if it is the one to refuse.
+priv fn set_up(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Option<u64>, move call: Call) fails { std.os.Errno } {
+    let before = std.sync.Shared.with_mutex(log) { mut calls => calls.len() }
+    record(log, call)
+    if refuse_at is .Some(at) && at == before { fail std.os.Errno { code: std.os.EPERM } }
+}
+
 /// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), geteuid: 0 }
+    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), geteuid: 0, refuse_at: .None }
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
@@ -122,6 +169,12 @@ test "the fake records every call in order" {
         Kernel.sethostname("box")?
         assert Kernel.getpid() == 1
         assert Kernel.geteuid() == 0
+        Kernel.mount("proc", "/proc", "proc", MOUNT_NO_SETUID)?
+        Kernel.detach("/old")?
+        Kernel.pivot_root(".", "old")?
+        Kernel.chdir("/")?
+        Kernel.close_from(3)?
+        assert Kernel.mount_namespace()? == "mnt:[1]"
         Kernel.exit(3)
         assert Calls.made() == [
             .Unshare { flags: NEW_IPC },
@@ -131,9 +184,39 @@ test "the fake records every call in order" {
             .Sethostname { name: "box" },
             .Getpid,
             .Geteuid,
+            .Mount { source: "proc", target: "/proc", kind: "proc", flags: MOUNT_NO_SETUID },
+            .Detach { target: "/old" },
+            .PivotRoot { new_root: ".", put_old: "old" },
+            .Chdir { path: "/" },
+            .CloseFrom { first: 3 },
+            .MountNamespace,
             .Exit { code: 3 },
         ]
     }
+}
+
+test "the fake's mount namespace changes when a new one is made, unless told not to" {
+    for same_mounts in [false, true] {
+        provide { Kernel.Fake(Answers { same_mounts, ..allowing() }) } {
+            Kernel.unshare(NEW_IPC)?
+            assert Kernel.mount_namespace()? == "mnt:[1]"
+            Kernel.unshare(NEW_IPC | NEW_MOUNT)?
+            assert Kernel.mount_namespace()? == if same_mounts { "mnt:[1]" } else { "mnt:[2]" }
+        }
+    }
+}
+
+test "the fake refuses the one call it is told to" {
+    provide { Kernel.Fake(Answers { refuse_at: .Some(1), ..allowing() }) } {
+        Kernel.chdir("/a")?
+        assert try { Kernel.chdir("/b")? } == .Err(std.os.Errno { code: std.os.EPERM })
+        Kernel.chdir("/c")?
+    }
+}
+
+test "pivot_root has its own number on each processor" {
+    assert pivot_root_number(std.os.CpuArch.X86_64) == 155
+    assert pivot_root_number(std.os.CpuArch.Aarch64) == 41
 }
 
 test "a test that needs root is skipped without it, and says so" {
@@ -152,11 +235,31 @@ test "a test that needs root runs as root, and nothing is printed" {
     }
 }
 
+/// For the child process a root test starts: moves it into a mount namespace of its own, cut off from
+/// the machine's. What it does to mounts after this, by mistake or not, cannot change the machine. A
+/// root test calls this in its child before anything else, and does nothing more if it fails. The
+/// test itself stays where it was, so it can compare with the machine.
+///
+/// Inside, mounts are then shared among the namespaces made from this one, as they are on a machine
+/// that runs systemd. So code that forgets to make its own mounts private is noticed here.
+pub fn set_apart() needs { Kernel, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    // Read without `Kernel`, which is also under test.
+    let before = std.sys.Fs.read_link("/proc/self/ns/mnt")?
+    Kernel.unshare(NEW_MOUNT)?
+    assert std.sys.Fs.read_link("/proc/self/ns/mnt")? != before
+    Kernel.mount("none", "/", "none", MOUNT_PRIVATE | MOUNT_AND_BELOW)?
+    Kernel.mount("none", "/", "none", MOUNT_SHARED | MOUNT_AND_BELOW)?
+}
+
+/// For `mount`, from the Linux header `sys/mount.h`.
+priv const MOUNT_SHARED: u64 = 0x100000   // MS_SHARED
+
 /// Runs in a forked child: sets a hostname in a new namespace and reads it back. Answers the
 /// child's exit code: 0 when it worked, the kernel's error code when a call was refused, or 255
 /// when the calls passed but did nothing.
-priv fn rename_as_child(parent: i32) -> u8 needs { Kernel, std.sys.Env } {
+priv fn rename_as_child(parent: i32) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs } {
     try {
+        set_apart()?
         Kernel.unshare(NEW_HOSTNAME)?
         Kernel.sethostname("plaster-test")?
         if Kernel.getpid() != parent && std.sys.Env.hostname()? == "plaster-test" { 0 } else { 255 }
@@ -169,7 +272,7 @@ priv fn rename_as_child(parent: i32) -> u8 needs { Kernel, std.sys.Env } {
 @tag("root")
 @target(os: "linux")
 test "a hostname set in a new namespace does not reach the parent" {
-    provide { Kernel.Live, std.sys.SystemEnv, std.sys.SystemStdio } {
+    provide { Kernel.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if skipped_without_root("a hostname set in a new namespace does not reach the parent")? { return }
         let before = std.sys.Env.hostname()?
         assert before != "plaster-test"
@@ -198,6 +301,60 @@ test "a child becomes a program that gets its arguments and environment" {
     provide { Kernel.Live } {
         let child = Kernel.fork()?
         if child == 0 { Kernel.exit(become_checking_shell()) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+@target(os: "linux")
+test "the mount namespace is the one the kernel names" {
+    provide { Kernel.Live, std.sys.SystemFs } {
+        let name = Kernel.mount_namespace()?
+        assert name.starts_with("mnt:[") && name.ends_with("]")
+        assert name == std.sys.Fs.read_link("/proc/self/ns/mnt")?
+    }
+}
+
+@target(os: "linux")
+test "waiting for a child answers the code it exited with" {
+    provide { Kernel.Live } {
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(7) }
+        assert Kernel.waitpid(child)? == .Exited { code: 7 }
+    }
+}
+
+/// Opens three files and closes the middle one, so that the two left have a gap between them. Answers
+/// their numbers. The kernel passes them on to a program this process becomes, unless they are closed
+/// first. That is why this calls C's `open`: the kernel itself closes what `std.sys.Fs` and `std.os.open`
+/// open, so those could not show a leak.
+pub fn leave_files_open() -> [i32; 2] needs { std.os.Libc } fails { std.os.Errno } {
+    let first = std.os.Libc.open("/dev/null", std.os.O_RDONLY, 0)?
+    let middle = std.os.Libc.open("/dev/null", std.os.O_RDONLY, 0)?
+    let last = std.os.Libc.open("/dev/null", std.os.O_RDONLY, 0)?
+    std.os.close(std.os.from_raw(middle))?
+    [first, last]
+}
+
+/// Runs in a forked child: opens two files, closes every descriptor from 3 up, and answers 0 if both
+/// files were open before that and neither is afterwards.
+priv fn close_as_child() -> u8 needs { Kernel, std.os.Libc, std.sys.Fs } {
+    try {
+        let files = leave_files_open()?
+        for file in files { if !std.sys.Fs.exists("/proc/self/fd/${file}")? { return 1 } }
+        Kernel.close_from(3)?
+        for file in files { if std.sys.Fs.exists("/proc/self/fd/${file}")? { return 2 } }
+        0
+    } catch {
+        std.os.Errno { code } => code.to_u8(),
+        std.sys.IoError { .. } => 255,
+    }
+}
+
+@target(os: "linux")
+test "closing from 3 up closes every open file" {
+    provide { Kernel.Live, std.os.Libc, std.sys.SystemFs } {
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(close_as_child()) }
         assert Kernel.waitpid(child)? == .Exited { code: 0 }
     }
 }

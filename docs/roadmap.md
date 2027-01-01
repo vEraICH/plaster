@@ -8,7 +8,7 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 
 | Version | What it can do | Ends with |
 |---|---|---|
-| **0.0.1** | plaster runs a container from a folder | `plaster run` starts a program from a bundle, isolated. It refuses what it cannot do safely, warns about every setting it ignores, cannot damage the machine it runs on, and gives the same result as `runc` on a test bundle |
+| **0.0.1** | plaster runs a container from a folder | `plaster run` starts a program from a bundle, isolated. It refuses what it cannot do safely, warns about every setting it ignores, does not change the machine it runs on while setting up, and gives the same result as `runc` on a test bundle |
 | **0.0.2** | It works on ARM | The same, checked on the Linux virtual machine of an ARM Mac, with any fixes that brings |
 | **0.0.3** | The commands Docker uses | `create`, `start`, `state`, `kill` and `delete`, and plaster remembers each container between calls |
 | **0.0.4** | What a real image needs | The standard mounts, a read-only root, a terminal and whatever else the research for 0.0.3 shows a real container expects |
@@ -40,6 +40,10 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 - The milestone "Milestone 1: a container runs" is now **0.0.1**.
 - **plastermon pauses after its skeleton.** The `protocol` package and `plastermon --version` are in. Its next work is 0.2.0.
 - The five milestones in [the architecture](design/architecture.md) are replaced by this page. Its "Dry run" is in the backlog.
+
+## What a version below 0.1.0 does not protect against
+
+Until 0.0.4, a program started by `plaster run` cannot see the host's files, but it is still full root: it has every capability and can write kernel settings under `/proc/sys`. So `plaster run` is for programs we trust, in a lab machine. Taking those powers away is part of "what a real image needs".
 
 ## What we are least sure of
 

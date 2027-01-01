@@ -1,7 +1,8 @@
 /// `caps` limits which parts of the machine this package may use. `.Env` is its arguments, the
 /// environment variables and the hostname; plaster reads only the arguments. `.Fs` is files:
-/// `plaster probe` lists `/proc/self/task` to count its own threads. `.Stdio` is standard input,
-/// output and error.
+/// `plaster probe` lists `/proc/self/task` to count its own threads, and `plaster run` reads
+/// `config.json` and asks whether a program it could not start is there. `.Stdio` is standard
+/// input, output and error.
 ///
 /// `ffi` lists every C function plaster calls. All of them are declared in `kernel.blood`.
 Package {
@@ -10,6 +11,9 @@ Package {
     entry: "plaster.main"
     caps: [.Env, .Fs, .Stdio]
     ffi: Ffi {
-        symbols: ["_exit", "execve", "fork", "geteuid", "getpid", "sethostname", "unshare", "waitpid"]
+        symbols: [
+            "_exit", "chdir", "execve", "fork", "geteuid", "getpid", "mount", "readlink",
+            "sethostname", "syscall", "umount2", "unshare", "waitpid",
+        ]
     }
 }

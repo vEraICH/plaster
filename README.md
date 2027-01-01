@@ -10,7 +10,7 @@ plaster is what we call a band-aid in Thai. It is small, quick to apply, and it 
 
 This plaster is a container runtime that learns what your app needs, and asks before anything new happens. It is written in [Blood](https://blood-lang.org).
 
-> **Status: design stage.** plaster cannot start a container yet. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first lines of real code, which print a version and report what the kernel on a machine allows. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
+> **Status: design stage.** plaster can start one isolated program from a folder, and does nothing else for it yet: it does not watch, ask or work under Docker. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first real code. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
 
 ## Why
 
@@ -70,7 +70,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster has two commands, `--version` and `probe`. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
+Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster has three commands, `--version`, `probe` and `run`. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -89,7 +89,14 @@ blood build plastermon.main -o ./plastermon-bin
 ./plastermon-bin --version
 ```
 
-Some tests make real kernel calls and need root. Those are tagged `root`:
+`run` starts the program in a bundle, which is a folder with a `config.json` and a root folder. It needs root and Linux 5.9 or newer. This builds a small test bundle and runs it:
+
+```sh
+sh tests/bundle/make.sh /tmp/b
+sudo ./plaster-bin run /tmp/b
+```
+
+Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:
 
 - `blood test --skip-tag root` leaves them out.
 - `blood test --tag root` runs only them.
