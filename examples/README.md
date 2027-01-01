@@ -21,8 +21,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`docker-recorder`](docker-recorder/) | A shell script that Docker calls instead of `runc`. It writes down every call and passes it on |
 | [`watch-layers`](watch-layers/) | Sets several file watches on one container whose root folder is stacked from layers, by hand and by Docker, and compares what each one is told |
 | [`watcher-left-behind`](watcher-left-behind/) | A script that Docker calls instead of `runc`. It leaves a process behind, as plaster will leave its watcher, and shows what becomes of it |
+| [`system-call-filter`](system-call-filter/) | Turns Docker's list of allowed system calls into a kernel filter, and shows an allowed call working and a refused one failing |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), and the last to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), and the last to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md).
 
 ## Running them
 
@@ -41,7 +42,7 @@ blood test      # the test at the bottom of main.blood
 blood run       # build and run
 ```
 
-`docker-recorder`, `watch-layers` and `watcher-left-behind` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md), [the second one's](watch-layers/README.md) and [the third one's](watcher-left-behind/README.md). None of the others does. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
+`docker-recorder`, `watch-layers` and `watcher-left-behind` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md), [the second one's](watch-layers/README.md) and [the third one's](watcher-left-behind/README.md). None of the others does. `system-call-filter` changes only its own child, but run it there too: see [its README](system-call-filter/README.md). Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
 
 The two programs in `watch-cost` are C, so they are built with the C compiler:
 
@@ -668,6 +669,63 @@ Read `create` in `runtime.sh`, then `watcher.py` from top to bottom, then `delet
 | **A lock is let go by the kernel** when its holder ends, however it ends, unless a child of it has a copy. So getting the lock proves that the holder is gone, but not getting it does not prove that the holder is alive | `lock`, and `flock` in `delete` |
 
 In Blood, the first of these is the one to watch: the compiler makes sure that a `linear` value is closed, but a descriptor that was inherited is no value in the program at all. It has to be closed by its number.
+
+## The system call filter
+
+[`system-call-filter`](system-call-filter/) asks the kernel to refuse a program every system call that is not on a list. An app uses only some of them. The others are ways into the kernel that it does not need, and that an attacker might.
+
+The filter is itself a small program, and the kernel runs it at every call. Its machine is tiny: it can load a number, compare it, jump forwards, and answer. So this example is a small compiler: a list of names goes in, and a list of instructions comes out.
+
+Read `setting.blood`, then `filter.blood` from `choose` to `build`, then `install` in `main.blood`.
+
+### Blocks that fit together
+
+```blood
+fn choose(compare: u16, value: u32, move yes: Vec<Instruction>, move no: Vec<Instruction>) -> Vec<Instruction> {
+```
+
+"If this holds do `yes`, else do `no`" takes two finished blocks and gives back a bigger one. `move` hands the lists over, so nothing is copied. Every block ends with an answer, so a block never runs into the next. That makes it safe to build the whole program from the inside out: `search` calls itself on each half of the list.
+
+### The same bytes as C
+
+```blood
+@repr(C) @derive(Copy, std.Eq)
+pub struct Instruction {
+    pub code: u16
+    pub if_true: u8
+    pub if_false: u8
+    pub value: u32
+}
+```
+
+`@repr(C)` lays a struct out as C does, so a `Vec<Instruction>` is exactly the list the kernel expects. Nothing has to be converted.
+
+### The address of a list
+
+The kernel wants a struct that *holds* the list's address. Blood passes lists to C, but has no way to ask for an address. The way round is a C function that answers the address it was given:
+
+```blood
+fn address_of(@ptr mut list: [filter.Instruction], byte: i32, count: u64) -> u64 = "memset"
+```
+
+Asked to set 0 bytes, `memset` changes nothing. From then on Blood does not know that the address is in use, and it may free a list after its last use. So `install` uses the list once more after the call, in `keep`, which does nothing. Here the caller holds the list as well, and the example also worked without that line. Blood's own guide recommends the habit, for the day when nobody else holds the list.
+
+### Words in a file as an enum
+
+```blood
+@std.Json(rename: "SCMP_CMP_EQ") Equal
+```
+
+The file's word becomes a value with a readable name. A word that is not in the list makes reading fail. `deny_unknown_fields: true` on a struct does the same for a field that is not listed. For a guard that is the right way round: skipping a condition would let more through than the setting says.
+
+### A number that does not fit is cut, in silence
+
+```blood
+if distance > 255 { return false }
+if one.if_true == place { one.if_true = distance.to_u8() }
+```
+
+Adding too much stops a Blood program. `to_u8` does not: it keeps the low 8 bits, and 300 becomes 44. Without the first line, a long jump landed in the wrong place, and the filter allowed what it should refuse. So look at every `to_u8`, `to_u16` and `to_u32`, and ask what happens when the number is too large.
 
 ## When Blood is upgraded
 

@@ -1,0 +1,70 @@
+/// Reads the system call part of a container's `config.json`: which calls an app may make, and what
+/// happens when it makes another one.
+namespace syscallfilter.setting
+
+/// `linux.seccomp`, in the file's own words.
+///
+/// In these three structs a field that is not listed makes the file unreadable. Left out in silence,
+/// `arg` written for `args` would allow a call with no condition. The OCI specification says to ignore
+/// what one does not know, so this is a choice of the example.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Setting {
+    /// What happens to a call that no entry names.
+    pub default_action: str,
+    pub default_errno_ret: Option<u32>,
+    pub architectures: Option<Vec<str>>,
+    pub flags: Option<Vec<str>>,
+    pub syscalls: Option<Vec<Entry>>,
+}
+
+/// One entry: these calls, if all of `args` hold, get this action.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Entry {
+    pub names: Vec<str>,
+    pub action: str,
+    pub errno_ret: Option<u32>,
+    pub args: Option<Vec<Condition>>,
+}
+
+/// A test of one argument of the call. `value_two` is used by `SCMP_CMP_MASKED_EQ` only: the bits of
+/// the argument that are set in `value` must be equal to it.
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct Condition {
+    pub index: u32,
+    pub value: u64,
+    pub value_two: Option<u64>,
+    pub op: Test,
+}
+
+/// A name that is not here makes the whole file unreadable. That is on purpose: a test that is left
+/// out would let more through than the setting says.
+@derive(Copy, std.Eq, std.Json)
+pub enum Test {
+    @std.Json(rename: "SCMP_CMP_EQ") Equal
+    @std.Json(rename: "SCMP_CMP_NE") NotEqual
+    @std.Json(rename: "SCMP_CMP_LT") Less
+    @std.Json(rename: "SCMP_CMP_LE") LessOrEqual
+    @std.Json(rename: "SCMP_CMP_GT") Greater
+    @std.Json(rename: "SCMP_CMP_GE") GreaterOrEqual
+    @std.Json(rename: "SCMP_CMP_MASKED_EQ") MaskedEqual
+}
+
+@derive(std.Json)
+pub struct File {
+    pub process: Option<Process>,
+    pub linux: Linux,
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Process {
+    pub no_new_privileges: Option<bool>,
+}
+
+@derive(std.Json)
+pub struct Linux {
+    pub seccomp: Setting,
+}
