@@ -31,7 +31,7 @@ Three processes matter, and they live for different lengths of time.
 
 `create` and `start` are separate commands, so the container's first process has to pause between them. It waits on a named pipe that `start` opens, the same approach `runc` uses.
 
-The watcher has to outlive the command that launched it. The engine's helper process adopts orphaned processes, so a watcher left behind by `plaster create` stays alive under it. This is to be confirmed in milestone 3.
+The watcher has to outlive the command that launched it. The engine's helper process adopts orphaned processes, so a watcher left behind by `plaster create` stays alive under it. This was seen with a stand-in, under conditions: see [the watcher report](../reports/2027-01-a-watcher-under-docker.md).
 
 ## The parts
 
@@ -212,10 +212,10 @@ Answered since version 3:
 - `execve`'s argument list can be built in Blood. No C is needed.
 - The protocol's shape is known and has run, and its message names are decided.
 - A rule's keys and patterns are decided ([decision 13](../decisions/0013-rule-keys-and-patterns.md)).
+- The watcher survives under the engine's helper process. See [the watcher report](../reports/2027-01-a-watcher-under-docker.md).
 
 Still open:
 
-- Does the watcher survive under the engine's helper process as expected?
 - Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?

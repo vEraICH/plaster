@@ -20,8 +20,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`container-in-blood`](container-in-blood/) | A whole container from Blood with no C: namespaces, its own root folder, a program started with arguments, and a report of the files it touched |
 | [`docker-recorder`](docker-recorder/) | A shell script that Docker calls instead of `runc`. It writes down every call and passes it on |
 | [`watch-layers`](watch-layers/) | Sets several file watches on one container whose root folder is stacked from layers, by hand and by Docker, and compares what each one is told |
+| [`watcher-left-behind`](watcher-left-behind/) | A script that Docker calls instead of `runc`. It leaves a process behind, as plaster will leave its watcher, and shows what becomes of it |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), and the last to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), and the last to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md).
 
 ## Running them
 
@@ -40,7 +41,7 @@ blood test      # the test at the bottom of main.blood
 blood run       # build and run
 ```
 
-`docker-recorder` and `watch-layers` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md) and [the second one's](watch-layers/README.md). None of the others does. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
+`docker-recorder`, `watch-layers` and `watcher-left-behind` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md), [the second one's](watch-layers/README.md) and [the third one's](watcher-left-behind/README.md). None of the others does. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
 
 The two programs in `watch-cost` are C, so they are built with the C compiler:
 
@@ -651,9 +652,26 @@ let got = Kernel.read_event(watch, mut event, EVENT_BYTES) catch {
 
 The pattern `std.os.Errno { code }` takes the error number out of the failure. `EAGAIN` only says "nothing waits now", so the loop ends. Anything else is a report the kernel could not give, and the program says so. A watcher that hides what it missed is worse than none.
 
+## The watcher left behind
+
+[`watcher-left-behind`](watcher-left-behind/) has no Blood in it either. It follows on from `docker-recorder`: the same place in Docker, another question.
+
+When a process ends, its children live on. The kernel gives them a new parent: process 1, or a nearer process that has asked for such **orphans**. Docker's helper process asks for them. That is how it gets hold of the container, whose first process is started by a runtime that exits at once. plaster's watcher will take the same road.
+
+Read `create` in `runtime.sh`, then `watcher.py` from top to bottom, then `delete`. Four ideas are worth taking into Blood:
+
+| Idea | Where |
+|---|---|
+| **A child gets every open file of its parent**, also those nobody meant to give it. An open output, or a forgotten socket, can make somebody else wait for ever | `KEEP`, in `watcher.py` |
+| **A pipe closes when its last writer is gone.** So a process that waits at the other end learns that `create` has failed, even if `create` was killed and could say nothing | `exec 8>` in `runtime.sh`, `told` in `watcher.py` |
+| **A process descriptor** stands for one process for good. A process number can be used again for another | `pidfd_open` |
+| **A lock is let go by the kernel** when its holder ends, however it ends. So getting the lock proves that the holder is gone | `lock`, and `flock` in `delete` |
+
+In Blood, the first of these is the one to watch: the compiler makes sure that a `linear` value is closed, but a descriptor that was inherited is no value in the program at all. It has to be closed by its number.
+
 ## When Blood is upgraded
 
-The examples are the upgrade guide, except `docker-recorder`, which has no Blood in it. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
+The examples are the upgrade guide, except `docker-recorder` and `watcher-left-behind`, which have no Blood in them. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
 
 For each example, on the new version:
 
