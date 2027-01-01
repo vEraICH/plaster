@@ -4,7 +4,8 @@
 #   ended                 waits for the container that `start` started
 #   signal <n>            sends it a signal
 #   remove                removes it
-# KEPT is what the host keeps of the container's own layer. VOL is the host's folder behind /vol.
+# LIBRARY is a library, and NEEDS_LIBRARY a program that needs it.
+# VOL is the host's folder behind /vol.
 trial_where() {
     begin "where can the watch be set? (report only)"
     cat > $W/plan-before <<P
@@ -25,12 +26,15 @@ P
 }
 
 trial_late() {
-    begin "what if the reports are read only after the container has ended?"
-    echo "host-filesystem late filesystem {root} {root}" > $W/plan-before
-    echo "inside-all late mount {mounts} {root}" > $W/plan-after
-    container /bin/app files > /dev/null
-    finish
-    remove
+    for hold in no yes; do
+        begin "what if the reports are read only after the container is removed? Are its mounts held open: $hold"
+        [ $hold = no ] || touch $W/hold
+        echo "host-filesystem late filesystem {root} {root}" > $W/plan-before
+        echo "inside-all late mount {mounts} {root}" > $W/plan-after
+        container /bin/app files > /dev/null
+        remove
+        finish
+    done
 }
 
 trial_already_running() {
@@ -60,16 +64,16 @@ ask() {
 trial_ask() {
     begin "asking, on the whole file system, set before the container exists. Refused: names with 'refuse'"
     ask before filesystem '{root}' refuse /bin/app refused
-    echo "-- in the container's own layer afterwards:"; (cd "$KEPT/data" && ls -s)
+    echo "-- in the container's own layer afterwards:"; ls -s "$(cat $W/upper)/data"
     remove
     begin "asking, on every mount inside, set between create and start. Refused: names with 'refuse'"
     ask after mount '{mounts}' refuse /bin/app refused; remove
     begin "the app's program itself is refused"
     ask after mount '{mounts}' /bin/app /bin/app files; remove
     begin "the loader of a dynamic program is refused"
-    ask after mount '{mounts}' ld-musl /bin/cat /data/for-cat; remove
+    ask after mount '{mounts}' /ld- /bin/cat /data/for-cat; remove
     begin "a library is refused"
-    ask after mount '{mounts}' libz /sbin/apk --version; remove
+    ask after mount '{mounts}' "$LIBRARY" $NEEDS_LIBRARY; remove
 }
 
 trial_no_answer() {

@@ -2,7 +2,6 @@
 # make-layer.sh <folder>: fills a folder with the files the app opens. It becomes one layer.
 # shellcheck disable=SC2016
 set -e
-APP=${APP:-$(cd "$(dirname "$0")" && pwd)/build/app}
 mkdir -p "$1/bin" "$1/data" "$1/vol"
 cp "$APP" "$1/bin/app"
 cd "$1/data"

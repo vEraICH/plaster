@@ -19,8 +19,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`rule-patterns`](rule-patterns/) | Matches a rule against folders, kinds of file and ranges of network addresses, and counts how many questions patterns save |
 | [`container-in-blood`](container-in-blood/) | A whole container from Blood with no C: namespaces, its own root folder, a program started with arguments, and a report of the files it touched |
 | [`docker-recorder`](docker-recorder/) | A shell script that Docker calls instead of `runc`. It writes down every call and passes it on |
+| [`watch-layers`](watch-layers/) | Sets several file watches on one container whose root folder is stacked from layers, by hand and by Docker, and compares what each one is told |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), and the last to [the Docker report](../docs/reports/2027-01-what-docker-sends.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), and the last to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md).
 
 ## Running them
 
@@ -39,7 +40,7 @@ blood test      # the test at the bottom of main.blood
 blood run       # build and run
 ```
 
-None of the Blood examples changes the machine. `docker-recorder` does, and must be run on a machine you can throw away: see [its README](docker-recorder/README.md). Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
+`docker-recorder` and `watch-layers` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md) and [the second one's](watch-layers/README.md). None of the others does. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
 
 The two programs in `watch-cost` are C, so they are built with the C compiler:
 
@@ -596,6 +597,48 @@ So a script can stand in its place. Docker is told where it is when the engine s
 | What a real `config.json` looks like | `config-alpine-sh.json` |
 
 The lesson for plaster's Blood code: a runtime command is a short program that reads its arguments, does one thing, writes the files it was told to write, and exits with 0 or says why not. It says why in two places, the log file and standard error, because Docker reads the one for some commands and the other for others.
+
+## The watch on a layered root folder
+
+[`watch-layers`](watch-layers/) follows on from `container-in-blood`. That one watched a plain folder. Docker's containers do not have a plain folder.
+
+An image is a stack of **layers**, each one a folder. The kernel lays them over each other with an **overlay mount**, and the result looks like one folder. The layers below are only read. When the app changes a file, the kernel first copies it into a top layer that belongs to this container alone. That is called **copying up**. So one file the app sees may be one of several files on the disk, and the question is which of them a watch is told about.
+
+Read `main.blood` first. It is one watch, set where its arguments say. Then `trials.sh`, which starts several on the same container and prints what each was told. `watched-runc.sh` shows when each is set: it stands where the runtime stands, before and after `create`.
+
+### One watch, three widths
+
+```blood
+const WATCH_FOLDER: u32 = 1                        // FAN_MARK_ADD
+const WATCH_MOUNT: u32 = 17                        // FAN_MARK_ADD | FAN_MARK_MOUNT
+const WATCH_FILE_SYSTEM: u32 = 257                 // FAN_MARK_ADD | FAN_MARK_FILESYSTEM
+```
+
+A **file system** is the files themselves. A **mount** is one place where they can be reached. A container gets mounts of its own, so a watch on the host's mount hears nothing from it, while a watch on the file system does.
+
+### Reaching a container's mounts from outside
+
+`/proc/<number>/root` is the root folder of the process with that number, as that process sees it. `/proc/<number>/root/vol` goes through the container's own mounts to its `/vol`. The watch is set there without going in.
+
+### A function can answer two things at once
+
+```blood
+fn as_the_app_sees_it(root: str, reported: str) -> (str, View) { ... }
+let (path, view) = as_the_app_sees_it(plan.root, reported)
+```
+
+Two values in brackets are a *tuple*. The function gives back both, and `let (path, view)` takes them apart.
+
+### Not every failure means the same
+
+```blood
+let got = Kernel.read_event(watch, mut event, EVENT_BYTES) catch {
+    std.os.Errno { code } => {
+        if code == std.os.EAGAIN { break }
+        ...
+```
+
+The pattern `std.os.Errno { code }` takes the error number out of the failure. `EAGAIN` only says "nothing waits now", so the loop ends. Anything else is a report the kernel could not give, and the program says so. A watcher that hides what it missed is worse than none.
 
 ## When Blood is upgraded
 

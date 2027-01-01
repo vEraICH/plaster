@@ -48,7 +48,7 @@ static void start(const char *program, const char *argument) {
 
 static void files(void) {
     struct stat st;
-    use("read", "/etc/alpine-release", O_RDONLY);           /* from the image's first layer */
+    use("read", "/etc/group", O_RDONLY);           /* from the image's first layer */
     use("read", "/data/from-image", O_RDONLY);              /* from a later layer */
     use("read", "/data/from-image", O_RDONLY);              /* the same again */
     use("make", "/data/new", O_CREAT | O_WRONLY);
@@ -87,6 +87,7 @@ static void refused(void) {
     use("make", "/data/refuse-new", O_CREAT | O_WRONLY);
     printf("app: does refuse-new exist all the same? %s\n", stat("/data/refuse-new", &st) == 0 ? "yes" : "no");
     use("read", "/vol/refuse-volume", O_RDONLY);
+    use("read", "/dev/null", O_RDONLY);
     start("/data/refuse-program", 0);
     start("/bin/cat", "/data/refuse-read");
 }

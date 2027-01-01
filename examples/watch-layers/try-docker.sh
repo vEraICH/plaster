@@ -1,10 +1,11 @@
 #!/bin/bash
 # The same trials on containers a real Docker engine makes, and a few only an engine can show.
 # For a machine you can throw away. The engine must be running, know watched-runc.sh as the runtime
-# `watched`, and hold the image alpine:3.22.
+# `watched`, and hold the image alpine:3.22 or be able to fetch it.
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/common.sh"
 VOL=$W/host/vol-on-host ID=layer-watch IMAGE=layer-watch
+LIBRARY=libz NEEDS_LIBRARY='/sbin/apk --version'
 for program in docker runc jq "$LAYERWATCH" "$APP"; do command -v "$program" >/dev/null || { echo "missing: $program" >&2; exit 1; }; done
 docker info 2>/dev/null | grep -q watched || { echo "the engine does not know the runtime 'watched'" >&2; exit 1; }
 pkill -x layerwatch
@@ -21,9 +22,6 @@ pid() { docker inspect -f '{{.State.Pid}}' $ID; }
 ended() { docker wait $ID > /dev/null; docker logs $ID 2>&1; }
 container() {
     docker run --name $ID --runtime=watched -v $VOL:/vol $IMAGE "$@" 2>&1
-    local status=$?
-    KEPT=$(grep " $(cat $W/root) " /proc/self/mountinfo | grep -o 'upperdir=[^,]*' | cut -d= -f2)
-    return $status
 }
 signal() { docker kill -s "$1" $ID > /dev/null; }
 remove() { docker rm -f $ID > /dev/null; }

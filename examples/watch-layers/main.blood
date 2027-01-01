@@ -85,16 +85,18 @@ struct Plan {
     word: str
 }
 
-/// Who opened the file, judged from the path alone.
+/// Through which set of mounts the file was opened. The kernel writes the path as the opener's own
+/// mounts give it. It does not say who the opener is: `docker cp` also comes through the
+/// container's root folder, so its paths look like the app's.
 @derive(Copy, std.Eq)
 enum View {
-    /// The path is the one the app used: the opener stood inside the container.
+    /// The container's root folder was the opener's root. The path is already the app's own.
     Inside
-    /// The path has the host's folder in front: the opener stood outside, like Docker itself.
+    /// The host's folder is in front: the opener saw the container's files from the host.
     Outside
 }
 
-/// Pure: the path as the app knows it, and where the opener stood.
+/// Pure: the path as the app knows it, and through which mounts it was opened.
 fn as_the_app_sees_it(root: str, reported: str) -> (str, View) {
     if reported == root { return ("/", .Outside) }
     if reported.starts_with("${root}/") { return (reported[root.len()..reported.len()].clone(), .Outside) }
@@ -157,16 +159,14 @@ fn read_all(watch: i32, plan: Plan) needs { Kernel, std.sys.Stdio, std.sys.Fs } 
         if event.fd < 0 { continue }
         let reported = path_of(event.fd)
         let (path, view) = as_the_app_sees_it(plan.root, reported)
-        let from = if view == View.Outside { " [from outside: ${reported}]" } else { "" }
+        let from = if view == View.Outside { " [from the host: ${reported}]" } else { "" }
         let verdict = ""
         if plan.ask {
             let ok = allowed(path, plan.word)
             verdict = if ok { " -> allow" } else { " -> REFUSE" }
             let answer = Answer { fd: event.fd, response: if ok { ALLOW } else { REFUSE } }
-            let _ = Kernel.write_answer(watch, answer, ANSWER_BYTES) catch { _ => {
-                say("${plan.name}: THE ANSWER FOR ${path} WAS NOT TAKEN")?
-                0
-            } }
+            let taken = Kernel.write_answer(watch, answer, ANSWER_BYTES) catch { _ => 0i64 }
+            if taken == 0 { say("${plan.name}: THE ANSWER FOR ${path} WAS NOT TAKEN")? }
         }
         // Said after the answer, so that the app waits no longer than it must.
         say("${plan.name}: ${what_happened(event.mask)} ${path}${verdict} (${name_of(event.pid)})${from}")?
