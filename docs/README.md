@@ -9,6 +9,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`release.md`](release.md) | How a version is released: seven steps, and the owner approves each release before anything is merged into `main` |
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
 | [`orchestrator.md`](orchestrator.md) | How the Orchestrator carries out the rules: one pass, the briefs for builders and reviewers, and its first-run check |
+| [`lab.md`](lab.md) | The throwaway virtual machine: how to make it, prove it, use it, start `runc` or Docker in it, and what it cannot do |
 | [`glossary.md`](glossary.md) | The terms these docs use, each explained in one or two plain sentences |
 | [`../assets/brand/`](../assets/brand/README.md) | The logo and every file made from it: the mark, a small version for browser tabs, an app tile, an avatar and the share card, with the script that builds them |
 | [`design/system-overview.md`](design/system-overview.md) | One picture of the whole system, as a diagram in text with tables of the parts and connections. Agents read this one |
