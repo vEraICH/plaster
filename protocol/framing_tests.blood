@@ -111,3 +111,12 @@ test "messages before one over the limit are given back, and none after" {
     assert (try reader.next()).is_err()
     assert reader.held.is_empty()
 }
+
+test "messages already given back are not held" {
+    let reader = Reader.new()
+    for _ in 0..1000 {
+        reader.push("hello\n")
+        assert reader.next()?.is_some()
+    }
+    assert reader.held.len() <= 6
+}
