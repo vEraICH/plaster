@@ -1,0 +1,35 @@
+namespace protocol
+
+// The JSON text is compared as well as the round trip, because a renamed field would still survive
+// a round trip while breaking a program built from an older copy.
+
+test "a pending item goes through JSON and back" {
+    let item = Pending { id: 7, container: "web-api", action: "open", target: "/app/a \"b\"\n.log" }
+    let text = std.json.encode(item)
+    assert text == r#"{"id":7,"container":"web-api","action":"open","target":"/app/a \"b\"\n.log"}"#
+    assert std.json.decode<Pending>(text)? == item
+}
+
+test "an answer goes through JSON and back" {
+    let answer = Answer { id: 7, choice: .AlwaysAllow, target: "/app/cache/**" }
+    let text = std.json.encode(answer)
+    assert text == r#"{"id":7,"choice":"always_allow","target":"/app/cache/**"}"#
+    assert std.json.decode<Answer>(text)? == answer
+}
+
+test "each choice goes through JSON and back" {
+    let choices: Vec<Choice> = [.AllowOnce, .RefuseOnce, .AlwaysAllow, .AlwaysRefuse]
+    let text = std.json.encode(choices)
+    assert text == r#"["allow_once","refuse_once","always_allow","always_refuse"]"#
+    assert std.json.decode<Vec<Choice>>(text)? == choices
+}
+
+test "a choice nobody defined is refused" {
+    assert (try std.json.decode<Choice>("\"allow\"")).is_err()
+}
+
+test "the message names are the agreed ones" {
+    assert PENDING_LIST == "pending.list"
+    assert PENDING_ANSWER == "pending.answer"
+    assert PENDING_CHANGED == "pending.changed"
+}

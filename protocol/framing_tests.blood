@@ -1,0 +1,113 @@
+namespace protocol.framing
+
+/// Every message the reader has ready, as text.
+priv fn drain(mut reader: Reader) -> Vec<str> fails { TooLong, std.Malformed } {
+    let messages: Vec<str> = []
+    while reader.next()? is .Some(message) { messages.push(message.to_str()?) }
+    messages
+}
+
+priv fn letters(count: u64) -> Vec<u8> { Vec.filled(count, 'a') }
+
+test "a framed message is the message and one newline" {
+    assert frame("{\"id\":1}")?.to_str()? == "{\"id\":1}\n"
+}
+
+test "a message that holds a newline is not framed" {
+    for message in ["a\nb", "a\n", "\n"] {
+        let refused = try { let _ = frame(message)?; false } catch { HasNewline {} => true, TooLong {} => false }
+        assert refused
+    }
+}
+
+test "a message in one piece is given back once" {
+    let reader = Reader.new()
+    reader.push("one\n")
+    assert drain(mut reader)? == ["one"]
+    assert drain(mut reader)?.is_empty()
+}
+
+test "several messages in one piece come back in order" {
+    let reader = Reader.new()
+    reader.push("one\ntwo\n\nfour\n")
+    assert drain(mut reader)? == ["one", "two", "", "four"]
+}
+
+test "a piece that ends mid-message gives the whole ones and keeps the rest" {
+    let reader = Reader.new()
+    reader.push("one\ntw")
+    assert drain(mut reader)? == ["one"]
+    reader.push("o\nthr")
+    assert drain(mut reader)? == ["two"]
+    reader.push("ee")
+    assert drain(mut reader)?.is_empty()
+    reader.push("\n")
+    assert drain(mut reader)? == ["three"]
+}
+
+test "the size of the pieces makes no difference" {
+    let sent = std.bytes.of_str("one\n\u{e9}t\u{e9}\n\nlast\n")
+    for size in 1..=sent.len() {
+        let reader = Reader.new()
+        let got: Vec<str> = []
+        let at: u64 = 0
+        while at < sent.len() {
+            let end = std.num.min(at + size, sent.len())
+            reader.push(sent.view_of()[at..end])
+            for message in drain(mut reader)? { got.push(message.clone()) }
+            at = end
+        }
+        assert got == ["one", "\u{e9}t\u{e9}", "", "last"]
+    }
+}
+
+test "pieces pushed before any message is taken are all kept" {
+    let reader = Reader.new()
+    reader.push("one\ntw")
+    assert reader.next()?.is_some()
+    reader.push("o\n")
+    reader.push("three\n")
+    assert drain(mut reader)? == ["two", "three"]
+}
+
+test "a message at the limit is framed and read" {
+    let message = letters(MAX_MESSAGE)
+    let reader = Reader.new()
+    reader.push(frame(message)?)
+    let .Some(got) = reader.next()? else { fail std.NotFound {} }
+    assert got.view_of() == message.view_of()
+}
+
+test "a message one byte over the limit is not framed" {
+    let refused = try { let _ = frame(letters(MAX_MESSAGE + 1))?; false } catch { TooLong {} => true, HasNewline {} => false }
+    assert refused
+}
+
+test "a message over the limit is refused before its newline arrives" {
+    let reader = Reader.new()
+    reader.push(letters(MAX_MESSAGE))
+    assert reader.next()?.is_none()
+    reader.push("a")
+    assert (try reader.next()).is_err()
+}
+
+test "the limit is for one message, not for all that arrived together" {
+    let reader = Reader.new()
+    let message = frame(letters(MAX_MESSAGE - 1))?
+    for _ in 0..3 { reader.push(message) }
+    for _ in 0..3 { assert reader.next()?.is_some() }
+    assert reader.next()?.is_none()
+}
+
+test "messages before one over the limit are given back, and none after" {
+    let reader = Reader.new()
+    reader.push("one\n")
+    reader.push(letters(MAX_MESSAGE + 1))
+    reader.push("\ntwo\n")
+    let .Some(first) = reader.next()? else { fail std.NotFound {} }
+    assert first.to_str()? == "one"
+    assert (try reader.next()).is_err()
+    reader.push("three\n")
+    assert (try reader.next()).is_err()
+    assert reader.held.is_empty()
+}

@@ -1,5 +1,5 @@
 /// plaster's workspace. The programs in `examples/` are experiments and are left out on purpose.
 Workspace {
-    members: ["plaster"]
+    members: ["plaster", "protocol"]
     toolchain: "0.0.28"
 }
