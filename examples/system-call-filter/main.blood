@@ -1,0 +1,164 @@
+/// Turns Docker's system call setting into a kernel filter and installs it, with no C library for it
+/// and no C file.
+///
+///     syscallfilter <config.json>                   show the filter's size, and try it on a child
+///     syscallfilter <config.json> <program> [args]  install the filter, then become that program
+namespace syscallfilter
+
+// Numbers from the Linux headers. Each is named so the code below reads as words.
+const PR_SET_NO_NEW_PRIVS: i32 = 38
+const SET_MODE_FILTER: u64 = 1                     // SECCOMP_SET_MODE_FILTER
+
+/// What the kernel wants to be given: `struct sock_fprog`. Blood leaves the same gap after `length`
+/// as C does.
+@repr(C) @derive(Copy)
+struct Program {
+    length: u16
+    address: u64
+}
+
+extern service Kernel {
+    /// The general door, for a call that libc has no function for. Every argument goes as a number.
+    fn call(number: i64, ...a: u64, b: u64, c: u64) -> i64 fails { std.os.Errno } = "syscall"
+    /// The same door. A struct is passed by its address, which is what the kernel wants here.
+    fn install(number: i64, ...what: u64, flags: u64, program: Program) -> i64 fails { std.os.Errno } = "syscall"
+    fn prctl(what: i32, ...a: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl"
+    /// Blood gives no address of a list in memory. This C function answers the one it was given, and
+    /// asked for 0 bytes it changes nothing.
+    fn address_of(@ptr mut list: [filter.Instruction], byte: i32, count: u64) -> u64 = "memset"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn exit_now(code: i32) = "_exit"
+    fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
+}
+
+fn this_processor() -> filter.Processor {
+    match std.os.host_cpu() {
+        std.os.CpuArch.X86_64 => filter.X86_64,
+        std.os.CpuArch.Aarch64 => filter.ARM_64,
+    }
+}
+
+/// The setting's flags as the kernel's numbers. `TSYNC` is about other threads, and there are none.
+fn flags_for(words: Vec<str>) -> u64 fails { filter.Error } {
+    let flags: u64 = 0
+    for word in words {
+        flags = flags | match word {
+            "SECCOMP_FILTER_FLAG_TSYNC" => 0,
+            "SECCOMP_FILTER_FLAG_LOG" => 2,
+            "SECCOMP_FILTER_FLAG_SPEC_ALLOW" => 4,
+            _ => fail filter.Error.NotHandled { word: word.clone() },
+        }
+    }
+    flags
+}
+
+/// Puts the filter on this process. It cannot be taken off again, and every child and every program
+/// this process becomes has it too.
+///
+/// The kernel takes a filter from a process with CAP_SYS_ADMIN, or from one that has given up getting
+/// new privileges. A container gives that up only if its setting says so, because it has a price:
+/// programs like `sudo` stop working.
+fn install(mut program: Vec<filter.Instruction>, flags: u64, no_new_privileges: bool) needs { Kernel } fails { std.os.Errno } {
+    if no_new_privileges { let _ = Kernel.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)? }
+    let number = number_of("seccomp")
+    let told = Program { length: program.len().to_u16(), address: Kernel.address_of(mut program, 0, 0) }
+    let _ = Kernel.install(number, SET_MODE_FILTER, flags, told)?
+    keep(program)
+}
+
+/// Does nothing. Blood frees a list after its last use, and cannot see that the kernel still reads it.
+fn keep(_list: Vec<filter.Instruction>) {}
+
+fn number_of(name: str) -> i64 {
+    (filter.numbers_for(this_processor()).lookup(name) ?? 0xffff).to_i64()
+}
+
+/// Makes one call and says in words what came of it.
+fn outcome(name: str, a: u64) -> str needs { Kernel } {
+    let _ = Kernel.call(number_of(name), a, 0, 0) catch { error => return "error ${error.code}" }
+    "works"
+}
+
+/// Calls that do no harm with these arguments, each made before and after the filter is there.
+fn try_it(mut program: Vec<filter.Instruction>, flags: u64, no_new_privileges: bool) needs { Kernel, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let calls: Vec<(str, u64)> = [
+        ("getppid", 0),                            // allowed
+        ("unshare", 0),                            // refused: no entry names it
+        ("personality", 0xffffffff),               // allowed with this argument: it only asks
+        ("personality", 0x40000),                  // refused with this one
+        ("clone3", 0),                             // an entry of its own, with error 38
+    ]
+    let before: Vec<str> = []
+    for (name, a) in calls { before.push(outcome(name, a)) }
+    install(mut program, flags, no_new_privileges)?
+    for i in 0..calls.len() {
+        let (name, a) = calls[i]
+        std.sys.Stdio.write_out("${name}(${a}): without the filter ${before[i]}, with it ${outcome(name, a)}\n")?
+    }
+}
+
+/// Becomes the program. With the filter on, this is the one call that must still be allowed.
+fn become(words: [str]) needs { Kernel } fails { std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let table: Vec<u64> = []
+        for word in words { table.push(std.ffi.CStr.from_str(word)?.as_ptr()) }
+        table.push(0)
+        let _ = Kernel.execve(std.ffi.CStr.from_str(words[0])?, table, [0])?
+    }
+}
+
+fn describe(wanted: setting.Setting, program: [filter.Instruction]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let native = this_processor()
+    let (most, all) = (0u64, 0u64)
+    for number in 0..500 {
+        let (_, steps) = filter.decide(program, native.mark, number.to_u32(), [])
+        most = std.num.max(most, steps)
+        all += steps
+    }
+    let unknown = filter.unknown_names(wanted, native)
+    std.sys.Stdio.write_out("${program.len()} instructions. Calls 0 to 499 take ${all / 500} of them on average, and ${most} at most.\n")?
+    std.sys.Stdio.write_out("${unknown.len()} names are not calls of this processor: ${std.text.join(unknown, " ")}\n")?
+}
+
+fn run(args: Vec<str>) needs { Kernel, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.json.Bad, std.Malformed, filter.Error } {
+    let file = std.json.decode_bytes<setting.File>(std.sys.Fs.read(args[0])?)?
+    let wanted = file.linux.seccomp
+    let no_new_privileges = (file.process ?? setting.Process { no_new_privileges: .None }).no_new_privileges ?? false
+    let program = filter.build(wanted, this_processor())?
+    let flags = flags_for(wanted.flags ?? [])?
+    if args.len() > 1 {
+        install(mut program, flags, no_new_privileges)?
+        become(args[1..])?
+        return
+    }
+    describe(wanted, program)?
+    let child = Kernel.fork()?
+    if child == 0 {
+        try_it(mut program, flags, no_new_privileges) catch {
+            std.os.Errno { code } => std.sys.Stdio.eprintln("the kernel refused the filter: error ${code}"),
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("the answers could not be written"),
+        }
+        Kernel.exit_now(0)
+    }
+    let status: i32 = 0
+    let _ = Kernel.waitpid(child, mut status, 0)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Kernel } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("usage: syscallfilter <config.json> [program] [args]")
+            return 2
+        }
+        let why = try { run(args)?; return 0 } catch {
+            std.os.Errno { code } => "the kernel answered error ${code}",
+            filter.Error.NotHandled { word } => "this is not handled: ${word}",
+            filter.Error.TooLong { length } => "${length} instructions are too many for the kernel",
+            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => "the file could not be read as a setting",
+        }
+        std.sys.Stdio.eprintln("syscallfilter: ${why}")
+        1
+    }
+}
