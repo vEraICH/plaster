@@ -1,0 +1,77 @@
+namespace dbus
+
+/// An answer that systemd 255 gave `runc`, as `strace` showed it: "Unknown object", 172 bytes.
+const REFUSAL: [str; 4] = [
+    "6c0301012c000000010000006f000000050175000100000004017300280000006f72672e667265656465736b746f702e",
+    "444275732e4572726f722e556e6b6e6f776e4f626a656374000000000000000007017300180000006f72672e66726565",
+    "6465736b746f702e73797374656d64310000000000000000080167000173000027000000556e6b6e6f776e206f626a65",
+    "637420272f6f72672f667265656465736b746f702f44427573272e00"
+]
+
+fn refusal() -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.enc.hex_decode_vec("${REFUSAL[0]}${REFUSAL[1]}${REFUSAL[2]}${REFUSAL[3]}") ?? []) }
+
+test "a real refusal is read, and its reason" {
+    let inbox = refusal()
+    let came = take_message(mut inbox)? ?? fail Problem.Closed
+    assert came.kind == ERROR && came.reply_to == 1
+    assert came.error == "org.freedesktop.DBus.Error.UnknownObject"
+    let body = std.bytes.Reader.new(came.body)
+    assert take_text(mut body)? == "Unknown object '/org/freedesktop/DBus'."
+    assert inbox.is_empty()
+}
+
+test "a message that comes one byte at a time, with the next one behind it" {
+    let all = refusal()
+    all.push_bytes(refusal().view_of())
+    let (inbox, whole) = (std.bytes.Bytes.new(), 0u64)
+    for i in 0..all.len() {
+        inbox.push_byte(all.byte(i))
+        if take_message(mut inbox)? is .Some(_) {
+            whole += 1
+            assert i + 1 == whole * 172
+        }
+    }
+    assert whole == 2
+}
+
+test "every wrong length is a failure and never a stop" {
+    // Each byte of the header in turn becomes 255, which hits every length, type and text in it.
+    for i in 0..refusal().len() - 44 {
+        let bytes = refusal().into_vec()
+        bytes[i] = 255
+        let inbox = std.bytes.Bytes.from_vec(move bytes)
+        let _ = try take_message(mut inbox)
+    }
+    let large = refusal()
+    large.put_u32_le(4, 0xffffffff)
+    assert (try take_message(mut large)).is_err()
+    let short = refusal()
+    short.put_u32_le(12, 0x69)                     // the fields end inside the last one
+    assert (try take_message(mut short)).is_err()
+}
+
+test "a property: its gaps, and a length without the gap before the first entry" {
+    let out = std.bytes.Bytes.new()
+    let list = open_list(mut out, 8)
+    put_property(mut out, "Ab", .Number(7))
+    close_list(mut out, list)
+    // 4 bytes of length, 4 of gap. Then the name with its length and zero, `t`, 6 of gap, and the number.
+    let wanted: [u8; 32] = [24, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 'A', 'b', 0, 1, 't', 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]
+    assert out.view_of().eq(wanted)
+}
+
+test "an empty list still has its gap" {
+    let out = std.bytes.Bytes.new()
+    let list = open_list(mut out, 8)
+    close_list(mut out, list)
+    assert out.view_of().eq([0u8, 0, 0, 0, 0, 0, 0, 0])
+}
+
+test "a call is a whole message" {
+    let body = std.bytes.Bytes.new()
+    put_text(mut body, "x")
+    let inbox = call(9, Target { program: "a.b", path: "/a", interface: "a.b" }, "Do", "s", body)
+    let came = take_message(mut inbox)? ?? fail Problem.Closed
+    assert came.kind == CALL && came.member == "Do" && came.body.view_of().eq(body.view_of())
+    assert inbox.is_empty()
+}

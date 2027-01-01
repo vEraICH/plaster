@@ -1,0 +1,299 @@
+/// Asks systemd for a cgroup, as `runc` does when Docker uses the systemd cgroup driver, and starts a
+/// program in it.
+///
+///     asksystemd run [options] <slice>:<prefix>:<name> <program> [args]
+///     asksystemd delete [--socket <path>] <slice>:<prefix>:<name>
+///
+/// Options: `--memory <bytes>`, `--processes <number>`, and `--socket <path>`.
+namespace asksystemd
+
+/// The bus that every service of the machine can be reached over. A program of its own carries it.
+const BUS: str = "/run/dbus/system_bus_socket"
+/// systemd's own socket. Nothing is between it and systemd, and only root may use it.
+const PRIVATE: str = "/run/systemd/private"
+
+/// How long systemd may take for everything together, in nanoseconds.
+const PATIENCE: u64 = 10_000_000_000
+const POLLIN: i16 = 1
+
+/// What `poll` is given: `struct pollfd`.
+@repr(C) @derive(Copy)
+struct Watched { fd: i32, wanted: i16, happened: i16 }
+
+extern service Kernel {
+    fn poll(mut one: Watched, count: u64, milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn geteuid() -> u32 = "geteuid"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn exit_now(code: i32) = "_exit"
+    fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
+}
+
+/// One conversation. `ended_jobs` keeps what systemd told before it was asked for.
+struct Talk {
+    inbox: std.bytes.Bytes
+    serial: u32
+    until: u64
+    ended_jobs: Vec<(str, str)>
+}
+
+/// Waits for bytes and adds them to the inbox. Every wait ends at the same moment, so a side that
+/// sends one byte now and then cannot hold this up.
+fn read_more(fd: std.os.Fd, mut talk: Talk) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    let now = std.sys.Clock.now()
+    if now >= talk.until { fail .NoAnswer }
+    // At most PATIENCE, so it fits in an `i32`.
+    let left = ((talk.until - now) / 1_000_000 + 1).to_i32()
+    let one = Watched { fd: fd.borrow().raw_fd(), wanted: POLLIN, happened: 0 }
+    if Kernel.poll(mut one, 1, left)? == 0 { fail .NoAnswer }
+    let piece: [u8; 4096] = [0; 4096]
+    let count = fd.read(mut piece)?
+    if count == 0 { fail .Closed }
+    talk.inbox.push_bytes(piece[..count])
+}
+
+/// The opening, in lines of text: a zero byte, who is calling, and "begin". The kernel tells the other
+/// side who is at this end of the socket, so nothing secret is sent. The caller's number is written as
+/// text, and that text again in hexadecimal: root, `0`, is `30`.
+fn introduce(fd: std.os.Fd, mut talk: Talk) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    let me = "${Kernel.geteuid()}"
+    std.os.write_all(fd, "\0AUTH EXTERNAL ${std.enc.hex_str(me)}\r\n")?
+    while !talk.inbox.view_of().ends_with("\r\n") { read_more(fd, mut talk)? }
+    if !talk.inbox.view_of().starts_with("OK ") {
+        fail dbus.Problem.Refused { name: "the opening", text: std.text.from_utf8_lossy(talk.inbox.view_of()) }
+    }
+    talk.inbox.clear()                             // nothing else comes before "begin"
+    std.os.write_all(fd, "BEGIN\r\n")?
+}
+
+/// Sends one call and waits for its answer. Signals may come first: an ended job is remembered, and
+/// everything else is dropped.
+fn ask(fd: std.os.Fd, mut talk: Talk, to: dbus.Target, member: str, letters: str, body: std.bytes.Bytes) -> Vec<u8> needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    talk.serial += 1
+    std.os.write_all(fd, dbus.call(talk.serial, to, member, letters, body).view_of())?
+    loop {
+        let came = next(fd, mut talk)?
+        if came.reply_to != talk.serial { continue }
+        if came.kind == dbus.RETURN { return came.body }
+        if came.kind == dbus.ERROR {
+            let text = std.bytes.Reader.new(came.body)
+            fail dbus.Problem.Refused { name: came.error, text: dbus.take_text(mut text) ?? "" }
+        }
+    }
+}
+
+fn next(fd: std.os.Fd, mut talk: Talk) -> dbus.Message needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    loop {
+        if dbus.take_message(mut talk.inbox)? is .Some(came) {
+            if came.kind == dbus.SIGNAL && came.member == "JobRemoved" {
+                let body = std.bytes.Reader.new(came.body)
+                let _ = dbus.take_number(mut body)?
+                let job = dbus.take_text(mut body)?
+                let _unit = dbus.take_text(mut body)?
+                talk.ended_jobs.push((job, dbus.take_text(mut body)?))
+            }
+            return came
+        }
+        read_more(fd, mut talk)?
+    }
+}
+
+/// A call to systemd that answers with a job. The answer comes at once, and the work is done only when
+/// systemd says that this job has ended. That can already have been said.
+fn ask_and_wait(fd: std.os.Fd, mut talk: Talk, member: str, letters: str, body: std.bytes.Bytes) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    let answer = ask(fd, mut talk, manager(), member, letters, body)?
+    let reader = std.bytes.Reader.new(answer)
+    let job = dbus.take_text(mut reader)?
+    loop {
+        for (ended, result) in talk.ended_jobs {
+            if ended != job { continue }
+            if result == "done" { return }
+            fail dbus.Problem.Refused { name: "the job", text: result.clone() }
+        }
+        let _ = next(fd, mut talk)?
+    }
+}
+
+fn manager() -> dbus.Target {
+    dbus.Target { program: "org.freedesktop.systemd1", path: "/org/freedesktop/systemd1", interface: "org.freedesktop.systemd1.Manager" }
+}
+
+/// Starts the conversation. On the bus, a caller must say hello first and say which signals it wants.
+/// On systemd's own socket there is no bus to say that to, and the signals come unasked.
+fn begin(fd: std.os.Fd, path: str) -> Talk needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    let talk = Talk { inbox: std.bytes.Bytes.new(), serial: 0, until: std.sys.Clock.now() + PATIENCE, ended_jobs: [] }
+    introduce(fd, mut talk)?
+    if path == PRIVATE { return talk }
+    let bus = dbus.Target { program: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus" }
+    let _ = ask(fd, mut talk, bus, "Hello", "", std.bytes.Bytes.new())?
+    let wanted = std.bytes.Bytes.new()
+    dbus.put_text(mut wanted, "type='signal',sender='org.freedesktop.systemd1',member='JobRemoved'")
+    let _ = ask(fd, mut talk, bus, "AddMatch", "s", wanted)?
+    talk
+}
+
+/// The bus if it is there, else systemd's own socket: the order `runc` uses.
+fn connect(mut options: Options) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    if !options.socket.is_empty() { return std.os.unix_connect(options.socket)? }
+    options.socket = BUS
+    std.os.unix_connect(BUS) catch { std.os.Errno { .. } => {
+        options.socket = PRIVATE
+        std.os.unix_connect(PRIVATE)?
+    } }
+}
+
+struct Options {
+    socket: str = ""
+    memory: Option<u64> = .None
+    processes: Option<u64> = .None
+}
+
+struct Place { slice: str, unit: str }
+
+/// `system.slice:docker:<id>` names the slice, which is a folder of cgroups, and the two halves of the
+/// unit's name: `docker-<id>.scope`. An empty slice means `system.slice`, as in `runc`.
+fn place_of(path: str) -> Place fails { dbus.Problem } {
+    let parts = path.split(":")
+    if parts.len() != 3 || parts[2].is_empty() || parts[2].ends_with(".slice") {
+        fail dbus.Problem.NotUnderstood { what: "the cgroup path ${path}" }
+    }
+    Place { slice: if parts[0].is_empty() { "system.slice" } else { parts[0].clone() }, unit: "${parts[1]}-${parts[2]}.scope" }
+}
+
+/// Asks for the scope, with the waiting process in it.
+fn make_scope(mut options: Options, place: Place, pid: i32) needs { Kernel, std.os.Libc, std.sys.Clock } fails { std.os.Errno, dbus.Problem } {
+    let fd = connect(mut options)?
+    defer std.os.close_quiet(move fd)
+    let talk = begin(fd, options.socket)?
+    let body = std.bytes.Bytes.new()
+    dbus.put_text(mut body, place.unit)
+    dbus.put_text(mut body, "replace")             // what to do with a job already waiting for this unit
+    let list = dbus.open_list(mut body, 8)
+    dbus.put_property(mut body, "Description", .Text("plaster example ${place.unit}"))
+    dbus.put_property(mut body, "Slice", .Text(place.slice.clone()))
+    // The scope's inside belongs to whoever asked: systemd leaves its files and folders alone.
+    dbus.put_property(mut body, "Delegate", .Bool(true))
+    // `fork` gives a positive number here, so nothing is lost.
+    dbus.put_property(mut body, "PIDs", .Processes([pid.to_u32()]))
+    // When the machine shuts down, systemd would otherwise end the scope early, by itself.
+    dbus.put_property(mut body, "DefaultDependencies", .Bool(false))
+    if options.memory is .Some(most) { dbus.put_property(mut body, "MemoryMax", .Number(most)) }
+    if options.processes is .Some(most) { dbus.put_property(mut body, "TasksMax", .Number(most)) }
+    dbus.close_list(mut body, list)
+    let others = dbus.open_list(mut body, 8)       // more units to make with it: none
+    dbus.close_list(mut body, others)
+    ask_and_wait(fd, mut talk, "StartTransientUnit", "ssa(sv)a(sa(sv))", body)?
+}
+
+/// Ends the scope and everything in it, and makes its name free again. A scope that is already gone is
+/// not a failure.
+fn delete(mut options: Options, place: Place) needs { Kernel, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, dbus.Problem, std.sys.IoError } {
+    let fd = connect(mut options)?
+    defer std.os.close_quiet(move fd)
+    let talk = begin(fd, options.socket)?
+    let stop = std.bytes.Bytes.new()
+    dbus.put_text(mut stop, place.unit)
+    dbus.put_text(mut stop, "replace")
+    let stopped = try { ask_and_wait(fd, mut talk, "StopUnit", "ss", stop)?; "stopped" } catch {
+        dbus.Problem.Refused { name, .. } if name == "org.freedesktop.systemd1.NoSuchUnit" => "already gone",
+        other => fail other,
+    }
+    // A scope that failed, such as one that ran out of its allowed time, stays listed and keeps its name.
+    let name = std.bytes.Bytes.new()
+    dbus.put_text(mut name, place.unit)
+    let _ = ask(fd, mut talk, manager(), "ResetFailedUnit", "s", name) catch {
+        dbus.Problem.Refused { name, .. } if name == "org.freedesktop.systemd1.NoSuchUnit" => [],
+        other => fail other,
+    }
+    std.sys.Stdio.write_out("${place.unit}: ${stopped}\n")?
+}
+
+/// The child: waits for one byte, then becomes the program. When the other end closes without a byte,
+/// there is no scope, and the program must not start.
+fn wait_and_become(gate: std.os.Fd, words: [str]) needs { Kernel, std.os.Libc } fails { std.os.Errno, std.Malformed } {
+    let byte: [u8; 1] = [0]
+    if gate.read(mut byte)? == 0 { Kernel.exit_now(125) }
+    provide { std.mem.Arena } {
+        let table: Vec<u64> = []
+        for word in words { table.push(std.ffi.CStr.from_str(word)?.as_ptr()) }
+        table.push(0)
+        let _ = Kernel.execve(std.ffi.CStr.from_str(words[0])?, table, [0])?
+    }
+}
+
+/// Lets the child go, and says how it ended. It runs when the scope was not made too: the closed gate
+/// then ends the child.
+fn finish(move gate: std.os.Fd, pid: i32) needs { Kernel, std.os.Libc, std.sys.Stdio } {
+    std.os.close_quiet(move gate)
+    let status: i32 = 0
+    let _ = Kernel.waitpid(pid, mut status, 0) catch { std.os.Errno { code } => code }
+    std.sys.Stdio.eprintln("process ${pid} ended with wait status ${status}")
+}
+
+fn start(mut options: Options, place: Place, words: [str]) needs { Kernel, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, dbus.Problem, std.sys.IoError, std.Malformed } {
+    let (mine, theirs) = std.os.unix_pair()?
+    let pid = Kernel.fork() catch { error => {
+        std.os.close_quiet(move mine)
+        std.os.close_quiet(move theirs)
+        fail error
+    } }
+    if pid == 0 {
+        // Its own copy of the parent's end must go, or it would never see that end close.
+        std.os.close_quiet(move mine)
+        wait_and_become(theirs, words) catch { _ => std.os.write_stderr("the program could not be started\n") }
+        std.os.close_quiet(move theirs)
+        Kernel.exit_now(127)
+        return
+    }
+    std.os.close_quiet(move theirs)
+    std.sys.Process.ignore_sigpipe()               // a socket that closes is an error here, not the end. Not in the child
+    defer finish(move mine, pid)
+    make_scope(mut options, place, pid)?
+    std.sys.Stdio.write_out("${place.unit}: asked over ${options.socket}, and systemd made it\n")?
+    // The folder is the kernel's answer. It need not be <slice>/<unit>: `a-b.slice` is inside `a.slice`.
+    let folder = std.sys.Fs.read_text("/proc/${pid}/cgroup")?
+    std.sys.Stdio.write_out("process ${pid} waits in ${folder}")?
+    std.os.write_all(mine, [1])?
+}
+
+fn number(text: str) -> u64 fails { dbus.Problem } {
+    std.num.parse_u64(text) catch { _ => fail dbus.Problem.NotUnderstood { what: "the number ${text}" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Kernel } {
+        let args = std.os.args()
+        let options = Options {}
+        let why = try {
+            let at: u64 = 1
+            while at + 1 < args.len() && args[at].starts_with("--") {
+                match args[at] {
+                    "--socket" => options.socket = args[at + 1].clone(),
+                    "--memory" => options.memory = .Some(number(args[at + 1])?),
+                    "--processes" => options.processes = .Some(number(args[at + 1])?),
+                    _ => fail dbus.Problem.NotUnderstood { what: args[at].clone() },
+                }
+                at += 2
+            }
+            if args.len() == at + 1 && args[0] == "delete" {
+                delete(mut options, place_of(args[at])?)?
+                return 0
+            }
+            if args.len() > at + 1 && args[0] == "run" {
+                start(mut options, place_of(args[at])?, args[at + 1..])?
+                return 0
+            }
+            std.sys.Stdio.eprintln("usage: asksystemd run|delete [options] <slice>:<prefix>:<name> [program] [args]")
+            return 2
+        } catch {
+            dbus.Problem.Refused { name, text } => "refused: ${name}: ${text}",
+            dbus.Problem.NotUnderstood { what } => "not understood: ${what}",
+            dbus.Problem.NoAnswer => "systemd did not answer in time",
+            dbus.Problem.Closed => "the other side closed the connection",
+            std.os.Errno { code } => "the kernel answered error ${code}",
+            std.sys.IoError { .. } | std.Malformed { .. } => "a file could not be read or written",
+        }
+        std.sys.Stdio.eprintln("asksystemd: ${why}")
+        1
+    }
+}
