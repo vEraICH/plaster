@@ -1,0 +1,255 @@
+/// D-Bus messages, as far as one caller of systemd needs them: made from values, and read from bytes.
+/// Nothing here makes a kernel call, so the tests run anywhere.
+///
+/// A message is a header and a body. Every number in it starts at a multiple of its own size, counted
+/// from the message's first byte, and zeros fill the gaps. A text is its length, its bytes and a zero.
+namespace dbus
+
+pub const CALL: u8 = 1
+pub const RETURN: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+
+/// The header's fields. Each is a number and a value, and they may come in any order.
+const PATH: u8 = 1
+const INTERFACE: u8 = 2
+const MEMBER: u8 = 3
+const ERROR_NAME: u8 = 4
+const REPLY_TO: u8 = 5
+const DESTINATION: u8 = 6
+const SENDER: u8 = 7
+const SIGNATURE: u8 = 8
+
+const LOW_BYTE_FIRST: u8 = 'l'
+
+/// A header is 16 bytes before the fields' own. D-Bus allows 128 MiB; what systemd answers here is
+/// below 1 KiB, and a larger size is more likely a mistake.
+const FIXED_PART: u64 = 16
+const MOST: u64 = 1_048_576
+
+@derive(Show)
+pub enum Problem {
+    /// The other side said no: its name for the error, and its reason.
+    Refused { name: str, text: str }
+    /// What came is not what this code can read.
+    NotUnderstood { what: str }
+    NoAnswer
+    Closed
+}
+
+/// The kinds of value this example sends. D-Bus has more.
+pub enum Value {
+    Text(str)
+    Bool(bool)
+    Number(u64)
+    Processes(Vec<u32>)
+}
+
+/// A message that came in. `body` is left as bytes: who asked knows what is in it.
+pub struct Message {
+    kind: u8
+    reply_to: u32
+    member: str
+    error: str
+    /// On a bus, the bus writes this, and a sender cannot choose it. Without a bus it proves nothing.
+    sender: str
+    body: Vec<u8>
+}
+
+/// `to_u32` would cut a larger number in silence, and the message would lie about its own length.
+fn size(n: u64) -> u32 requires n <= MOST { n.to_u32() }
+
+fn align(mut out: std.bytes.Bytes, edge: u64) {
+    while out.len() % edge != 0 { out.push_byte(0) }
+}
+
+pub fn put_text(mut out: std.bytes.Bytes, text: str) {
+    align(mut out, 4)
+    out.push_u32_le(size(text.len()))
+    out.push_str(text)
+    out.push_byte(0)
+}
+
+/// The type of a value, in D-Bus's letters: `s` text, `u` a 32-bit number, `a(sv)` a list of pairs of
+/// a text and any value. Its length is one byte, so it has no gap before it.
+fn put_signature(mut out: std.bytes.Bytes, letters: str) requires letters.len() <= 255 {
+    out.push_byte(letters.len().to_u8())
+    out.push_str(letters)
+    out.push_byte(0)
+}
+
+/// Where a list's length stands, and where its first entry starts.
+@derive(Copy)
+pub struct Open { length_at: u64, start: u64 }
+
+/// A list is its length in bytes and then its entries. The length is known only at the end. The gap
+/// before the first entry does not count, and it is there even when the list is empty.
+pub fn open_list(mut out: std.bytes.Bytes, edge: u64) -> Open {
+    align(mut out, 4)
+    let length_at = out.len()
+    out.push_u32_le(0)
+    align(mut out, edge)
+    Open { length_at, start: out.len() }
+}
+
+pub fn close_list(mut out: std.bytes.Bytes, list: Open) {
+    out.put_u32_le(list.length_at, size(out.len() - list.start))
+}
+
+/// One entry of `a(sv)`: a name, and a value that says its own type.
+pub fn put_property(mut out: std.bytes.Bytes, name: str, value: Value) {
+    align(mut out, 8)
+    put_text(mut out, name)
+    match value {
+        .Text(text) => {
+            put_signature(mut out, "s")
+            put_text(mut out, text)
+        }
+        .Bool(yes) => {
+            put_signature(mut out, "b")
+            align(mut out, 4)
+            out.push_u32_le(if yes { 1 } else { 0 })
+        }
+        .Number(number) => {
+            put_signature(mut out, "t")
+            align(mut out, 8)
+            out.push_u64_le(number)
+        }
+        .Processes(pids) => {
+            put_signature(mut out, "au")
+            let list = open_list(mut out, 4)
+            for pid in pids { out.push_u32_le(pid) }
+            close_list(mut out, list)
+        }
+    }
+}
+
+fn put_field(mut out: std.bytes.Bytes, field: u8, letters: str, text: str) {
+    align(mut out, 8)
+    out.push_byte(field)
+    put_signature(mut out, letters)
+    if letters == "g" { put_signature(mut out, text) } else { put_text(mut out, text) }
+}
+
+/// What is called: a function (`member`) of an object (`path`) that belongs to a program.
+pub struct Target { program: str, path: str, interface: str }
+
+/// A whole call, ready to send. `serial` is the caller's own number for it; the answer repeats it.
+pub fn call(serial: u32, to: Target, member: str, letters: str, body: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([LOW_BYTE_FIRST, CALL, 0, 1])   // byte order, kind, flags, version
+    out.push_u32_le(size(body.len()))
+    out.push_u32_le(serial)
+    let fields = open_list(mut out, 8)
+    put_field(mut out, PATH, "o", to.path)
+    put_field(mut out, INTERFACE, "s", to.interface)
+    put_field(mut out, MEMBER, "s", member)
+    put_field(mut out, DESTINATION, "s", to.program)
+    if !letters.is_empty() { put_field(mut out, SIGNATURE, "g", letters) }
+    close_list(mut out, fields)
+    align(mut out, 8)
+    out.push_bytes(body.view_of())
+    out
+}
+
+/// Takes the first whole message out of the bytes that have come so far. `.None` means that more must
+/// come first: a message can arrive in pieces, and two can arrive together.
+pub fn take_message(mut inbox: std.bytes.Bytes) -> Option<Message> fails { Problem } {
+    if inbox.len() < FIXED_PART { return .None }
+    if inbox.byte(0) != LOW_BYTE_FIRST { fail Problem.NotUnderstood { what: "a message with the high byte first" } }
+    let fields_len = std.bytes.load_u32_le(inbox.view_of(), 12).to_u64()
+    let body_len = std.bytes.load_u32_le(inbox.view_of(), 4).to_u64()
+    // Both are 32-bit numbers, so this sum of 64-bit ones cannot run over.
+    let body_at = (FIXED_PART + fields_len + 7) / 8 * 8
+    let whole = body_at + body_len
+    if whole > MOST { fail Problem.NotUnderstood { what: "a message of ${whole} bytes" } }
+    if inbox.len() < whole { return .None }
+
+    let message = Message { kind: inbox.byte(1), reply_to: 0, member: "", error: "", sender: "", body: inbox.view_range(body_at, whole).to_vec() }
+    let fields = std.bytes.Reader.new(inbox.view_range(0, FIXED_PART + fields_len))
+    let _ = fields.skip(FIXED_PART)
+    while !fields.is_empty() { read_field(mut fields, mut message)? }
+    inbox.consume(whole)
+    .Some(message)
+}
+
+fn cut_short() -> Problem { Problem.NotUnderstood { what: "a message that ends too early" } }
+
+fn read_field(mut from: std.bytes.Reader, mut message: Message) fails { Problem } {
+    skip_gap(mut from, 8)?
+    let field = from.u8() ?? fail cut_short()
+    let letters = take_signature(mut from)?
+    match letters {
+        "s" | "o" => {
+            let text = take_text(mut from)?
+            match field {
+                MEMBER => message.member = text,
+                ERROR_NAME => message.error = text,
+                SENDER => message.sender = text,
+                _ => {},
+            }
+        }
+        "g" => { let _ = take_signature(mut from)? }
+        "u" => {
+            let number = take_number(mut from)?
+            if field == REPLY_TO { message.reply_to = number }
+        }
+        _ => fail Problem.NotUnderstood { what: "a header field of type ${letters}" },
+    }
+}
+
+fn skip_gap(mut from: std.bytes.Reader, edge: u64) fails { Problem } {
+    let over = from.pos() % edge
+    if over != 0 { let _ = from.skip(edge - over) ?? fail cut_short() }
+}
+
+pub fn take_number(mut from: std.bytes.Reader) -> u32 fails { Problem } {
+    skip_gap(mut from, 4)?
+    from.u32_le() ?? fail cut_short()
+}
+
+pub fn take_text(mut from: std.bytes.Reader) -> str fails { Problem } {
+    let length = take_number(mut from)?.to_u64()
+    take_letters(mut from, length)?
+}
+
+fn take_signature(mut from: std.bytes.Reader) -> str fails { Problem } {
+    let length = (from.u8() ?? fail cut_short()).to_u64()
+    take_letters(mut from, length)?
+}
+
+fn take_letters(mut from: std.bytes.Reader, length: u64) -> str fails { Problem } {
+    let bytes = from.take(length) ?? fail cut_short()
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail Problem.NotUnderstood { what: "a text that is not UTF-8" } }
+    let _ = from.skip(1) ?? fail cut_short()       // the zero at its end
+    text
+}
+
+/// Whose word counts. Not knowing yet and needing no check are two different things.
+pub enum Speaker {
+    /// systemd's address on the bus has not been asked for yet: nobody is believed.
+    NotKnown
+    /// The one with this address, which the bus wrote into the message.
+    Address(str)
+    /// systemd's own socket, where nobody else can speak.
+    OnlyOne
+}
+
+pub fn is_from(came: Message, who: Speaker) -> bool {
+    match who {
+        .NotKnown => false,
+        .Address(address) => came.sender == address,
+        .OnlyOne => true,
+    }
+}
+
+/// A job that systemd says has ended: its name, and how. `.None` for every other message, and for one
+/// that `systemd` did not send. On the bus, any user can send a signal with this name to anyone.
+pub fn ended_job(came: Message, systemd: Speaker) -> Option<(str, str)> fails { Problem } {
+    if came.kind != SIGNAL || came.member != "JobRemoved" || !is_from(came, systemd) { return .None }
+    let body = std.bytes.Reader.new(came.body)
+    let _ = take_number(mut body)?
+    let job = take_text(mut body)?
+    let _unit = take_text(mut body)?
+    .Some((job, take_text(mut body)?))
+}
