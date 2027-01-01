@@ -85,7 +85,7 @@ Observed on `create`:
 | Standard input | `/dev/null`. `docker run -i` alone was not tried |
 | Standard output and error, no terminal | Two separate pipes. They are **the app's own output**, and the app inherits them |
 | The same, with a terminal | One pipe for both. It is read as the runtime's own messages |
-| Descriptor 3 | Sometimes a socket that belongs to the helper. It was there in most `create` calls and not in all: 17 of 17 in the first run, 20 of 21 in the last, 13 of 17 in the reviewer's, and one of the two traced with `strace`. From the source, it looks like the helper's own listening socket, left open by accident. The app must not get it. Seen on `create` only |
+| Descriptor 3 | Sometimes a socket that belongs to the helper. It was there in most `create` calls and not in all: 17 of 17 in the first run, 20 of 21 in the last, 13 of 17 and 16 of 21 in the reviewer's, and one of the two traced with `strace`. From the source, it looks like the helper's own listening socket, left open by accident. The app must not get it. Seen on `create` only |
 | Environment | The engine's own, plus the helper's. Nothing in it is for the runtime, and none of it may reach the app |
 | `umask` | 0. Files plaster writes get exactly the mode it asks for |
 | Signals | None blocked, none ignored |
@@ -137,12 +137,12 @@ Docker reads the message to choose between 125, 126 and 127. So the words matter
 
 | Command | Where the helper looks | Checked by |
 |---|---|---|
-| `create` | The log file. What was printed belongs to the app and is not looked at. With a terminal it is, as for `start` | Running both without a terminal. With one: reading only |
+| `create` | The log file. What was printed belongs to the app and is not looked at. With a terminal it is, as for `start` | Running both without a terminal. With one: the log file, run by the reviewer |
 | `start` | The log file. If it has no error, what was printed | Running both |
-| `kill` | **What was printed. Never the log file** | Running both |
-| `delete` | First for `does not exist` in **what was printed**. For any other reason, as `start` | Running both, for `does not exist` |
+| `kill`, and the `kill --all` after a failed `start` | **What was printed. Never the log file** | Running both. `kill --all`: run by the reviewer |
+| `delete` | First for `does not exist` in **what was printed**. For any other reason, as `start` | Running both, for `does not exist`. Another reason: the log file, run by the reviewer |
 | `delete --force` | What was printed, and only to note it in the engine's log | Running one |
-| `exec`, `pause`, `resume`, `kill --all` | As `start`. `exec` as `create` | Reading only |
+| `exec`, `pause`, `resume` | As `start`. `exec` as `create` | `exec`, `exec -it` and `pause`: the log file, run by the reviewer. `resume`: reading only |
 | `ps` | What was printed, which must be nothing but the answer when it works | A stray line broke it |
 
 "Printed" is standard output and standard error together.
@@ -280,7 +280,7 @@ Tasks 1 to 3 can be built and tested without root. 4 needs 2 and 3, and 5 to 7 n
 
 ### For later, seen here and not needed for the 0.1.0 test
 
-`exec`, which health checks also use (from Docker's documentation), `pause` and `resume`.
+`exec`, which health checks also use (seen by the reviewer), `pause` and `resume`.
 
 `ps` may belong earlier. Docker called it on running containers when the engine came back with `--live-restore`. What happens without it was not tried.
 
