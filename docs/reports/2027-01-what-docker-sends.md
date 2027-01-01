@@ -195,7 +195,7 @@ So the watcher must close everything it inherited. The same goes for the waiting
 
 ## Every setting plaster does not handle today
 
-"Today" is `develop` with `plaster run` in it (pull request #66). It reads `ociVersion`, `process.args`, `process.env`, `process.cwd`, `root`, `hostname`, `linux.namespaces`, and the user and group. It acts on all of them but `ociVersion` and `root.readonly`. The last column comes from reading its code, not from running it on these files.
+"Today" is `develop` with `plaster run` in it (pull request #66). It reads `ociVersion`, `process.args`, `process.env`, `process.cwd`, `root`, `hostname`, `linux.namespaces`, and the user and group. It acts on all of them but `ociVersion` and `root.readonly`. Since issue #63 it also prints a warning for each setting below that it ignores. The last column comes from reading its code, not from running it on these files.
 
 The two files hold the same settings, except for `process.terminal`. The values differ only where the table says so. One file is kept in [the example](../../examples/docker-recorder/config-alpine-sh.json).
 
@@ -211,13 +211,13 @@ The two files hold the same settings, except for `process.terminal`. The values 
 | `process.user.uid`, `gid` | 0 and 0 | Done. Any other is refused |
 | `process.user.additionalGids` | `[0]` for `hello-world`. Twelve entries for `alpine`, with 0 twice | Ignored |
 | `process.capabilities` | The same 14 in `bounding`, `effective` and `permitted`. No `inheritable`, no `ambient` | Ignored: the app keeps every capability |
-| `process.oomScoreAdj` | 0 | Ignored, and not in the warnings of issue #63 |
+| `process.oomScoreAdj` | 0 | Ignored |
 | `mounts` | Ten, in this order. `/proc`; `/dev` as a `tmpfs`; `/dev/pts`; `/sys`, read only; `/sys/fs/cgroup`, read only; `/dev/mqueue`; `/dev/shm`; then three single files, `/etc/hostname`, `/etc/hosts` and `/etc/resolv.conf`, from the host | Only `/proc` |
 | `linux.seccomp` | Refuse every system call with error 1, except 371 named ones, in 42 entries. 36 entries depend on the call's arguments. `clone3` gets error 38. Three architectures | Ignored |
 | `linux.resources.devices` | Refuse all devices, then allow 6, then refuse one (10:229). The whole list is there twice | Ignored |
 | `linux.resources.blockIO` | Empty | Nothing to do |
-| `linux.cgroupsPath` | `/docker/<id>`. With the systemd driver, `system.slice:docker:<id>` | Ignored, and not in the warnings of #63 |
-| `linux.sysctl` | `net.ipv4.ip_unprivileged_port_start` = `0` and `net.ipv4.ping_group_range` = `0 2147483647` | Ignored, and not in the warnings of #63 |
+| `linux.cgroupsPath` | `/docker/<id>`. With the systemd driver, `system.slice:docker:<id>` | Ignored |
+| `linux.sysctl` | `net.ipv4.ip_unprivileged_port_start` = `0` and `net.ipv4.ping_group_range` = `0 2147483647` | Ignored |
 | `linux.maskedPaths` | 12 paths, such as `/proc/kcore` and `/sys/firmware`. Some do not exist on a given machine, and that is not an error | Ignored |
 | `linux.readonlyPaths` | 5 paths under `/proc`, such as `/proc/sys` | Ignored |
 

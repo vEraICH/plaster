@@ -1,9 +1,30 @@
-/// Reads an OCI bundle's `config.json` into typed values. It reads only the fields plaster uses
-/// and acts on none of them.
+/// Reads an OCI bundle's `config.json` into typed values. It reads the fields plaster
+/// uses, and which of the settings it does not apply yet the file asks for. It acts on none of them.
 namespace plaster.spec
 
 /// The file a bundle keeps its configuration in.
 priv const FILE_NAME: str = "config.json"
+
+/// The settings plaster does not apply yet, by their full names. `mounts` is one more, read by
+/// itself. Take a name out when plaster applies it.
+priv const NOT_APPLIED: [str; 16] = [
+    "process.terminal",
+    "process.user.additionalGids",
+    "process.user.umask",
+    "process.capabilities",
+    "process.rlimits",
+    "process.noNewPrivileges",
+    "process.oomScoreAdj",
+    "root.readonly",
+    "domainname",
+    "linux.resources",
+    "linux.seccomp",
+    "linux.maskedPaths",
+    "linux.readonlyPaths",
+    "linux.sysctl",
+    "linux.cgroupsPath",
+    "hooks",
+]
 
 /// What plaster knows about a container before it starts one.
 @derive(std.Eq, std.Show)
@@ -14,6 +35,12 @@ pub struct Spec {
     pub hostname: Option<str>,
     /// The namespaces the app runs in, in the order the file lists them.
     pub namespaces: Vec<Namespace>,
+    /// Where each entry of `mounts` goes, in the file's order. Empty text for an entry that does not
+    /// say. plaster applies none of them yet, and mounts `/proc` by itself.
+    pub mounts: Vec<str>,
+    /// The settings the file asks for that plaster does not apply yet, by their full names, such as
+    /// `process.terminal`. `mounts` is not among them.
+    pub not_applied: Vec<str>,
 }
 
 /// The app to run.
@@ -73,7 +100,13 @@ pub fn load(bundle: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoError, E
 
 /// Pure: the bytes of a `config.json` in, typed values out.
 priv fn parse(bytes: [u8]) -> Spec fails { Error } {
-    let file = std.json.decode_bytes<File>(bytes) catch { bad => fail .Malformed { reason: bad.format_in(bytes) } }
+    let (file, mounts, not_applied) = try {
+        let file = std.json.decode_bytes<File>(bytes)?
+        let whole = std.json.Cursor.new(bytes)
+        let not_applied: Vec<str> = []
+        for name in NOT_APPLIED { if asks_for(whole, name)? { not_applied.push(name.clone()) } }
+        (file, mount_places(whole)?, not_applied)
+    } catch { bad => fail .Malformed { reason: bad.format_in(bytes) } }
     let process = file.process ?? FileProcess { args: .None, env: .None, cwd: .None, user: .None }
     let root = file.root ?? FileRoot { path: .None, readonly: .None }
     let linux = file.linux ?? FileLinux { namespaces: .None }
@@ -93,7 +126,75 @@ priv fn parse(bytes: [u8]) -> Spec fails { Error } {
         root: Root { path: required(root.path, "root.path")?, readonly: root.readonly ?? false },
         hostname: file.hostname,
         namespaces,
+        mounts,
+        not_applied,
     }
+}
+
+// The settings plaster does not apply are looked up by key and not listed in `File` below. There, a
+// value of the wrong type, or a key that is there twice, would refuse a file over a setting that is
+// not used.
+
+/// Whether `object` asks for the setting `name`, such as `process.terminal`. When a key is there
+/// twice, one that asks is enough.
+priv fn asks_for(object: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
+    if object.kind()? != .Object { return false }
+    let dot = name.find(".") ?? name.len()
+    let key: str = name[0..dot]
+    let members = object
+    while members.next_field()? is .Some(member) {
+        if !member.key_eq(key) { continue }
+        let asked = if dot < name.len() {
+            let rest: str = name[dot + 1..name.len()]
+            asks_for(member.value, rest)?
+        } else {
+            // An empty `capabilities` asks that the program has none at all.
+            !is_nothing(member.value)? || (key == "capabilities" && member.value.kind()? == .Object)
+        }
+        if asked { return true }
+    }
+    false
+}
+
+/// Whether a value asks for nothing: `null`, `false`, or an empty list, object or text. A number
+/// always asks, because 0 is a value like any other.
+priv fn is_nothing(value: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let inside = value
+    match value.kind()? {
+        .Null => true,
+        .Bool => !value.as_bool()?,
+        .Number => false,
+        .Str => value.as_str()?.is_empty(),
+        .Array => inside.next_elem()?.is_none(),
+        .Object => inside.next_field()?.is_none(),
+    }
+}
+
+/// Where each entry of `mounts` goes. Something other than a list counts as one entry that does not say.
+priv fn mount_places(file: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let places: Vec<str> = []
+    let members = file
+    while members.next_field()? is .Some(member) {
+        if !member.key_eq("mounts") || is_nothing(member.value)? { continue }
+        if member.value.kind()? != .Array {
+            places.push("")
+            continue
+        }
+        let entries = member.value
+        while entries.next_elem()? is .Some(entry) { places.push(destination(entry)?) }
+    }
+    places
+}
+
+/// The `destination` of one entry of `mounts`, or empty text. When it is there twice, the last one counts.
+priv fn destination(entry: std.json.Cursor) -> str fails { std.json.Bad } {
+    let place = ""
+    if entry.kind()? != .Object { return place }
+    let members = entry
+    while members.next_field()? is .Some(member) {
+        if member.key_eq("destination") { place = if member.value.kind()? == .Str { member.value.as_str()? } else { "" } }
+    }
+    place
 }
 
 priv fn required(move value: Option<str>, field: str) -> str fails { Error } {

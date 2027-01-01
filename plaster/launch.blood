@@ -17,7 +17,8 @@ priv const ENOEXEC: i32 = 8
 /// Runs the program that `config.json` in the folder `bundle` names, and answers its exit status.
 /// Anything else is said on standard error, and the answer is 127 when the program is not found,
 /// 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
-/// signal ends the program, the answer is 128 plus the signal's number.
+/// signal ends the program, the answer is 128 plus the signal's number. Before the program starts,
+/// each setting that plaster does not apply yet is named in a warning on standard error.
 pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
     let spec = plaster.spec.load(bundle) catch {
         std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),
@@ -25,6 +26,9 @@ pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys
         plaster.spec.Error.Malformed { reason } => return stop(FAILED, "config.json cannot be used: ${reason}"),
     }
     if refusal(spec) is .Some(reason) { return stop(FAILED, reason) }
+    // A line that cannot be written, because standard error is closed or full, is dropped. The
+    // program still runs.
+    for line in warnings(spec) { std.sys.Stdio.eprintln(line) }
     start(std.path.join(bundle, spec.root.path), spec)
 }
 
@@ -55,6 +59,24 @@ priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
     }
     .None
 }
+
+/// Pure: one line for each setting that `spec` asks for and plaster does not apply yet.
+priv fn warnings(spec: plaster.spec.Spec) -> Vec<str> {
+    let lines: Vec<str> = []
+    for name in spec.not_applied { lines.push("plaster: warning: config.json sets ${name}, which is not applied yet") }
+    let places: Vec<str> = []
+    for place in spec.mounts {
+        // plaster mounts this one by itself.
+        if place == "/proc" { continue }
+        places.push(if place.is_empty() { "an entry with no destination" } else { quoted(place) })
+    }
+    if !places.is_empty() { lines.push("plaster: warning: config.json sets mounts, which is not applied yet for ${std.text.join(places, ", ")}") }
+    lines
+}
+
+/// Text from the file in double quotes, with every quote, line break and control character in it
+/// written as an escape. So it cannot end its line, or change what the terminal shows.
+priv fn quoted(text: str) -> str { std.text.escape_term_hazards(std.json.encode(text)) }
 
 priv fn lists(spec: plaster.spec.Spec, kind: plaster.spec.Kind) -> bool {
     for entry in spec.namespaces { if entry.kind == kind { return true } }
