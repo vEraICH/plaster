@@ -10,10 +10,13 @@ Version 0.0.1 is meant to give the same result as `runc` on a test bundle. `runc
 
 **On the test bundle, the program sees the same things under both, and its exit status comes back the same.** It is process 1, with the same hostname, working folder and descriptors, and its own five namespaces. What plaster leaves out is mostly known, and belongs to 0.0.4 and 0.0.5.
 
-**Two differences are defects**, and both are about signals:
+**Three of the 25 differences are defects:**
 
 1. When `plaster run` is ended by a signal, the program runs on with nobody watching it: [#104](https://github.com/vEraICH/plaster/issues/104).
 2. A program that signals its own process group, as `kill 0` in a script does, kills processes on the host: [#105](https://github.com/vEraICH/plaster/issues/105).
+3. The program keeps the groups of whoever started plaster, although the file says group 0: [#109](https://github.com/vEraICH/plaster/issues/109).
+
+The architect has read the first two, and [#107](https://github.com/vEraICH/plaster/issues/107) fixes both.
 
 On this machine plaster took about a seventh of `runc`'s time. It also does much less.
 
@@ -35,38 +38,69 @@ The two scripts are [at the end](#the-scripts). Everything in the tables comes f
 
 ## What the program sees
 
-The test bundle, with the two mounts added. Where the sample differs, the cell says so.
+The numbers in the last column are those in [the list of differences](#every-difference-and-what-it-is).
 
-| Check | plaster | `runc` | Same |
-|---|---|---|---|
-| Process ID inside | 1 | 1 | Yes |
-| Hostname | `plaster-test` | `plaster-test` | Yes |
-| Entries of `/` | `bin proc` | `bin dev proc` | No (1) |
-| Process entries in `/proc` | 1 | 1 | Yes |
-| Exit status | 0 | 0 | Yes |
-| Left on the host: processes, mounts, cgroups, hostname | Nothing | Nothing | Yes |
-| Left in the bundle | Nothing | An empty `rootfs/dev` | No (1) |
-| New namespaces | pid, network, ipc, uts, mount | The same five | Yes |
-| Working folder | `/bin` | `/bin` | Yes |
-| Environment | The two entries of the file | The same, and `HOME=/` | No (2) |
-| Open descriptors | 0, 1, 2 | 0, 1, 2 | Yes |
-| The same, started with 7 and 9 open too | 0, 1, 2 | 0, 1, 2 | Yes |
-| The same, started with 0 closed | 0, 1, 2 | 0, 1, 2 | Yes |
-| Mounts inside | `/`, `/proc` | `/`, `/proc`, `/dev`. The sample: 20 | No (1) |
-| `/proc` mounted with | `nosuid,nodev,noexec` | What the file says, here nothing | No (3) |
-| Capabilities | All | All. The sample: the three it lists | In the sample, no (4) |
-| `NoNewPrivs` | 0 | 0. The sample: 1 | In the sample, no (4) |
-| Most open files, sample, started with 500 | 500 | 1024, as the file says | No (4) |
-| Can write to `/` and `/proc/sys` | Yes | Yes. The sample: neither | In the sample, no (4) |
-| The `lo` network device | Down | Up, with 127.0.0.1 | No (5) |
-| Cgroup | The one plaster was started in | Its own, `/c1`, removed afterwards | No (6) |
-| Session and process group | The host's | Its own | **No, defect** (7) |
-| Started with `INT` and `USR1` ignored | Both still ignored | Neither | No (8) |
-| Started with `TERM` and `USR2` blocked | Both still blocked | Only `USR2` still blocked | No (8) |
-| `umask`, started with 077 | 077 | 022 | No (8) |
-| System call filter | None | None. Neither file asks for one | Yes |
+| Check | Bundle | plaster | `runc` | Same |
+|---|---|---|---|---|
+| Process ID inside | Both | 1 | 1 | Yes |
+| Hostname | Test | `plaster-test` | `plaster-test` | Yes |
+| | Sample | `runc` | `runc` | Yes |
+| Entries of `/` | Test | `bin proc` | `bin dev proc` | No (1) |
+| | Sample | `bin proc` | `bin dev proc sys` | No (1) |
+| Process entries in `/proc` | Both | 1 | 1 | Yes |
+| Exit status | Both | 0 | 0 | Yes |
+| Left on the host: processes, mounts, cgroups, hostname | Both | Nothing | Nothing | Yes |
+| Left on the host: folders | Both | Nothing | The empty folder `/run/runc`, after the first run | No (2) |
+| Left in the bundle | Test | Nothing | An empty `rootfs/dev` | No (1) |
+| | Sample | Nothing | An empty `rootfs/dev` and `rootfs/sys` | No (1) |
+| New namespaces | Both | pid, network, ipc, uts, mount | The same five | Yes |
+| Working folder | Test | `/bin` | `/bin` | Yes |
+| | Sample | `/` | `/` | Yes |
+| Environment | Both | The two entries of the file | The same, and `HOME=/` | No (3) |
+| Open descriptors | Both | 0, 1, 2 | 0, 1, 2 | Yes |
+| What those three are | Test | The caller's own files | Pipes to `runc` | No (4) |
+| The same, started with 7 and 9 open too | Test | 0, 1, 2 | 0, 1, 2 | Yes |
+| The same, started with 0 closed | Test | 0, 1, 2 | 0, 1, 2 | Yes |
+| Mounts inside | Test | `/`, `/proc` | `/`, `/proc`, `/dev` | No (1) |
+| | Sample | `/`, `/proc` | 20 | No (1) |
+| `/proc` mounted with | Both | `nosuid,nodev,noexec` | What the file says, here nothing | No (5) |
+| Capabilities | Test | All | All | Yes |
+| | Sample | All | The three the file lists | No (6) |
+| `NoNewPrivs` | Test | 0 | 0 | Yes |
+| | Sample | 0 | 1 | No (6) |
+| Most open files, started with 500 | Sample | 500 | 1024, as the file says | No (6) |
+| Can write to `/` and `/proc/sys` | Test | Yes | Yes | Yes |
+| | Sample | Yes | Neither | No (6) |
+| The `lo` network device | Both | Down | Up, with 127.0.0.1 | No (7) |
+| Cgroup | Both | The one plaster was started in | Its own, `/c1`, removed afterwards | No (8) |
+| Session and process group | Both | The host's | Its own | **No, defect** (9) |
+| System call filter | Both | None | None. Neither file asks for one | Yes |
 
 With the test bundle's own file, unchanged, `runc` also gives status 0. It leaves twelve device files and links in `rootfs/dev`, and **refuses to run the same bundle a second time**: `too many levels of symbolic links`. plaster left nothing, and ran its bundle again.
+
+## What the program gets from the caller
+
+These are not in `config.json`. They come from whoever starts the runtime. Each was changed there first, and then looked at from inside. This is the test bundle.
+
+| Changed in the caller | The program, plaster | The program, `runc` |
+|---|---|---|
+| Group 27, extra groups 4 and 27 | **Group 27, extra groups 4 and 27. Defect** (11) | Group 0, none extra |
+| Group 0, extra groups 4 and 27 | **Group 0, extra groups 4 and 27. Defect** (11) | Group 0, none extra |
+| `INT` and `USR1` ignored | Both still ignored (12) | Neither |
+| `TERM` and `USR2` blocked | Both still blocked (12) | Only `USR2` still blocked |
+| `umask` 077 | 077 (12) | 022 |
+| Only one processor allowed | One (13) | Both |
+| A session keyring with a key in it | The same keyring. The key is found (13) | A new keyring. The key is not found |
+| Standard input is a folder of the host | The folder. The program can read the host's files in it (4) | A pipe. `Not a directory` |
+| A terminal | The caller's terminal is also the program's (9) | The program has none |
+| Nice value, scheduling policy, disk priority | Passed on | The same |
+| Limit on open files, when the file sets none | Passed on | The same |
+| Out-of-memory score | Passed on | The same |
+| A capability that was given up, secure bits, `NoNewPrivs` | Passed on | The same |
+| Fixed memory addresses, timer slack, huge pages off, core dump filter | Passed on | The same |
+| Login user (`/proc/self/loginuid`) | Passed on | The same |
+
+The caller's environment does not reach the program under either.
 
 ## How it ends
 
@@ -86,9 +120,12 @@ With the test bundle's own file, unchanged, `runc` also gives status 0. It leave
 | A signal reaches the runtime while the program runs | plaster | `runc` |
 |---|---|---|
 | `TERM`. The program catches it and exits with 5 | 143. **The program runs on** | The program gets it. 5 |
-| `INT` | 130. **The program runs on** | The program ends too. 130 |
+| `TERM`. The program is a plain `sleep` and does not catch it | 143. **The program runs on** | After three seconds both are still there |
+| `INT`. The program is a shell | 130. **The program runs on** | The program ends too. 130 |
 | `KILL` | 137. The program runs on | The same |
 | The program sends `TERM` to its own process group | **plaster, the shell that started it and a process beside it are killed** | Only the container gets it |
+
+So `runc` does not always stop the program either. The program is process 1 of its own namespace, and the kernel drops a `TERM` that process 1 does not catch. But `runc` stays and goes on waiting, so nothing is left alone.
 
 ## What each refuses
 
@@ -109,37 +146,58 @@ With the test bundle's own file, unchanged, `runc` also gives status 0. It leave
 | No `pid` namespace | 125, it would show the host's processes | Runs |
 | A hostname and no `uts` namespace | 125, it would rename the host | 1, `unable to set hostname without a private UTS namespace` |
 | No `config.json`, or a broken one, or no `process.args` | 125, and says which | 1, and says which |
+| No `ociVersion` | 125, and says so | Runs |
+| A namespace type listed twice | Runs | 1, `duplicated ns` |
+| An environment entry with no name, `=noname` | Runs | 1, `name cannot be empty` |
+| `PATH` is `.`, and the program is in the working folder | Runs | 1, `cannot run executable found relative to current directory` |
+
+| The file sets | plaster | `runc` |
+|---|---|---|
+| The same name twice in `process.env` | Passes both on | Passes only the last on |
+| `PATH=/none`, then `PATH=/bin` | 127, `program not found: inside` | Runs it |
+| `domainname` | Ignores it, and says nothing | Applies it |
+| `process.user.umask` | Ignores it, and says nothing | Applies it |
+| `hostname` as an empty text | Empties the hostname | Leaves the host's name |
 
 ## The two questions from pull request 66
 
-**A `rootfs` that is a link out of the bundle.** `runc` refuses it, and any other link there, even to a folder in the same bundle. plaster follows it and says nothing.
+**A `rootfs` that is a link out of the bundle.** `runc` refuses it, and any other link there, even to a folder in the same bundle. plaster follows it and says nothing. The architect has decided that plaster will refuse it too: #107.
 
 **The host's path in `/proc/self/mountinfo`.** Both show it, in the same way. The line for `/` names the root folder's path inside its file system: `/plaster/rootfs` and `/runc/rootfs` here, where the bundles were in a file system of their own. plaster shows no more than `runc` does.
 
 ## Every difference, and what it is
 
-The numbers match the first table.
+There are 25. Three are defects, and 22 are expected for now. "Expected" means that plaster was asked to do so, or that a version or an issue covers it, unless the row says that nothing does. What the architect decided on 1 January 2027 is in [the Orchestrator log](https://github.com/vEraICH/plaster/issues/85) and in #107.
 
 | | Difference | Expected for now, or a defect |
 |---|---|---|
 | 1 | No mounts except `/proc`, and no `/dev` | Expected: the mounts and devices are 0.0.4, and #63 will warn about the mounts |
-| 2 | No `HOME` when the file does not set it | Expected: #9 asks for exactly the environment in the file |
-| 3 | `/proc` is always mounted, even when the file does not ask, and with its own options | Expected: #9 was built so until mounts are read. The options are stricter than `runc`'s |
-| 4 | Capabilities, `noNewPrivileges`, limits, read-only root, masked and read-only paths are not applied | Expected: #63 will warn. Capabilities and the paths are 0.0.5, the read-only root and the rest have no issue yet |
-| 5 | `lo` is down, so a program cannot talk to itself on 127.0.0.1 | Expected: no issue covers it, and the file cannot ask for it. Worth deciding with 0.0.4 |
-| 6 | No cgroup of its own | Expected: 0.0.4 |
-| 7 | The program is in the host's session and process group | **Defect**: [#105](https://github.com/vEraICH/plaster/issues/105). An ordinary script can kill host processes by accident |
-| 8 | Ignored and blocked signals and the `umask` pass from whoever starts plaster to the program | Expected: #68 left what a program inherits as a later design question. No issue covers it |
-| 9 | A signal that ends plaster leaves the program running | **Defect**: [#104](https://github.com/vEraICH/plaster/issues/104). `runc` passes the signal on. For `KILL` the two are the same |
-| 10 | 125, 126 and 127, where `runc` uses 1 and 255 | Expected: plaster chose the numbers `docker run` uses |
-| 11 | Other words in the messages | Expected for `plaster run`. Docker reads some of `runc`'s words, and #94 and #96 ask for those |
-| 12 | A `rootfs` that is a link is followed | Expected: the architect kept it in #66, because whoever writes the bundle chooses the root. `runc` is stricter, so it may be worth a second look |
-| 13 | A missing `proc` or working folder is refused, where `runc` makes it | Expected: plaster does not write into the bundle, and says what is missing |
-| 14 | A working folder with no `/` in front is accepted, counted from `/` | Expected: harmless, since it stays inside the root. The specification asks for an absolute path, so refusing it would be more correct. No issue covers it |
-| 15 | `cgroup` namespace, other users, and joining a namespace are refused | Expected: plaster says so. The `cgroup` namespace is 0.0.4. The other two have no issue yet |
-| 16 | No `mount` or no `pid` namespace is refused | Expected: on purpose, to protect the host. `runc` left mounts behind here |
+| 2 | `runc` leaves `/run/runc`, where it keeps its records | Expected: plaster keeps no records yet. That is #93 |
+| 3 | No `HOME` when the file does not set it | Expected: #9 asks for exactly the environment in the file |
+| 4 | Descriptors 0, 1 and 2 are the caller's own, not pipes. If one is a host folder, the program can read that folder | Expected: #9 asks that the program finds exactly these three open. Whoever starts plaster chooses them |
+| 5 | `/proc` is always mounted, even when the file does not ask, and with its own options | Expected: #9 was built so until mounts are read. The options are stricter than `runc`'s |
+| 6 | Capabilities, `noNewPrivileges`, limits, read-only root, masked and read-only paths are not applied | Expected: #63 will warn. Capabilities and the paths are 0.0.5. The read-only root, limits and `noNewPrivileges` have no issue yet that applies them |
+| 7 | `lo` is down, so a program cannot talk to itself on 127.0.0.1 | Expected: #9 says an empty network namespace is correct for now. The architect put it in 0.0.4 |
+| 8 | No cgroup of its own | Expected: 0.0.4 |
+| 9 | The program is in the host's session and process group, and keeps the caller's terminal | **Defect**: [#105](https://github.com/vEraICH/plaster/issues/105). An ordinary script can kill host processes by accident. #107 fixes it |
+| 10 | A signal that ends plaster leaves the program running | **Defect**: [#104](https://github.com/vEraICH/plaster/issues/104). `runc` passes the signal on and keeps waiting. For `KILL` the two are the same. #107 fixes it |
+| 11 | The caller's group and extra groups pass to the program | **Defect**: [#109](https://github.com/vEraICH/plaster/issues/109). The file says group 0, and plaster itself refuses a file that says any other. Yet the program runs with another |
+| 12 | Ignored and blocked signals and the `umask` pass from the caller to the program | Expected: the architect put both in 0.0.3, where `create` decides in full what a program inherits |
+| 13 | The allowed processors and the session keyring pass from the caller to the program | Expected: neither is in the file. They belong to the same decision in 0.0.3. No issue names them yet |
+| 14 | A name that is twice in `process.env` is passed on twice, and the first `PATH` is used | Expected: #9 asks for exactly the environment in the file. But it can decide whether the program runs, and nothing says which entry should win. For the architect |
+| 15 | `domainname` and `process.user.umask` are ignored silently | Expected: #63 now lists both and will warn |
+| 16 | 125, 126 and 127, where `runc` uses 1 and 255 | Expected: plaster chose the numbers `docker run` uses |
+| 17 | Other words in the messages | Expected for `plaster run`. Docker reads some of `runc`'s words, and #94 and #96 ask for those |
+| 18 | A `rootfs` that is a link is followed | Expected until #107, which refuses it |
+| 19 | A `process.cwd` without a `/` in front is accepted, and counted from `/` | Expected until #107, which refuses it. The specification asks for an absolute path |
+| 20 | A missing `proc` or working folder is refused, where `runc` makes it | Expected: plaster does not write into the bundle, and says what is missing |
+| 21 | `cgroup` namespace, other users, and joining a namespace are refused | Expected: plaster says so. The `cgroup` namespace is 0.0.4. The other two have no issue yet |
+| 22 | No `mount` or no `pid` namespace is refused | Expected: on purpose, to protect the host. `runc` left mounts behind here |
+| 23 | A file with no `ociVersion` is refused | Expected: the specification requires it. `runc` is looser |
+| 24 | A namespace type listed twice, an environment entry with no name, and `PATH=.` are accepted | Expected: harmless here. No issue covers them |
+| 25 | An empty `hostname` empties the name | Expected: plaster does what the file says. No issue covers it |
 
-**One thing for #63.** `runc spec` looks at the machine it runs on. On cgroup version 2 it adds the `cgroup` namespace, and plaster refuses that file. The sample in the repository does not have it, and runs. "The standard `runc spec` sample" in #63 is true only of the sample in the repository.
+**The `runc spec` file.** `runc spec` looks at the machine it runs on. On cgroup version 2 it adds the `cgroup` namespace, and plaster refuses that file. The sample in the repository does not have it, and runs. The architect has decided to keep refusing it until 0.0.4, and #107 adds a sentence about it to the README.
 
 ## Times
 
@@ -164,18 +222,17 @@ The two do not do the same work. `runc` makes a cgroup, sets up `/dev` and every
 
 - A real machine, ARM, and a kernel older than 5.9.
 - A machine with systemd, AppArmor or SELinux, and cgroup version 1.
-- A terminal, and Ctrl-C typed in one. Signals were sent with `kill`.
+- A terminal that the file asks for, and Ctrl-C typed in one. Signals were sent with `kill`.
 - `runc` as an ordinary user, and user namespaces.
 - `runc create` and `runc start`. plaster has no such commands yet.
 - Settings in neither file: system call filters, hooks, `sysctl`, resource limits, device rules.
-- The kernel's key store: `runc` gives the program a new session keyring. What it sees of the caller's was not looked at.
+- Other things a caller can change: a system call filter, a time namespace, a memory policy, real-time scheduling.
 - A root folder made of layers, and a real image.
 - Memory use, and many containers at once.
-- Standard input that is a folder of the host, passed on to the program.
 
 ## The scripts
 
-Both need root, a C compiler, `jq`, `runc`, and a static `busybox`. **Use a virtual machine that is thrown away afterwards.** They refuse to start without `THROWAWAY=yes`, and that word is the only check. Build plaster first, as in the [README](../../README.md#building).
+Both need root, a C compiler with a static libc, `jq`, `runc`, and a static `busybox`. `compare.sh` also needs the usual tools of `util-linux` and `/dev/pts`. **Use a virtual machine that is thrown away afterwards.** They refuse to start without `THROWAWAY=yes`, and that word is the only check. Build plaster first, as in the [README](../../README.md#building).
 
 `compare.sh`:
 
@@ -183,7 +240,7 @@ Both need root, a C compiler, `jq`, `runc`, and a static `busybox`. **Use a virt
 #!/bin/bash
 # Runs the same bundles with plaster and with runc, and prints what each does.
 # usage: sudo env THROWAWAY=yes P=/path/to/plaster-bin REPO=/path/to/plaster bash compare.sh [part]
-# The parts are inside, start, root, refuse and signals. Without one, all of them run.
+# The parts are inside, caller, start, file, root, refuse and signals. Without one, all of them run.
 # It starts containers as root. Use a virtual machine that is thrown away afterwards.
 [ "${THROWAWAY:-}" = yes ] || { echo "Only in a machine that is thrown away afterwards." >&2; exit 2; }
 W=$(mktemp -d); mount -t tmpfs tmpfs "$W"; mount --make-rshared /   # shared, as systemd does
@@ -233,6 +290,59 @@ make "$MOUNTS" .; WITH="env --ignore-signal=INT,USR1 --block-signal=TERM,USR2"; 
 make "$MOUNTS" "$(sh_ 'umask')"; FIRST="umask 077"; both "started with umask 077"
 fi
 
+if part caller; then
+# What a program gets from whoever starts the runtime. "caller set" changes its own process and
+# then becomes another program. "caller show" prints what it finds.
+cat > "$W/caller.c" <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <sched.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/personality.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static void put(const char *path, const char *text) {
+    int f = open(path, O_WRONLY); if (f < 0 || write(f, text, strlen(text)) < 0) perror(path); close(f); }
+static void get(const char *path) {
+    char b[4096]; int f = open(path, O_RDONLY), n = f < 0 ? 0 : read(f, b, 4095); b[n > 0 ? n : 0] = 0;
+    b[strcspn(b, "\n")] = 0; printf("%s: %s\n", path, b); }
+int main(int n, char **a) {
+    if (n > 2) {
+        put("/proc/self/oom_score_adj", "300"); put("/proc/self/loginuid", "1234"); put("/proc/self/coredump_filter", "0x1");
+        struct rlimit files = {500, 600}; setrlimit(RLIMIT_NOFILE, &files);
+        setpriority(PRIO_PROCESS, 0, 5); syscall(SYS_ioprio_set, 1, 0, 2 << 13 | 7);
+        struct sched_param none = {0}; sched_setscheduler(0, SCHED_BATCH, &none);
+        cpu_set_t one; CPU_ZERO(&one); CPU_SET(0, &one); sched_setaffinity(0, sizeof one, &one);
+        personality(ADDR_NO_RANDOMIZE); prctl(PR_SET_TIMERSLACK, 77777); prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+        prctl(PR_CAPBSET_DROP, 25 /* CAP_SYS_TIME */); prctl(PR_SET_SECUREBITS, 4 /* no setuid fixup */);
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        syscall(SYS_keyctl, 1 /* join a new session keyring */, "callers-keys"); syscall(SYS_add_key, "user", "secret", "x", 1, -3);
+        execvp(a[2], a + 2); perror(a[2]); return 99;
+    }
+    cpu_set_t set; sched_getaffinity(0, sizeof set, &set); struct rlimit l; getrlimit(RLIMIT_NOFILE, &l); char d[256] = "none";
+    printf("processors: %d\nnice: %d\npolicy: %d\n", CPU_COUNT(&set), getpriority(PRIO_PROCESS, 0), sched_getscheduler(0));
+    printf("disk priority: %ld\npersonality: %x\ntimer slack: %d\n", syscall(SYS_ioprio_get, 1, 0), personality(0xffffffff), prctl(PR_GET_TIMERSLACK));
+    printf("huge pages off: %d\nsecure bits: %d\nno new privileges: %d\n", prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0), prctl(PR_GET_SECUREBITS), prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
+    printf("open files: %ld %ld\nmay set the time: %d\n", (long)l.rlim_cur, (long)l.rlim_max, prctl(PR_CAPBSET_READ, 25));
+    syscall(SYS_keyctl, 6 /* describe */, -3, d, sizeof d); printf("session keyring: %s\n", d);
+    printf("the caller's key: %s\n", syscall(SYS_keyctl, 10 /* search */, -3, "user", "secret", 0) > 0 ? "found" : "not found");
+    get("/proc/self/oom_score_adj"); get("/proc/self/loginuid"); get("/proc/self/sessionid"); get("/proc/self/coredump_filter"); return 0;
+}
+C
+cc -static -o "$W/base/rootfs/bin/caller" "$W/caller.c" || exit 1
+make "$MOUNTS" '.process.args=["caller","show"]'; both "what is usual here"
+make "$MOUNTS" '.process.args=["caller","show"]'; WITH="$W/base/rootfs/bin/caller set"; both "started by a caller that changed all of these"
+IDS='grep -E "^(Uid|Gid|Groups)" /proc/self/status'
+make "$MOUNTS" "$(sh_ "$IDS")"; WITH="setpriv --regid 27 --groups 4,27"; both "started with group 27 and extra groups 4 and 27"
+make "$MOUNTS" "$(sh_ "$IDS")"; WITH="setpriv --groups 4,27"; both "started with group 0 and extra groups 4 and 27"
+make "$MOUNTS" "$(sh_ 'ls -l /proc/self/fd/0 /proc/self/fd/1; cat /proc/self/fd/0/hostname')"; FIRST="exec 0</etc"; both "standard input is the folder /etc of the host"
+make "$MOUNTS" "$(sh_ 'echo "terminal of process 1: $(cut -d" " -f7 /proc/1/stat)"; ls -l /proc/self/fd/0')"
+for r in plaster runc; do echo "--- $r, started from a terminal"; command_of $r; script -qec "${CMD[*]}" /dev/null </dev/null; done
+fi
+
 if part start; then
 make "$MOUNTS" '.process.args=["inside","--exit","7"]'; both "exits with 7"
 make "$MOUNTS" "$(sh_ 'exit 7')"; WITH="env --ignore-signal=CHLD"; both "exits with 7, started with CHLD ignored"
@@ -249,6 +359,17 @@ make "$MOUNTS" "$SAY | .process.cwd=\"/no/folder\""; both "a working folder that
 make "$MOUNTS" "$SAY | .process.cwd=\"bin\""; both "a working folder that is not absolute"
 make "$MOUNTS" '.process.env+=["HOME=/home/me","GREETING=again"]'; both "HOME set, and one name twice"
 make "$MOUNTS" "$SAY"; for r in plaster runc; do rmdir "$W/$r/rootfs/proc"; done; both "no proc folder in the root folder"
+fi
+
+if part file; then
+make "$MOUNTS" '.process.env=["PATH=/none","PATH=/bin"]'; both "PATH twice, and only the last finds the program"
+make "$MOUNTS" "$SAY"' | .process.env+=["=noname"]'; both "an environment entry with no name"
+make "$MOUNTS" "$SAY"' | .process.env=["PATH=."]'; both "PATH is ."
+make "$MOUNTS" "$(sh_ 'cat /proc/sys/kernel/domainname')"' | .domainname="plaster.test"'; both "domainname is set"
+make "$MOUNTS" "$(sh_ 'umask')"' | .process.user.umask=63'; both "process.user.umask is set, to 077"
+make "$MOUNTS" "$(sh_ 'echo "hostname: $(cat /proc/sys/kernel/hostname)"')"' | .hostname=""'; both "hostname is empty"
+make "$MOUNTS" "$SAY | del(.ociVersion)"; both "no ociVersion"
+make "$MOUNTS" "$SAY"' | .linux.namespaces+=[{type:"ipc"}]'; both "a namespace type listed twice"
 fi
 
 if part root; then
@@ -273,13 +394,17 @@ fi
 
 if part signals; then
 # A signal sent to the runtime while the program runs. The program ends with 5 when TERM reaches it.
-for s in TERM INT KILL; do echo; echo "=== $s is sent to the runtime"
-    make "$MOUNTS" "$(sh_ 'trap "echo the program got TERM; exit 5" TERM; while :; do sleep 1; done')"
+CATCHES="$(sh_ 'trap "echo the program got TERM; exit 5" TERM; while :; do sleep 1; done')"
+signal() { echo; echo "=== $1 is sent to the runtime, and the program $2"; make "$MOUNTS" "$3"
     for r in plaster runc; do echo "--- $r"; WITH="env --default-signal=INT,TERM"; (start $r) </dev/null 2>&1 & pid=$!
-        until app=$(pgrep -f '^sh -c trap'); do sleep 1; done; sleep 2; kill -$s $pid; sleep 2
-        kill -0 $pid 2>/dev/null && echo "after 2 seconds: the runtime is still there"
-        kill -0 $app 2>/dev/null && echo "after 2 seconds: the program is still there, its parent is $(ps -o ppid= -p $app)"
-        kill -KILL $app 2>/dev/null; wait $pid 2>/dev/null; echo "exit status $?"; runc delete -f c1 2>/dev/null; WITH=; done; done
+        until app=$(pgrep -f "$4"); do sleep 1; done; sleep 2; kill -$1 $pid; sleep 3
+        kill -0 $pid 2>/dev/null && echo "after 3 seconds: the runtime is still there"
+        kill -0 $app 2>/dev/null && echo "after 3 seconds: the program is still there, its parent is process $(ps -o ppid= -p $app)"
+        kill -KILL $app 2>/dev/null; wait $pid 2>/dev/null; echo "exit status $?"; runc delete -f c1 2>/dev/null; WITH=; done; }
+signal TERM "catches it" "$CATCHES" '^sh -c trap'
+signal TERM "does not catch it" '.process.args=["sleep","1000"]' '^sleep 1000'
+signal INT "is a shell" "$CATCHES" '^sh -c trap'
+signal KILL "is a shell" "$CATCHES" '^sh -c trap'
 # A program that signals its own process group, as a script does with "kill 0". The neighbour is a
 # process on the host, started by the same shell as the runtime.
 echo; echo "=== the program sends TERM to its own process group"
