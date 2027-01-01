@@ -1,5 +1,5 @@
-/// Starts a bundle's program in its own namespaces, with the bundle's folder as its root, and
-/// waits for it to end.
+/// Starts a bundle's program in its own namespaces, with the bundle's folder as its root, passes
+/// signals on to it, and waits for it to end.
 namespace plaster.launch
 
 // What `plaster run` exits with when it is not the program's own exit status. `docker run` uses the
@@ -14,11 +14,15 @@ priv const SIGNAL: u8 = 128
 /// no name for it.
 priv const ENOEXEC: i32 = 8
 
+/// The signals plaster passes on to the program while it waits. Each would otherwise end plaster.
+priv const PASSED_ON: [i32; 6] = [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGUSR1, std.os.SIGUSR2, std.os.SIGTERM]
+
 /// Runs the program that `config.json` in the folder `bundle` names, and answers its exit status.
 /// Anything else is said on standard error, and the answer is 127 when the program is not found,
 /// 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
-/// signal ends the program, the answer is 128 plus the signal's number. Before the program starts,
-/// each setting that plaster does not apply yet is named in a warning on standard error.
+/// signal ends the program, the answer is 128 plus the signal's number. When one of `PASSED_ON`
+/// arrives before the program has started, the answer is the same and the program never starts.
+/// Before that, each setting plaster does not apply yet is named in a warning on standard error.
 pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
     let spec = plaster.spec.load(bundle) catch {
         std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),
@@ -26,10 +30,18 @@ pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys
         plaster.spec.Error.Malformed { reason } => return stop(FAILED, "config.json cannot be used: ${reason}"),
     }
     if refusal(spec) is .Some(reason) { return stop(FAILED, reason) }
+    // Folded, because a `/` or a `/.` at the end would have the kernel look past a link. Only the last
+    // part of the path counts: a link above it is fine, and so is one in `bundle`, which the file
+    // does not choose.
+    let root = std.path.join(bundle, std.path.normalize(spec.root.path))
+    // One that cannot be looked at is left for the child, which says why.
+    if (try std.sys.Fs.stat(root)) is .Ok(found) && found.kind == .Symlink {
+        return stop(FAILED, "config.json sets root.path to ${quoted(spec.root.path)}, which is a symbolic link. The root folder must be the folder itself")
+    }
     // A line that cannot be written, because standard error is closed or full, is dropped. The
     // program still runs.
     for line in warnings(spec) { std.sys.Stdio.eprintln(line) }
-    start(std.path.join(bundle, spec.root.path), spec)
+    start(root, spec)
 }
 
 /// Pure: why plaster will not start what `spec` asks for, if it will not. Each of these would run
@@ -38,7 +50,7 @@ priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
     for entry in spec.namespaces {
         let name = kind_name(entry.kind)
         if entry.path is .Some(path) {
-            return .Some("config.json gives the ${name} namespace the path \"${path}\", which asks to join a namespace that exists. Joining is not supported yet")
+            return .Some("config.json gives the ${name} namespace the path ${quoted(path)}, which asks to join a namespace that exists. Joining is not supported yet")
         }
         if flag(entry.kind) == 0 {
             return .Some("config.json lists the namespace type ${name}, which plaster cannot create yet")
@@ -56,6 +68,9 @@ priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
     let user = spec.process.user
     if user.uid != 0 || user.gid != 0 {
         return .Some("config.json sets process.user to user ${user.uid} and group ${user.gid}. plaster can only run as user 0 and group 0 yet")
+    }
+    if !spec.process.cwd.starts_with("/") {
+        return .Some("config.json sets process.cwd to ${quoted(spec.process.cwd)}. It must be a full path, which starts with /")
     }
     .None
 }
@@ -109,11 +124,24 @@ priv fn kind_name(kind: plaster.spec.Kind) -> str {
     }
 }
 
+/// What plaster knew and changed before `fork`, for the child.
+priv struct Before {
+    /// The mount namespace plaster was started in.
+    mounts: str,
+    /// Plaster's own process number, as `/proc` shows it.
+    number: str,
+    /// The signals plaster blocked for its own use. One that its caller had blocked is not among them.
+    blocked: Vec<i32>,
+}
+
 /// Starts the program in a child process and waits for it.
 priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+    let watched = PASSED_ON.to_vec()
+    watched.push(std.os.SIGCHLD)
     let doing = "read which mount namespace plaster is in"
     try {
-        let host_mounts = plaster.kernel.Kernel.mount_namespace()?
+        let mounts = plaster.kernel.Kernel.mount_namespace()?
+        let number = std.sys.Fs.read_link("/proc/self")?
         // Only children move into a new process namespace, so this one comes before `fork`. The
         // child creates the others, and this process stays in the host's.
         doing = "create the process namespace"
@@ -122,34 +150,90 @@ priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.K
         // fail. The program starts with it at its default too.
         doing = "set the signal SIGCHLD back to its default"
         plaster.kernel.Kernel.reset_signal(std.os.SIGCHLD)?
+        // Before `fork`, so that none is missed: until here a signal ends plaster with nothing
+        // started, and from here on the kernel keeps it for `attend`.
+        doing = "block the signals it passes on"
+        let blocked = plaster.kernel.Kernel.block_signals(watched)?
         doing = "start a process"
         let child = plaster.kernel.Kernel.fork()?
         if child == 0 {
-            let code = become_the_app(root, spec, host_mounts)
+            let code = become_the_app(root, spec, Before { mounts, number, blocked })
             plaster.kernel.Kernel.exit(code)
             // Only a fake kernel gets here.
             return code
         }
+        // If this fails plaster ends, and the kernel ends the program with it.
         doing = "wait for the program"
-        match plaster.kernel.Kernel.waitpid(child)? {
-            .Exited { code } => code,
-            .Killed { signal } => SIGNAL + signal,
-        }
-    } catch { error => stop(FAILED, "cannot ${doing}: ${error_name(error)}") }
+        attend(child, watched)?
+    } catch {
+        std.os.Errno { code } => stop(FAILED, "cannot ${doing}: ${error_name(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => stop(FAILED, "cannot read ${path}: ${kind}"),
+    }
 }
 
-/// Everything the child does. It returns only when the program could not be started, and answers
-/// the child's exit code. `host_mounts` is the mount namespace plaster was started in.
-priv fn become_the_app(root: str, spec: plaster.spec.Spec, host_mounts: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+/// Waits for the program, which is the process `child`, and answers its exit status. Until it ends,
+/// every other signal of `watched` that arrives is passed on to it. All of them must be blocked.
+priv fn attend(child: i32, watched: Vec<i32>) -> u8 needs { plaster.kernel.Kernel, std.sys.Stdio } fails { std.os.Errno } {
+    loop {
+        let signal = plaster.kernel.Kernel.next_signal(watched)?
+        if signal != std.os.SIGCHLD {
+            // The number is still the program's, also when it has just ended: the kernel gives it to
+            // no other process before `ended` has said how it ended, and nothing is sent after that.
+            try { plaster.kernel.Kernel.kill(child, signal)? } catch { error =>
+                std.sys.Stdio.eprintln("plaster: cannot pass the signal ${signal} on to the program: ${error_name(error)}")
+            }
+            continue
+        }
+        // This may be about another child, or one that only stopped, and one signal can stand for
+        // several. So the kernel is asked about this child each time.
+        if plaster.kernel.Kernel.ended(child)? is .Some(ending) {
+            return match ending {
+                .Exited { code } => code,
+                .Killed { signal } => SIGNAL + signal,
+            }
+        }
+    }
+}
+
+/// The number of this process's parent, as `/proc` shows it. C's `getppid` does not help: it
+/// answers 0 when the parent is outside this process's own process namespace, whether the parent
+/// lives or not.
+priv fn parent_number() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let place = "/proc/self/status"
+    let status = std.text.from_utf8_lossy(std.sys.Fs.read(place)?)
+    for line in status.lines() {
+        if line.starts_with("PPid:") { return line["PPid:".len()..line.len()].trim() }
+    }
+    fail std.sys.io_of(std.os.EINVAL, place)
+}
+
+/// Everything the child does. It returns only when the program was not started, and answers the
+/// child's exit code.
+priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
     let flags: i32 = 0
     for entry in spec.namespaces { if entry.kind != .Pid { flags = flags | flag(entry.kind) } }
-    let doing = "create the namespaces"
+    let doing = "start a session for the program"
     try {
+        // Without it, a program that signals its own group reaches the processes beside plaster.
+        plaster.kernel.Kernel.new_session()?
+        // The groups before the user, because only root may change them.
+        doing = "leave the groups of plaster's caller"
+        plaster.kernel.Kernel.leave_groups()?
+        doing = "become group 0"
+        plaster.kernel.Kernel.set_group(0)?
+        doing = "become user 0"
+        plaster.kernel.Kernel.set_user(0)?
+        // After the lines above, because a change of user or group makes the kernel forget it. It does
+        // nothing for a parent that has ended already, so that is looked at after it.
+        doing = "have the kernel end the program when plaster ends"
+        plaster.kernel.Kernel.end_with_parent()?
+        if parent_number()? != before.number { return stop(FAILED, "plaster has ended, so the program was not started") }
+        doing = "create the namespaces"
         plaster.kernel.Kernel.unshare(flags)?
         // The kernel is asked again, because the steps below would take away the host's own root
         // folder if this were still the host's mount namespace.
         doing = "read which mount namespace the new process is in"
-        if plaster.kernel.Kernel.mount_namespace()? == host_mounts {
+        if plaster.kernel.Kernel.mount_namespace()? == before.mounts {
             return stop(FAILED, "the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted")
         }
         // Before any other mount, or the changes below would reach the host.
@@ -175,11 +259,38 @@ priv fn become_the_app(root: str, spec: plaster.spec.Spec, host_mounts: str) -> 
         }
         doing = "enter process.cwd, ${spec.process.cwd}"
         plaster.kernel.Kernel.chdir(spec.process.cwd)?
+        // The kernel would drop these when they are unblocked, as it drops every signal that process 1
+        // does not catch, and the program would run on although it was told to end.
+        doing = "take the signals that came before the program"
+        let passed_on = before.blocked.filter { signal => signal != std.os.SIGCHLD }
+        while plaster.kernel.Kernel.kept_signal(passed_on)? is .Some(signal) {
+            if !plaster.kernel.Kernel.ignores_signal(signal)? { return SIGNAL + signal.to_u8() }
+        }
+        doing = "unblock the signals plaster blocked"
+        plaster.kernel.Kernel.unblock_signals(before.blocked)?
         // A descriptor left open here could be a way out of the container.
         doing = "close plaster's open files"
         plaster.kernel.Kernel.close_from(3)?
-    } catch { error => return stop(FAILED, "cannot ${doing}: ${error_name(error)}") }
-    execute(spec.process.args, spec.process.env)
+    } catch {
+        std.os.Errno { code } => return stop(FAILED, "cannot ${doing}: ${error_name(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),
+    }
+    execute(spec.process.args, last_of_each(spec.process.env))
+}
+
+/// Pure: `env` with only the last entry for each name, in the file's order. Names that differ in
+/// upper and lower case are different names. An entry without a name or a `=` is kept as it is.
+priv fn last_of_each(env: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let kept: Vec<str> = []
+    for at in 0..env.len() {
+        let entry = env[env.len() - 1 - at]
+        let end = entry.find("=") ?? 0
+        let name = entry[0..end].clone()
+        if end == 0 || seen.insert(name) { kept.push(entry.clone()) }
+    }
+    kept.reverse()
+    kept
 }
 
 /// Tries each place the program may be, and becomes the first that runs. Like a shell, it goes on
@@ -227,9 +338,10 @@ priv fn places(name: str, env: Vec<str>) -> Vec<str> {
     found
 }
 
-/// Says why plaster stops, and answers `code`.
+/// Says why plaster stops, and answers `code`. `reason` may hold text from the file, so what could
+/// change the terminal or start a new line is written as an escape.
 priv fn stop(code: u8, reason: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("plaster: ${reason}")
+    std.sys.Stdio.eprintln("plaster: ${std.text.escape_term_hazards(reason)}")
     code
 }
 

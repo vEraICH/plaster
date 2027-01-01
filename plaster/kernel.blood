@@ -15,6 +15,35 @@ pub service Kernel {
     /// children of this process get the same, and so does a program it becomes. Other signals stay as
     /// they are.
     fn reset_signal(signal: i32) fails { std.os.Errno };
+    /// Blocks `signals`: the kernel then keeps each one that arrives until it is taken with
+    /// `next_signal`, or unblocked. It keeps one of each kind, however many arrive. Answers those of
+    /// `signals` that were not blocked before, which are the ones to unblock again.
+    fn block_signals(signals: Vec<i32>) -> Vec<i32> fails { std.os.Errno };
+    /// Unblocks `signals`, and no others. One that was kept reaches this process at once.
+    fn unblock_signals(signals: Vec<i32>) fails { std.os.Errno };
+    /// Waits for one of `signals`, which must be blocked, takes it, and answers its number.
+    fn next_signal(signals: Vec<i32>) -> i32 fails { std.os.Errno };
+    /// Takes one of `signals`, which must be blocked, if one has arrived already. It does not wait.
+    fn kept_signal(signals: Vec<i32>) -> Option<i32> fails { std.os.Errno };
+    /// Whether this process was started with `signal` ignored. `signal` must be blocked, because it
+    /// has its default effect for the moment this takes. One that is ignored and was kept is dropped.
+    fn ignores_signal(signal: i32) -> bool fails { std.os.Errno };
+    /// Sends `signal` to the one process `pid`. Fails with `EINVAL` for 0 and below, which mean groups
+    /// of processes to the kernel. Use it only on a child that has not been waited for yet: the
+    /// kernel may give a number to another process after that.
+    fn kill(pid: i32, signal: i32) fails { std.os.Errno };
+    /// Has the kernel end this process with `SIGKILL` when its parent ends. It does nothing if the
+    /// parent has ended already. The kernel forgets this when the process changes its user or group,
+    /// or becomes a program that does.
+    fn end_with_parent() fails { std.os.Errno };
+    /// Starts a session with this process alone in it, and a group of processes of the same number.
+    /// It has no terminal.
+    fn new_session() fails { std.os.Errno };
+    /// Leaves every extra group this process is in.
+    fn leave_groups() fails { std.os.Errno };
+    fn set_group(gid: u32) fails { std.os.Errno };
+    /// After this, a process that is no longer root cannot change its groups.
+    fn set_user(uid: u32) fails { std.os.Errno };
     /// Splits this process in two. Answers 0 in the child, and the child's number in the parent.
     fn fork() -> i32 fails { std.os.Errno };
     /// Replaces this process with the program at `path`. `args` starts with the program's own name,
@@ -26,6 +55,9 @@ pub service Kernel {
     /// Waits for the child `pid` to end and answers how it ended. Fails with `ECHILD` when this
     /// process ignores `SIGCHLD`, because the kernel then forgets a child as soon as it ends.
     fn waitpid(pid: i32) -> Ending fails { std.os.Errno };
+    /// How the child `pid` ended, or nothing when it has not ended. It does not wait. Once this has
+    /// answered how, `pid` may belong to another process.
+    fn ended(pid: i32) -> Option<Ending> fails { std.os.Errno };
     /// Ends this process at once. The real kernel never returns from this; a fake does.
     fn exit(code: u8);
     fn sethostname(name: str) fails { std.os.Errno };
@@ -72,6 +104,16 @@ pub const MOUNT_PRIVATE: u64 = 0x40000    // MS_PRIVATE
 /// `MNT_DETACH`, for `umount2`.
 priv const DETACH: i32 = 2
 
+/// `WNOHANG`, for `waitpid`.
+priv const DO_NOT_WAIT: i32 = 1
+
+/// `PR_SET_PDEATHSIG`, for `prctl`.
+priv const SIGNAL_AT_PARENT_END: i32 = 1
+
+/// C's `sigset_t`. Signal `n` is bit `n - 1` of the first word, and the kernel reads only that word.
+@repr(C)
+priv struct SignalSet { words: [u64; 16] }
+
 /// The number of `close_range`, the same on every processor. It is reached by number because older
 /// versions of libc have no name for it.
 priv const CLOSE_RANGE: i64 = 436
@@ -86,6 +128,16 @@ priv extern service Libc {
     fn readlink(path: std.ffi.CStr, mut into: [u8]) -> i64 fails { std.os.Errno } = "readlink"
     /// Answers the address of the handler that was there before, which is never negative.
     fn signal(number: i32, handler: u64) -> i64 fails { std.os.Errno } = "signal"
+    fn sigprocmask(how: i32, signals: SignalSet, mut before: SignalSet) -> i32 fails { std.os.Errno } = "sigprocmask"
+    /// `info` is 0, because nothing but the number is wanted. Without a `timeout` it waits as long as
+    /// it takes. With one, the list is C's `timespec`: seconds, then nanoseconds.
+    fn sigtimedwait(signals: SignalSet, info: u64, @ptr timeout: Option<[i64]>) -> i32 fails { std.os.Errno } = "sigtimedwait"
+    fn kill(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
+    fn prctl(option: i32, ...value: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn setsid() -> i32 fails { std.os.Errno } = "setsid"
+    fn setgroups(count: u64, @ptr groups: Option<[u32]>) -> i32 fails { std.os.Errno } = "setgroups"
+    fn setgid(gid: u32) -> i32 fails { std.os.Errno } = "setgid"
+    fn setuid(uid: u32) -> i32 fails { std.os.Errno } = "setuid"
     fn fork() -> i32 fails { std.os.Errno } = "fork"
     /// `@ptr` passes a list as a bare pointer, which is what C's argument table is.
     fn execve(path: std.ffi.CStr, @ptr args: [u64], @ptr env: [u64]) -> i32 fails { std.os.Errno } = "execve"
@@ -116,6 +168,49 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     fn reset_signal(signal: i32) fails { std.os.Errno } {
         let _ = Libc.signal(signal, std.os.SIG_DFL)?
     }
+    fn block_signals(signals: Vec<i32>) -> Vec<i32> fails { std.os.Errno } {
+        let before = SignalSet { words: [0; 16] }
+        let _ = Libc.sigprocmask(std.sys.SIG_BLOCK, signal_set(signals), mut before)?
+        signals.filter { signal => before.words[0] & bit(signal) == 0 }
+    }
+    fn unblock_signals(signals: Vec<i32>) fails { std.os.Errno } {
+        let before = SignalSet { words: [0; 16] }
+        let _ = Libc.sigprocmask(std.os.SIG_UNBLOCK, signal_set(signals), mut before)?
+    }
+    fn next_signal(signals: Vec<i32>) -> i32 fails { std.os.Errno } {
+        until_not_interrupted() { try Libc.sigtimedwait(signal_set(signals), 0, .None) }?
+    }
+    fn kept_signal(signals: Vec<i32>) -> Option<i32> fails { std.os.Errno } {
+        // No signal interrupts this, because it does not wait.
+        match try Libc.sigtimedwait(signal_set(signals), 0, .Some([0, 0])) {
+            .Ok(signal) => .Some(signal),
+            .Err(error) => if error.code == std.os.EAGAIN { .None } else { fail error },
+        }
+    }
+    fn ignores_signal(signal: i32) -> bool fails { std.os.Errno } {
+        let before = Libc.signal(signal, std.os.SIG_DFL)?.to_u64()
+        let _ = Libc.signal(signal, before)?
+        before == std.os.SIG_IGN
+    }
+    fn kill(pid: i32, signal: i32) fails { std.os.Errno } {
+        if pid <= 0 { fail std.os.Errno { code: std.os.EINVAL } }
+        let _ = Libc.kill(pid, signal)?
+    }
+    fn end_with_parent() fails { std.os.Errno } {
+        let _ = Libc.prctl(SIGNAL_AT_PARENT_END, std.sys.SIGKILL.to_u64())?
+    }
+    fn new_session() fails { std.os.Errno } {
+        let _ = Libc.setsid()?
+    }
+    fn leave_groups() fails { std.os.Errno } {
+        let _ = Libc.setgroups(0, .None)?
+    }
+    fn set_group(gid: u32) fails { std.os.Errno } {
+        let _ = Libc.setgid(gid)?
+    }
+    fn set_user(uid: u32) fails { std.os.Errno } {
+        let _ = Libc.setuid(uid)?
+    }
     fn fork() -> i32 fails { std.os.Errno } {
         Libc.fork()?
     }
@@ -129,6 +224,12 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
         let status: i32 = 0
         let _ = until_not_interrupted() { try Libc.waitpid(pid, mut status, 0) }?
         ending(status)
+    }
+    fn ended(pid: i32) -> Option<Ending> fails { std.os.Errno } {
+        let status: i32 = 0
+        // No signal interrupts this, because it does not wait.
+        let found = Libc.waitpid(pid, mut status, DO_NOT_WAIT)?
+        if found == 0 { .None } else { .Some(ending(status)) }
     }
     fn exit(code: u8) {
         Libc.exit(code.to_i32())
@@ -184,6 +285,15 @@ priv fn until_not_interrupted(call: () -> Result<i32, std.os.Errno>) -> i32 fail
             .Err(error) => if error.code != std.os.EINTR { fail error },
         }
     }
+}
+
+/// The bit for `signal` in the first word of a `SignalSet`.
+priv fn bit(signal: i32) -> u64 { 1 << (signal - 1).to_u64() }
+
+priv fn signal_set(signals: Vec<i32>) -> SignalSet {
+    let set = SignalSet { words: [0; 16] }
+    for signal in signals { set.words[0] = set.words[0] | bit(signal) }
+    set
 }
 
 /// The list C expects: the address of each text, then a zero to mark the end. The addresses are good
