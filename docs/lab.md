@@ -48,7 +48,7 @@ cp "x/boot/vmlinuz-$K" kernel
 depmod -b x "$K"
 ```
 
-This installs no kernel outside. It only unpacks one.
+A warning from `apt-get download` about "unsandboxed" does no harm. This installs no kernel outside. It only unpacks one.
 
 **3. What the machine starts with.**
 
@@ -170,7 +170,8 @@ VM_TIMEOUT=900 $LAB/vmrun "$PWD" 'blood test'
 - **Results get out only as output.** To get files out, print them as text and send everything else away:
 
   ```sh
-  $LAB/vmrun "$PWD" '{ blood build plaster.main -o /tmp/out/p; } >/dev/null 2>&1; tar -C /tmp/out -cz . | base64' | base64 -d | tar -xz -C results
+  mkdir -p /tmp/results
+  $LAB/vmrun "$PWD" '{ blood build plaster.main -o /tmp/out/p; } >/dev/null 2>&1; tar -C /tmp/out -cz . | base64' | base64 -d | tar -xz -C /tmp/results
   ```
 
 - **Something that needs a terminal**: use `script`, as in `script -qec "tty" /dev/null`.
