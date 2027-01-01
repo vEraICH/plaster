@@ -325,11 +325,12 @@ test "waiting for a child answers the code it exited with" {
 
 /// Opens three files and closes the middle one, so that the two left have a gap between them. Answers
 /// their numbers. The kernel passes them on to a program this process becomes, unless they are closed
-/// first: files that `std.sys.Fs` opens would not show a leak, because the kernel closes those itself.
+/// first. That is why this calls C's `open`: the kernel itself closes what `std.sys.Fs` and `std.os.open`
+/// open, so those could not show a leak.
 pub fn leave_files_open() -> [i32; 2] needs { std.os.Libc } fails { std.os.Errno } {
-    let first = std.os.into_raw(std.os.open("/dev/null", std.os.O_RDONLY, 0)?)
-    let middle = std.os.into_raw(std.os.open("/dev/null", std.os.O_RDONLY, 0)?)
-    let last = std.os.into_raw(std.os.open("/dev/null", std.os.O_RDONLY, 0)?)
+    let first = std.os.Libc.open("/dev/null", std.os.O_RDONLY, 0)?
+    let middle = std.os.Libc.open("/dev/null", std.os.O_RDONLY, 0)?
+    let last = std.os.Libc.open("/dev/null", std.os.O_RDONLY, 0)?
     std.os.close(std.os.from_raw(middle))?
     [first, last]
 }
