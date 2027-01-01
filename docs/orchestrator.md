@@ -35,6 +35,7 @@ Do these in order. Finish each task's whole journey before starting the next, un
 2. **Pick.** An issue can be made `ready` when the architect has set its risk and environment labels, everything it is "blocked by" is closed, and its environment is `env:cloud` or `env:any`. Leave `env:mac` issues alone: they wait for the owner's machine.
    - **Read it against the repository as it is now.** Issues are written ahead of time and go out of date. Run its "How to check" commands on `develop` as far as they can run before the work exists. If an instruction cannot work, label the issue `needs-decision`, say what is wrong and what you recommend, and do not mark it `ready`.
    - **Run tasks side by side only when their "May touch" lists share no file.** Two tasks that change the same file run one after the other. plaster and plastermon are separate packages so that they can run at the same time.
+   - **Lines of docs a change makes untrue do not count for this.** Every code task may fix those lines, so two tasks may both touch `README.md` that way and still run side by side. Whichever pull request is second takes in `develop` first, and its reviewer reads those lines again.
 3. **Mark it `ready`**, then start a builder with the brief below.
 4. **When the builder's pull request is open**, start a reviewer with the brief below. The reviewer must be a different agent from the builder.
 5. **Decide.**
