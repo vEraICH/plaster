@@ -323,14 +323,26 @@ test "waiting for a child answers the code it exited with" {
     }
 }
 
-/// Runs in a forked child: opens a file, closes every descriptor from 3 up, and answers 0 if the
-/// file was open before that and is not afterwards.
-priv fn close_as_child() -> u8 needs { Kernel, std.sys.Fs } {
+/// Opens three files and closes the middle one, so that the two left have a gap between them. Answers
+/// their numbers. The kernel passes them on to a program this process becomes, unless they are closed
+/// first: files that `std.sys.Fs` opens would not show a leak, because the kernel closes those itself.
+pub fn leave_files_open() -> [i32; 2] needs { std.os.Libc } fails { std.os.Errno } {
+    let first = std.os.into_raw(std.os.open("/dev/null", std.os.O_RDONLY, 0)?)
+    let middle = std.os.into_raw(std.os.open("/dev/null", std.os.O_RDONLY, 0)?)
+    let last = std.os.into_raw(std.os.open("/dev/null", std.os.O_RDONLY, 0)?)
+    std.os.close(std.os.from_raw(middle))?
+    [first, last]
+}
+
+/// Runs in a forked child: opens two files, closes every descriptor from 3 up, and answers 0 if both
+/// files were open before that and neither is afterwards.
+priv fn close_as_child() -> u8 needs { Kernel, std.os.Libc, std.sys.Fs } {
     try {
-        let open = "/proc/self/fd/${std.os.into_raw(std.sys.Fs.open("/dev/null", .Read)?)}"
-        let before = std.sys.Fs.exists(open)?
+        let files = leave_files_open()?
+        for file in files { if !std.sys.Fs.exists("/proc/self/fd/${file}")? { return 1 } }
         Kernel.close_from(3)?
-        if before && !std.sys.Fs.exists(open)? { 0 } else { 1 }
+        for file in files { if std.sys.Fs.exists("/proc/self/fd/${file}")? { return 2 } }
+        0
     } catch {
         std.os.Errno { code } => code.to_u8(),
         std.sys.IoError { .. } => 255,
@@ -338,8 +350,8 @@ priv fn close_as_child() -> u8 needs { Kernel, std.sys.Fs } {
 }
 
 @target(os: "linux")
-test "closing from 3 up closes an open file" {
-    provide { Kernel.Live, std.sys.SystemFs } {
+test "closing from 3 up closes every open file" {
+    provide { Kernel.Live, std.os.Libc, std.sys.SystemFs } {
         let child = Kernel.fork()?
         if child == 0 { Kernel.exit(close_as_child()) }
         assert Kernel.waitpid(child)? == .Exited { code: 0 }

@@ -151,14 +151,33 @@ test "a child still in plaster's own mount namespace changes nothing" {
     assert result.calls == expected
 }
 
-test "when any step is refused, the child stops there and the program is never started" {
+test "when any step is refused, plaster names it, and the program is never started" {
     let steps = set_up_calls()
+    // What plaster could not do, for each of the steps.
+    let named: Vec<str> = [
+        "read which mount namespace plaster is in",
+        "create the process namespace",
+        "start a process",
+        "create the namespaces",
+        "read which mount namespace the new process is in",
+        "make the mounts private",
+        "mount the root folder /bundle/rootfs",
+        "enter the root folder /bundle/rootfs",
+        "swap the root folder",
+        "let go of the host's root folder",
+        "enter the new root folder",
+        "mount /proc, which must be a folder in the root folder",
+        "set the hostname",
+        "enter process.cwd, /srv",
+        "close plaster's open files",
+    ]
+    assert named.len() == steps.len()
     for at in 0..steps.len() {
+        // The fake cannot refuse this one here. The next test does.
         if steps[at] == .Fork { continue }
         let result = ran(CONFIG, [], plaster.kernel.Answers { refuse_at: .Some(at), ..child() })?
         assert result.code == 125
-        assert result.said.starts_with("plaster: cannot ")
-        assert result.said.ends_with(": EPERM\n")
+        assert result.said == "plaster: cannot ${named[at]}: EPERM\n"
         for call in result.calls { assert call != attempt("/one/app") }
         // The refused call is the last one, but for the child's exit. The first two are the parent's.
         assert result.calls[at] == steps[at]
@@ -206,6 +225,18 @@ test "a program that is in none of the places is not found" {
     assert result.calls == expected
 }
 
+test "a place that cannot be looked at, or is inside a file, does not hold the program" {
+    let inside_a_file = not_started(std.os.ENOTDIR, [])?
+    assert inside_a_file.code == 127
+    assert inside_a_file.said == "plaster: program not found: app\n"
+
+    // A zero byte in the path makes the file system fail instead of answering yes or no.
+    let answers = plaster.kernel.Answers { execve: .Some(std.os.Errno { code: std.os.ENOENT }), ..child() }
+    let not_known = ran(CONFIG.replace("PATH=/one", r"PATH=/o\u0000ne"), [], answers)?
+    assert not_known.code == 127
+    assert not_known.said == "plaster: program not found: app\n"
+}
+
 test "a name without a folder is not found when there is no PATH" {
     let result = ran(CONFIG.replace("PATH=", "HTAP="), [], child())?
     assert result.code == 127
@@ -223,6 +254,11 @@ test "a program that is there and cannot be run says why" {
     assert broken.code == 126
     assert broken.said == "plaster: cannot run /one/app: it is not a program this machine can run\n"
     assert !broken.calls.contains(attempt("/two/app"))
+
+    // Blood has no name for this error, so its number is shown.
+    let no_name = not_started(4095, [])?
+    assert no_name.code == 126
+    assert no_name.said == "plaster: cannot run /one/app: error 4095\n"
 
     let no_loader = not_started(std.os.ENOENT, ["/two/app"])?
     assert no_loader.code == 126
@@ -255,9 +291,10 @@ priv fn make_bundle() -> str needs { plaster.kernel.Kernel, std.sys.Env, std.sys
 priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
 
 /// Runs in a forked child: runs the bundle with mounts and a hostname of the test's own, so that a
-/// mistake cannot change the machine's. Answers what `run` did, or 254 with a line that says why when
+/// mistake cannot change the machine's. plaster is started with two files open that the program must not
+/// get. Answers what `run` did, or 254 with a line that says why when
 /// either is not as it was before.
-priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.set_apart()?
         plaster.kernel.Kernel.unshare(plaster.kernel.NEW_HOSTNAME)?
@@ -267,6 +304,7 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Env,
         std.sys.write_text("${bundle}/started-in", started_in)?
         let hostname = std.sys.Env.hostname()?
         let mounts = std.sys.Fs.read_text("/proc/self/mountinfo")?
+        let _ = plaster.kernel.leave_files_open()?
         let code = run(bundle)
         if std.sys.Fs.read_text("/proc/self/mountinfo")? == mounts && std.sys.Env.hostname()? == hostname { return code }
         std.sys.Stdio.eprintln("the mounts or the hostname where plaster was started have changed")
@@ -280,7 +318,7 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Env,
 
 /// Runs the bundle with each `(old, new)` text of its `config.json` replaced, and answers the exit
 /// status. It runs in a child, because creating a process namespace changes the process that asks.
-priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let file = "${bundle}/config.json"
     let original = std.sys.Fs.read_text(file)?
     let config = original.clone()
@@ -329,7 +367,7 @@ priv fn reporting(more: str) -> (str, str) { (ARGS.clone(), "\"args\": [\"inside
 @tag("root")
 @target(os: "linux")
 test "the bundle's program is alone inside, and nothing is left behind" {
-    provide { plaster.kernel.Kernel.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the bundle's program is alone inside, and nothing is left behind")? { return }
         let bundle = make_bundle()?
         let hostname = std.sys.Env.hostname()?
@@ -369,7 +407,7 @@ test "the bundle's program is alone inside, and nothing is left behind" {
 @tag("root")
 @target(os: "linux")
 test "a namespace the file leaves out is shared, and the signal of a crash is passed back" {
-    provide { plaster.kernel.Kernel.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("a namespace the file leaves out is shared, and the signal of a crash is passed back")? { return }
         let bundle = make_bundle()?
         // The kernel drops a signal that process 1 sends to itself, but not the one for a crash.
@@ -390,7 +428,7 @@ test "a namespace the file leaves out is shared, and the signal of a crash is pa
 @tag("root")
 @target(os: "linux")
 test "the search for the program happens inside the root folder" {
-    provide { plaster.kernel.Kernel.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the search for the program happens inside the root folder")? { return }
         let bundle = make_bundle()?
         std.sys.Fs.make_dir_all("${bundle}/rootfs/data")?
