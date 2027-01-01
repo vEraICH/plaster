@@ -109,7 +109,8 @@ Give it exactly this, with the number filled in.
 > 6. Whether the change is high risk by rule 6 of `AGENTS.md`, whatever the issue's label says. If the issue claims the "one kernel call in the settled shape" exception, say for each of its conditions whether it holds.
 > 7. Try to break it, and say which of these you did: remove or change a line and see whether a test fails; start the program in an unusual state, such as a signal ignored, no arguments, or as an ordinary user; make a kernel call fail with `strace` fault injection. A line whose removal no test notices is a finding.
 >
-> 8. **Safety.** A changed version of code that makes kernel calls runs as root only in a machine that is thrown away afterwards, never in the machine you work in. `docs/lab.md` says how to make one. Removing one line can turn a test into something that destroys the machine it runs on. If you have no such machine, do that part as an ordinary user, and say it was not done as root.
+> 8. **Numbers that are cut.** In Blood, `.to_u8()` and the like drop the high bits of a number that does not fit, without a word. For each such place in the change, say why the number always fits, or what happens when it does not. A filter was once built wrong this way, and no check complained.
+> 9. **Safety.** A changed version of code that makes kernel calls runs as root only in a machine that is thrown away afterwards, never in the machine you work in. `docs/lab.md` says how to make one. Removing one line can turn a test into something that destroys the machine it runs on. If you have no such machine, do that part as an ordinary user, and say it was not done as root.
 >
 > Comment your verdict on the pull request, starting `[<name>] Reviewed:`. Say "satisfied" or list what must change. Do not merge.
 
