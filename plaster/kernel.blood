@@ -11,6 +11,10 @@ pub service Kernel {
     /// Two processes that get the same name share their mounts. It is read from `/proc`, and fails
     /// when that is not there.
     fn mount_namespace() -> str fails { std.os.Errno };
+    /// Makes `signal` do what it does by default, if this process was started with it ignored. The
+    /// children of this process get the same, and so does a program it becomes. Other signals stay as
+    /// they are.
+    fn reset_signal(signal: i32) fails { std.os.Errno };
     /// Splits this process in two. Answers 0 in the child, and the child's number in the parent.
     fn fork() -> i32 fails { std.os.Errno };
     /// Replaces this process with the program at `path`. `args` starts with the program's own name,
@@ -19,7 +23,8 @@ pub service Kernel {
     ///
     /// A zero byte ends a text in C, so any text that holds one is refused with `EINVAL`, not cut short.
     fn execve(path: str, args: Vec<str>, env: Vec<str>) fails { std.os.Errno };
-    /// Waits for the child `pid` to end and answers how it ended.
+    /// Waits for the child `pid` to end and answers how it ended. Fails with `ECHILD` when this
+    /// process ignores `SIGCHLD`, because the kernel then forgets a child as soon as it ends.
     fn waitpid(pid: i32) -> Ending fails { std.os.Errno };
     /// Ends this process at once. The real kernel never returns from this; a fake does.
     fn exit(code: u8);
@@ -79,6 +84,8 @@ pub layer Kernel.Live = { Libc, Kernel.ThroughLibc }
 priv extern service Libc {
     fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
     fn readlink(path: std.ffi.CStr, mut into: [u8]) -> i64 fails { std.os.Errno } = "readlink"
+    /// Answers the address of the handler that was there before, which is never negative.
+    fn signal(number: i32, handler: u64) -> i64 fails { std.os.Errno } = "signal"
     fn fork() -> i32 fails { std.os.Errno } = "fork"
     /// `@ptr` passes a list as a bare pointer, which is what C's argument table is.
     fn execve(path: std.ffi.CStr, @ptr args: [u64], @ptr env: [u64]) -> i32 fails { std.os.Errno } = "execve"
@@ -105,6 +112,9 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
             let length = Libc.readlink(c_text("/proc/self/ns/mnt")?, mut name)?.to_u64()
             std.text.from_utf8_slice(name[0..length]) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
         }
+    }
+    fn reset_signal(signal: i32) fails { std.os.Errno } {
+        let _ = Libc.signal(signal, std.os.SIG_DFL)?
     }
     fn fork() -> i32 fails { std.os.Errno } {
         Libc.fork()?

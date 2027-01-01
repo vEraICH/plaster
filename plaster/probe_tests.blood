@@ -29,7 +29,7 @@ test "the thread count is not guessed when it cannot be read" {
 test "the parent starts a child, waits for it and asks for nothing itself" {
     provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()) } {
         assert ask(plaster.kernel.NEW_USER) == .Allowed
-        assert plaster.kernel.Calls.made() == [.Fork, .Waitpid { pid: 7 }]
+        assert plaster.kernel.Calls.made() == [.ResetSignal { signal: std.os.SIGCHLD }, .Fork, .Waitpid { pid: 7 }]
     }
 }
 
@@ -40,8 +40,8 @@ test "the child asks for one namespace and exits with the kernel's error code" {
         provide { plaster.kernel.Kernel.Fake(answers) } {
             let _ = ask(plaster.kernel.NEW_IPC)
             let made = plaster.kernel.Calls.made()
-            // The real child ends at `Exit`. The fake one goes on, so only these three count.
-            assert made.slice(0, 3) == [.Fork, .Unshare { flags: plaster.kernel.NEW_IPC }, .Exit { code }]
+            // The real child ends at `Exit`. The fake one goes on, so only these four count.
+            assert made.slice(0, 4) == [.ResetSignal { signal: std.os.SIGCHLD }, .Fork, .Unshare { flags: plaster.kernel.NEW_IPC }, .Exit { code }]
         }
     }
 }
@@ -58,6 +58,32 @@ test "how the child ended becomes an answer in words" {
         provide { plaster.kernel.Kernel.Fake(plaster.kernel.Answers { waitpid: .Ok(ending), ..plaster.kernel.allowing() }) } {
             assert in_words(ask(plaster.kernel.NEW_MOUNT)) == words
         }
+    }
+}
+
+test "nothing is asked when the signal cannot be set to its default" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.Answers { refuse_at: .Some(0), ..plaster.kernel.allowing() }) } {
+        assert in_words(ask(plaster.kernel.NEW_MOUNT)) == "not known (cannot set the signal SIGCHLD back to its default: EPERM)"
+        assert plaster.kernel.Calls.made() == [.ResetSignal { signal: std.os.SIGCHLD }]
+    }
+}
+
+/// Runs in a forked child that ignores `SIGCHLD`: answers 0 if the kernel's answer was heard.
+priv fn heard_as_child() -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals } {
+    let _ = plaster.kernel.Signals.set(std.os.SIGCHLD, std.os.SIG_IGN) catch { error => return error.code.to_u8() }
+    // Yes and no are both answers. Which one depends on who runs the tests.
+    match ask(plaster.kernel.NEW_HOSTNAME) {
+        .Allowed | .Refused { .. } => 0,
+        _ => 200,
+    }
+}
+
+@target(os: "linux")
+test "the answer is heard when plaster was started with SIGCHLD ignored" {
+    provide { plaster.kernel.Kernel.LiveWithSignals } {
+        let child = plaster.kernel.Kernel.fork()?
+        if child == 0 { plaster.kernel.Kernel.exit(heard_as_child()) }
+        assert plaster.kernel.Kernel.waitpid(child)? == .Exited { code: 0 }
     }
 }
 

@@ -96,6 +96,10 @@ priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.K
         // child creates the others, and this process stays in the host's.
         doing = "create the process namespace"
         plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)?
+        // Whoever started plaster may have had it ignore this signal, and the wait below would then
+        // fail. The program starts with it at its default too.
+        doing = "set the signal SIGCHLD back to its default"
+        plaster.kernel.Kernel.reset_signal(std.os.SIGCHLD)?
         doing = "start a process"
         let child = plaster.kernel.Kernel.fork()?
         if child == 0 {

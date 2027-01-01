@@ -30,11 +30,12 @@ priv fn child() -> plaster.kernel.Answers {
     plaster.kernel.Answers { fork: .Ok(0), ..plaster.kernel.allowing() }
 }
 
-/// Every call before the child tries to become the program. The first three are the parent's.
+/// Every call before the child tries to become the program. The first four are the parent's.
 priv fn set_up_calls() -> Vec<plaster.kernel.Call> {
     [
         .MountNamespace,
         .Unshare { flags: plaster.kernel.NEW_PROCESS },
+        .ResetSignal { signal: std.os.SIGCHLD },
         .Fork,
         .Unshare { flags: plaster.kernel.NEW_NETWORK | plaster.kernel.NEW_IPC | plaster.kernel.NEW_HOSTNAME | plaster.kernel.NEW_MOUNT },
         .MountNamespace,
@@ -64,17 +65,17 @@ test "the child makes its calls in order, and closes files last before the progr
     assert result.said == ""
 }
 
-test "the parent only asks where it is, creates the process namespace, starts the child and waits" {
+test "the parent only asks where it is, creates the process namespace, sets SIGCHLD to its default, starts the child and waits" {
     let result = ran(CONFIG, [], plaster.kernel.allowing())?
     assert result.code == 0
-    assert result.calls == [.MountNamespace, .Unshare { flags: plaster.kernel.NEW_PROCESS }, .Fork, .Waitpid { pid: 7 }]
+    assert result.calls == [.MountNamespace, .Unshare { flags: plaster.kernel.NEW_PROCESS }, .ResetSignal { signal: std.os.SIGCHLD }, .Fork, .Waitpid { pid: 7 }]
 }
 
 test "only the namespaces the file lists are created" {
     let config = r#"{"ociVersion":"1.0.0","process":{"args":["/app"],"cwd":"/"},"root":{"path":"/full/path"},"linux":{"namespaces":[{"type":"mount"},{"type":"pid"}]}}"#
     let calls = ran(config, [], child())?.calls
     assert calls[1] == .Unshare { flags: plaster.kernel.NEW_PROCESS }
-    assert calls[3] == .Unshare { flags: plaster.kernel.NEW_MOUNT }
+    assert calls[4] == .Unshare { flags: plaster.kernel.NEW_MOUNT }
     // A root folder written as a full path is not looked for in the bundle.
     assert calls.contains(.Chdir { path: "/full/path" })
     assert !calls.contains(.Sethostname { name: "box" })
@@ -146,7 +147,7 @@ test "a child still in plaster's own mount namespace changes nothing" {
     assert result.code == 125
     assert result.said == "plaster: the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted\n"
     // It stops at the check: no mount, no root swap, no detach.
-    let expected = set_up_calls()[0..5].to_vec()
+    let expected = set_up_calls()[0..6].to_vec()
     expected.push(.Exit { code: 125 })
     assert result.calls == expected
 }
@@ -157,6 +158,7 @@ test "when any step is refused, plaster names it, and the program is never start
     let named: Vec<str> = [
         "read which mount namespace plaster is in",
         "create the process namespace",
+        "set the signal SIGCHLD back to its default",
         "start a process",
         "create the namespaces",
         "read which mount namespace the new process is in",
@@ -179,9 +181,9 @@ test "when any step is refused, plaster names it, and the program is never start
         assert result.code == 125
         assert result.said == "plaster: cannot ${named[at]}: EPERM\n"
         for call in result.calls { assert call != attempt("/one/app") }
-        // The refused call is the last one, but for the child's exit. The first two are the parent's.
+        // The refused call is the last one, but for the child's exit. The first three are the parent's.
         assert result.calls[at] == steps[at]
-        assert result.calls.len() == if at < 2 { at + 1 } else { at + 2 }
+        assert result.calls.len() == if at < 3 { at + 1 } else { at + 2 }
     }
 }
 
@@ -292,9 +294,9 @@ priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
 
 /// Runs in a forked child: runs the bundle with mounts and a hostname of the test's own, so that a
 /// mistake cannot change the machine's. plaster is started with two files open that the program must not
-/// get. Answers what `run` did, or 254 with a line that says why when
-/// either is not as it was before.
-priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// get, and with `SIGCHLD` and `SIGUSR1` ignored. Answers what `run` did, or 254 with a line that says
+/// why when the mounts or the hostname are not as they were before.
+priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.set_apart()?
         plaster.kernel.Kernel.unshare(plaster.kernel.NEW_HOSTNAME)?
@@ -302,6 +304,10 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.os.Libc,
         let started_in = ""
         for kind in KINDS { started_in.push("namespace: ${std.sys.Fs.read_link("/proc/self/ns/${kind}")?}\n") }
         std.sys.write_text("${bundle}/started-in", started_in)?
+        // `SIGCHLD` is ignored after this is written, because the program must not get that one.
+        let _ = plaster.kernel.Signals.set(std.os.SIGUSR1, std.os.SIG_IGN)?
+        std.sys.write_text("${bundle}/ignored", own_signals("SigIgn")?)?
+        let _ = plaster.kernel.Signals.set(std.os.SIGCHLD, std.os.SIG_IGN)?
         let hostname = std.sys.Env.hostname()?
         let mounts = std.sys.Fs.read_text("/proc/self/mountinfo")?
         let _ = plaster.kernel.leave_files_open()?
@@ -318,7 +324,7 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.os.Libc,
 
 /// Runs the bundle with each `(old, new)` text of its `config.json` replaced, and answers the exit
 /// status. It runs in a child, because creating a process namespace changes the process that asks.
-priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let file = "${bundle}/config.json"
     let original = std.sys.Fs.read_text(file)?
     let config = original.clone()
@@ -367,7 +373,7 @@ priv fn reporting(more: str) -> (str, str) { (ARGS.clone(), "\"args\": [\"inside
 @tag("root")
 @target(os: "linux")
 test "the bundle's program is alone inside, and nothing is left behind" {
-    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the bundle's program is alone inside, and nothing is left behind")? { return }
         let bundle = make_bundle()?
         let hostname = std.sys.Env.hostname()?
@@ -387,9 +393,9 @@ test "the bundle's program is alone inside, and nothing is left behind" {
             "root: bin proc report",
             "processes: 1",
             "descriptors: 0 1 2",
-            // A program inherits these. So they are none when plaster was started normally, and
-            // whatever started the tests may have chosen others.
-            "ignored: ${own_signals("SigIgn")?}",
+            // A program inherits these from plaster. Only `SIGCHLD`, which the test had plaster
+            // ignore as well, is back at its default.
+            "ignored: ${std.sys.Fs.read_text("${bundle}/ignored")?}",
             "blocked: ${own_signals("SigBlk")?}",
             // Had the host's root not been let go, its mounts would be listed here too.
             "mounts: / /proc",
@@ -407,7 +413,7 @@ test "the bundle's program is alone inside, and nothing is left behind" {
 @tag("root")
 @target(os: "linux")
 test "a namespace the file leaves out is shared, and the signal of a crash is passed back" {
-    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("a namespace the file leaves out is shared, and the signal of a crash is passed back")? { return }
         let bundle = make_bundle()?
         // The kernel drops a signal that process 1 sends to itself, but not the one for a crash.
@@ -428,7 +434,7 @@ test "a namespace the file leaves out is shared, and the signal of a crash is pa
 @tag("root")
 @target(os: "linux")
 test "the search for the program happens inside the root folder" {
-    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the search for the program happens inside the root folder")? { return }
         let bundle = make_bundle()?
         std.sys.Fs.make_dir_all("${bundle}/rootfs/data")?

@@ -5,6 +5,7 @@ namespace plaster.kernel
 pub enum Call {
     Unshare { flags: i32 },
     MountNamespace,
+    ResetSignal { signal: i32 },
     Fork,
     Execve { path: str, args: Vec<str>, env: Vec<str> },
     Waitpid { pid: i32 },
@@ -33,7 +34,7 @@ pub struct Answers {
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
     /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
-    /// call, and works on those that set up a container: `unshare`, `mount_namespace`,
+    /// call, and works on those that set up a container: `unshare`, `mount_namespace`, `reset_signal`,
     /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir` and `close_from`.
     pub refuse_at: Option<u64>,
 }
@@ -54,6 +55,9 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
         let moved = !answers.same_mounts && std.sync.Shared.with_mutex(log) { mut calls => asked_for_mounts(calls) }
         set_up(log, answers.refuse_at, .MountNamespace)?
         if moved { "mnt:[2]" } else { "mnt:[1]" }
+    }
+    fn reset_signal(signal: i32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .ResetSignal { signal })?
     }
     fn fork() -> i32 fails { std.os.Errno } {
         record(log, .Fork)
@@ -163,6 +167,7 @@ test "a call that fails for another reason is not made again" {
 test "the fake records every call in order" {
     provide { Kernel.Fake(allowing()) } {
         Kernel.unshare(NEW_IPC)?
+        Kernel.reset_signal(std.os.SIGCHLD)?
         assert Kernel.fork()? == 7
         Kernel.execve("/bin/app", ["app", "-v"], ["A=1"])?
         assert Kernel.waitpid(7)? == .Exited { code: 0 }
@@ -178,6 +183,7 @@ test "the fake records every call in order" {
         Kernel.exit(3)
         assert Calls.made() == [
             .Unshare { flags: NEW_IPC },
+            .ResetSignal { signal: std.os.SIGCHLD },
             .Fork,
             .Execve { path: "/bin/app", args: ["app", "-v"], env: ["A=1"] },
             .Waitpid { pid: 7 },
@@ -320,6 +326,56 @@ test "waiting for a child answers the code it exited with" {
         let child = Kernel.fork()?
         if child == 0 { Kernel.exit(7) }
         assert Kernel.waitpid(child)? == .Exited { code: 7 }
+    }
+}
+
+/// Lets a test put its process in the state someone may start plaster in. A test uses it only in a
+/// child it forked: the process that runs the tests waits for children of its own.
+pub service Signals {
+    /// Sets what the signal `number` does, to `std.os.SIG_IGN` or `std.os.SIG_DFL`. Answers what it
+    /// did before.
+    fn set(number: i32, handler: u64) -> u64 fails { std.os.Errno };
+}
+
+/// The real kernel, and `Signals` with it.
+pub layer Kernel.LiveWithSignals = { Kernel.Live, Signals.ThroughLibc }
+
+priv layer Signals.ThroughLibc: Signals needs { Libc } {
+    fn set(number: i32, handler: u64) -> u64 fails { std.os.Errno } {
+        Libc.signal(number, handler)?.to_u64()
+    }
+}
+
+/// Runs in a forked child: ignores two signals, resets one, and answers 0 if only that one is back
+/// at its default and a child of its own can be waited for.
+priv fn reset_as_child() -> u8 needs { Kernel, Signals } {
+    try {
+        let _ = Signals.set(std.os.SIGCHLD, std.os.SIG_IGN)?
+        let _ = Signals.set(std.os.SIGUSR1, std.os.SIG_IGN)?
+        Kernel.reset_signal(std.os.SIGCHLD)?
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(7) }
+        if Kernel.waitpid(child)? != (.Exited { code: 7 }) { return 201 }
+        if Signals.set(std.os.SIGCHLD, std.os.SIG_DFL)? != std.os.SIG_DFL { return 202 }
+        if Signals.set(std.os.SIGUSR1, std.os.SIG_DFL)? != std.os.SIG_IGN { return 203 }
+        0
+    } catch { error => error.code.to_u8() }
+}
+
+@target(os: "linux")
+test "an ignored signal is set back to its default, and no other" {
+    provide { Kernel.LiveWithSignals } {
+        let child = Kernel.fork()?
+        if child == 0 { Kernel.exit(reset_as_child()) }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+@target(os: "linux")
+test "a signal that cannot be set is refused with the kernel's error" {
+    provide { Kernel.Live } {
+        // `SIGSTOP` always does the same.
+        assert try { Kernel.reset_signal(std.os.SIGSTOP)? } == .Err(std.os.Errno { code: std.os.EINVAL })
     }
 }
 

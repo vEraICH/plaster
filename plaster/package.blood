@@ -13,7 +13,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "_exit", "chdir", "execve", "fork", "geteuid", "getpid", "mount", "readlink",
-            "sethostname", "syscall", "umount2", "unshare", "waitpid",
+            "sethostname", "signal", "syscall", "umount2", "unshare", "waitpid",
         ]
     }
 }
