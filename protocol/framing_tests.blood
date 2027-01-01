@@ -120,3 +120,5 @@ test "messages already given back are not held" {
     }
     assert reader.held.len() <= 6
 }
+
+test "the limit is the agreed one" { assert MAX_MESSAGE == 1_048_576 }
