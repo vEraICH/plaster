@@ -43,4 +43,4 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 
 ## What we are least sure of
 
-0.0.3 and 0.0.4. Nobody has yet seen what Docker really sends to a runtime. The first research issue of 0.0.3 puts a recorder under a real Docker engine. It may show that 0.0.4 is more than one step, and then it will be split.
+0.0.3 and 0.0.4. What Docker really sends to a runtime has now been recorded, in [this report](reports/2027-01-what-docker-sends.md). If 0.0.4 turns out to be more than one step, it will be split.
