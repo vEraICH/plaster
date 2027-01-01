@@ -1,0 +1,40 @@
+/// The messages plaster and plastermon send each other, and their names.
+namespace protocol
+
+/// plastermon asks for everything waiting for an answer.
+pub const PENDING_LIST: str = "pending.list"
+
+/// plastermon sends a person's `Answer`.
+pub const PENDING_ANSWER: str = "pending.answer"
+
+/// plaster says that the list has changed. It expects no reply; plastermon then asks for the list.
+pub const PENDING_CHANGED: str = "pending.changed"
+
+/// Something a container did that no rule covers.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Pending {
+    pub id: u64,
+    /// The container's name.
+    pub container: str,
+    /// `connect`, `open` or `exec`.
+    pub action: str,
+    /// What the action was aimed at, exactly as it happened. Never a pattern.
+    pub target: str,
+}
+
+/// What a person can answer. Written in JSON as `allow_once`, `refuse_once`, `always_allow` and
+/// `always_refuse`.
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Choice { AllowOnce, RefuseOnce, AlwaysAllow, AlwaysRefuse }
+
+/// A person's answer to one `Pending`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Answer {
+    /// The `id` of the `Pending` it answers.
+    pub id: u64,
+    pub choice: Choice,
+    /// For the two "always" choices, the pattern the person picked (decision 13). For the two "once"
+    /// choices, empty. Nothing here checks that: whoever receives an answer must.
+    pub target: str,
+}

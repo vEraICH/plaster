@@ -1,0 +1,10 @@
+/// What plaster and plastermon must agree on: the messages, their names, and how one message is told
+/// from the next. Both programs depend on this package, so they cannot drift apart.
+///
+/// `caps` is empty: nothing here may use any part of the machine. Whoever owns the socket moves the
+/// bytes.
+Package {
+    name: "protocol"
+    version: "0.1.0"
+    caps: []
+}
