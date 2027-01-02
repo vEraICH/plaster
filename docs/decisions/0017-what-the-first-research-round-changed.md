@@ -35,3 +35,7 @@
 - With two allowed folders, an image from one project could name the rule file of another. That can loosen rules only as far as some reviewed rule file on that machine goes, and plastermon shows which file is in use.
 - Volumes stay unguarded against an app that steps out and has `CAP_SYS_ADMIN`.
 - Points 2, 3 and 4 are built with watching, asking and rules, from 0.2.0 on. They are decided now so that nothing built before then has to be undone.
+
+## Changed later the same day
+
+The last line of point 1 no longer holds: the device filter moves into 0.1.0 too ([decision 18](0018-what-the-second-research-round-changed.md)).
