@@ -325,9 +325,15 @@ priv fn listener(folder: str, name: str, home: bool, apart: bool, children: Vec<
     if !home { return child }
     // The one in between ends, and process 1 of this world gets its child.
     assert plaster.kernel.Kernel.waitpid(child)? == .Exited { code: 0 }
+    // It is the newest child of process 1. Its own children may be newer, and are not children of process 1.
     let number: i32 = 0
-    for entry in std.sys.Fs.list("/proc")? { number = std.num.max(number, (std.num.parse_i64(entry.name) ?? 0).to_i32()) }
+    for other in everyone()? { if is_child_of_first(other) { number = std.num.max(number, other) } }
     number
+}
+
+/// Whether the parent of the process `number` is process 1.
+priv fn is_child_of_first(number: i32) -> bool needs { std.sys.Fs } {
+    std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${number}/status") ?? []).contains("\nPPid:\t1\n")
 }
 
 /// Looks for ten seconds or a little more until `name` has heard `text`.
