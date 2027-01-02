@@ -8,7 +8,7 @@ Who does what on plaster, how risk is decided, and which machine does what. The 
 
 - **Owner:** the repository owner. Sets direction together with the architect, approves the manifesto and major decisions, and is the only one who merges into `main`.
 - **Architect:** Claude, working with the owner in architect sessions. Owns design and direction with the owner, writes the issues, gives the verdict on high-risk pull requests, and may merge pull requests into `develop`.
-- **Designer:** Claude, working with the owner in designer sessions. Designs how a person meets plaster: the screens and the flow of plastermon, in a terminal first and a web page later, and the words plaster prints to a person. The Designer works directly under the owner. The architect and the Designer are peers: neither gives the other a verdict. Its pages live in [`docs/design/ux/`](design/ux/). How work passes between the Designer and the architect is being agreed with the owner.
+- **Designer:** Claude, working with the owner in designer sessions. Designs how a person meets plaster: the screens and the flow of plastermon, in a terminal first and a web page later, and the words plaster prints to a person. The Designer works directly under the owner. The architect and the Designer are peers: neither gives the other a verdict. Its pages live in [`docs/design/ux/`](design/ux/). How work passes between the two is in [the Designer and the architect](#the-designer-and-the-architect).
 - **Orchestrator agent:** assigns issues to sub-agents, coordinates them, and approves and merges routine pull requests into `develop`. Runs in the cloud.
 - **Builder and reviewer sub-agents:** do the implementation and first-line review. Run in the cloud.
 
@@ -59,6 +59,18 @@ Decided by the owner on 31 December 2026, after [the first trial of the team](re
 
 - Which GitHub identity the Orchestrator approves with. GitHub does not let the account that opened a pull request approve it, so if a required approval is switched on, the Orchestrator needs an identity separate from the builders.
 - The architect is not always present. A pull request labelled `needs-architect` waits until the next architect session.
+
+## The Designer and the architect
+
+Decided by the owner on 2 January 2027.
+
+- **Where the Designer's pages live:** [`docs/design/ux/`](design/ux/). Its README tells a new Designer session where to start.
+- **Who merges them:** the architect, into `develop`. The architect checks one thing: that the page does not contradict a decision or the protocol. The architect does not judge the design. If it does contradict, the architect says where, and the two settle it, or the owner does.
+- **The Designer asks the architect** for a protocol field or a task with an issue labelled `needs-architect`.
+- **The architect asks the Designer** for a design with an issue labelled `needs-designer`. It says what must be designed, and what limits it. The Designer lists that label at the start of every session.
+- **A pull request that changes what a person sees in plastermon** does not wait for the Designer when it builds what a design page says: its reviewer checks it against the page. It waits, with `needs-designer`, when there is no page for it or it differs from the page.
+- **The words plaster itself prints never wait.** The Designer reviews them afterwards, and asks for changes with an issue.
+- Neither gives the other a verdict. What the two cannot settle goes to the owner.
 
 ## Machines
 

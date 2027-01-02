@@ -16,7 +16,7 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 | Task | Issue made from the Task template, ordered with "blocked by" links |
 | Risk | Label `risk:low` or `risk:high`, set by the architect |
 | Where it must run | Label `env:cloud`, `env:mac` or `env:any` |
-| State | Label `ready`, `claimed`, `in-review`, `needs-decision` or `needs-architect`. Closed means done |
+| State | Label `ready`, `claimed`, `in-review`, `needs-decision`, `needs-architect` or `needs-designer`. Closed means done |
 | Kind | Label `kind:task`, `kind:bug`, `kind:docs` or `kind:research` |
 
 `env:mac` means the task needs a real Linux kernel, which is the Linux virtual machine on the owner's Mac.
@@ -40,13 +40,14 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 - **One kernel call in the settled shape (rule 6).** A pull request is routine, not high risk, when all of these hold: its issue is `risk:low` and says it is this kind of change; it adds one call to `plaster/kernel.blood` in the shape the file already has, which is one line in the private `Libc`, one in `Kernel`, one pass-through in `Kernel.ThroughLibc`, one in the fake, and its name under `ffi`; `caps` and `test_caps` do not change; nothing outside the `kernel` part and its tests uses the new call yet; and the reviewer says, point by point, that each of these holds. Any doubt makes it high risk again. Using a kernel call from another part is never covered by this.
 - **Examples are not plaster's code (rule 6).** A pull request is routine, not high risk, when its issue is `risk:low` and it changes only files under `examples/` and `docs/`, even when the example makes kernel calls or has FFI of its own. The reviewer still runs the example, in the throwaway machine when it needs root. Anything under `plaster/`, `plastermon/`, `protocol/` or `.github/` makes it high risk again.
 - **Capabilities (rule 6).** A package's `caps` line says which parts of the machine it may use. plaster asks for only what it needs, as it asks of a container. A pull request that widens that, or adds a dependency that needs any, says so and gives the reason for each new capability.
+- **What a person sees in plastermon (rule 6).** A pull request that changes it is checked by its reviewer against the design page in [`docs/design/ux/`](docs/design/ux/). When there is no page for it, or it differs from the page, label it `needs-designer` and say what differs. The words plaster itself prints do not wait for this.
 - **Writing Blood.** Blood is new and pre-alpha, and no model knows it well. Load `skills/blood/SKILL.md` from the [Blood repository](https://github.com/anomalyco/blood) before writing any. Do not write it from memory.
 
 ## Who does what
 
 - **Owner:** sets direction with the architect, answers `needs-decision`, and is the only one who merges into `main`.
 - **Architect:** writes the issues, sets risk and environment, gives the verdict on `needs-architect`, and may merge pull requests into `develop`.
-- **Designer:** designs what a person sees and reads: the screens and the flow of plastermon, and the words plaster prints to a person. Works directly under the owner, as a peer of the architect. Its pages are in [`docs/design/ux/`](docs/design/ux/). These rules apply to the Designer too.
+- **Designer:** designs what a person sees and reads: the screens and the flow of plastermon, and the words plaster prints to a person. Works directly under the owner, as a peer of the architect. Its pages are in [`docs/design/ux/`](docs/design/ux/), and the architect merges them into `develop`. Answers `needs-designer`. These rules apply to the Designer too.
 - **Orchestrator:** marks issues `ready`, assigns them, approves and merges routine pull requests into `develop`, closes issues whose pull requests are merged, and releases claims that show no activity for 48 hours.
 - **Builders and reviewers:** follow the rules above.
 
