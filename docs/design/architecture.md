@@ -236,7 +236,7 @@ Answered since version 3:
 
 Still open:
 
-- When the watcher ends, the kernel allows everything. What does plaster do then: stop the container, or say the record is incomplete?
+- When the watcher ends, the kernel does two opposite things. For files it allows everything. For the system calls plaster is asked about, such as `connect`, it refuses them ([report](../reports/2027-01-a-network-filter-from-blood.md)). What does plaster do then: stop the container, or say the record is incomplete? The research recommends stopping it where rules block, because of the files.
 - Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Does plaster want reports of folders being opened?
 - How a container is matched to its project's rules, and whether rules travel inside the image.
