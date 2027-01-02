@@ -63,7 +63,7 @@ Over time the rules describe what the app needs. That is telemetry on day one, a
 | 0.2.0 | plaster observes, and plastermon shows it |
 | next | Asking and rules, then the rest |
 
-We are building 0.0.1. The full plan, and the rules that go with it, are in [the road map](docs/roadmap.md). It will change as we learn.
+We are building 0.0.2. The full plan, and the rules that go with it, are in [the road map](docs/roadmap.md). It will change as we learn.
 
 ## Requirements
 
