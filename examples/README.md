@@ -159,7 +159,7 @@ The first `blood run` downloads Blood's own packages named in `package.lock`.
 
 ## More, from the watching examples
 
-Read `ask-before-connect/main.blood` next. It adds four ideas.
+Read `ask-before-connect/main.blood` next. It and `ask-before-open` add five ideas.
 
 ### A struct can be laid out exactly as C expects
 
