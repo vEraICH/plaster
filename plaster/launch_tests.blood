@@ -318,6 +318,14 @@ test "only the namespaces the file lists are created" {
     assert !calls.contains(.Sethostname { name: "box" })
 }
 
+test "plaster features names the namespaces that can be created, and no other" {
+    let named = std.json.Cursor.new(plaster.features.ANSWER).field("linux")?.field("namespaces")?.decode<Vec<str>>()?
+    let kinds: Vec<plaster.spec.Kind> = [.Ipc, .Mount, .Network, .Pid, .Uts, .User, .Cgroup, .Time]
+    let created: Vec<str> = []
+    for kind in kinds { if flag(kind) != 0 { created.push(kind_name(kind)) } }
+    assert named == created
+}
+
 test "the exit status is the program's, or 128 plus the signal" {
     let cases: Vec<(plaster.kernel.Ending, u8)> = [
         (.Exited { code: 0 }, 0),

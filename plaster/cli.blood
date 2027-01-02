@@ -1,7 +1,7 @@
 /// Reads the command line and calls the right part of plaster.
 namespace plaster.cli
 
-const USAGE: str = "usage: plaster [--log <file>] [--log-format text|json] --version | probe | run <bundle>\n       plaster [--root <folder>] [--log <file>] [--log-format text|json] create --bundle <folder> --pid-file <file> <id>\n       plaster [--root <folder>] [--log <file>] [--log-format text|json] start <id>\nnot built yet: kill | delete | state | features"
+const USAGE: str = "usage: plaster [--log <file>] [--log-format text|json] --version | probe | features | run <bundle>\n       plaster [--root <folder>] [--log <file>] [--log-format text|json] create --bundle <folder> --pid-file <file> <id>\n       plaster [--root <folder>] [--log <file>] [--log-format text|json] start <id>\nnot built yet: kill | delete | state"
 
 /// Why `create` and `start` refuse what they are asked, and what to do about it.
 const NO_SYSTEMD: str = "--systemd-cgroup is refused: plaster cannot ask systemd for a cgroup, and does not do something else in silence. Switch Docker to its other cgroup driver: put \"exec-opts\": [\"native.cgroupdriver=cgroupfs\"] in /etc/docker/daemon.json and restart Docker"
@@ -230,7 +230,8 @@ pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, s
 priv fn obey(command: Command, globals: Globals, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     match command {
         .Version => {
-            std.sys.Stdio.write_out("plaster ${plaster.VERSION}\n")?
+            // Docker looks for the word `version`, and warns in its log without it.
+            std.sys.Stdio.write_out("plaster version ${plaster.VERSION}\n")?
             0
         },
         .Probe => {
@@ -254,7 +255,10 @@ priv fn obey(command: Command, globals: Globals, log: plaster.report.Log) -> u8 
         .Kill { .. } => not_built("kill", log),
         .Delete { .. } => not_built("delete", log),
         .State { .. } => not_built("state", log),
-        .Features => not_built("features", log),
+        .Features => {
+            std.sys.Stdio.write_out(plaster.features.ANSWER)?
+            0
+        },
         .NameOnly { name } => not_built(name, log),
     }
 }

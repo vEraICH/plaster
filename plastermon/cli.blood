@@ -17,7 +17,7 @@ fn parse(args: Vec<str>) -> Command {
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     match parse(args) {
         .Version => {
-            std.sys.Stdio.write_out("plastermon ${plastermon.VERSION}\n")?
+            std.sys.Stdio.write_out("plastermon version ${plastermon.VERSION}\n")?
             0
         },
         .Unknown => {

@@ -150,8 +150,17 @@ test "a line that is not clear is refused, and the reason names the word" {
 test "--version prints the name and version on standard output" {
     provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run(["--version"]) == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "plaster ${plaster.VERSION}\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "plaster version ${plaster.VERSION}\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "features prints the answer on standard output, and nothing else" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["features"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == plaster.features.ANSWER
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert plaster.kernel.Calls.made().is_empty()
     }
 }
 
@@ -172,7 +181,6 @@ test "what is not built yet exits 125 and says so by name" {
         (["kill", "a", "9"], "kill"),
         (["delete", "a"], "delete"),
         (["state", "a"], "state"),
-        (["features"], "features"),
         (["exec"], "exec"),
         (["ps", "--no-such-flag", "", "-"], "ps"),
         (["pause", "a", "b"], "pause"),
@@ -310,11 +318,11 @@ test "a mistake after --log goes to the log file, in the format that was read" {
 }
 
 test "the log file is created when there is nothing to say" {
-    for command in ["--version", "probe"] { assert logged(["--log", "/logs/l", "--log-format", "json", command.clone()])? == (0, "", "") }
+    for command in ["--version", "probe", "features"] { assert logged(["--log", "/logs/l", "--log-format", "json", command.clone()])? == (0, "", "") }
 }
 
 test "an answer that cannot be printed is a failure like any other" {
-    for command in ["--version", "probe"] {
+    for command in ["--version", "probe", "features"] {
         provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Full } {
             assert run(["--log", "/l", command.clone()]) == 1
             assert std.sys.Fs.read_text("/l")? == "1970-01-01T00:00:00Z error: cannot print the answer: no space left on device (ENOSPC)\n"

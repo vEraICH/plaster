@@ -71,7 +71,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has five commands, `--version`, `probe`, `run`, `create` and `start`. It also reads the rest of the command line Docker uses (`kill`, `delete`, `state`, `features`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
+Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has six commands, `--version`, `probe`, `features`, `run`, `create` and `start`. It also reads the rest of the command line Docker uses (`kill`, `delete`, `state`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -86,6 +86,7 @@ blood check && blood lint && blood test
 blood build plaster.main -o ./plaster-bin
 ./plaster-bin --version
 ./plaster-bin probe
+./plaster-bin features
 blood build plastermon.main -o ./plastermon-bin
 ./plastermon-bin --version
 ```
@@ -121,7 +122,7 @@ Known limits of `create`:
 
 `start` says why when the program cannot start, on standard error and in the log file. Known limits of `start`:
 
-- **It cannot tell a program that ended at once from a process that was killed just before it became the program.** It answers 0 for both.
+- **It cannot tell a program that ended at once from a process that was killed, or ran out of memory, just before it became the program.** It answers 0 for all of these.
 - **It waits at most 10 seconds for the process.** One that was stopped with the signal `STOP` does not answer. `start` then fails, the program has not started, and `start` can be tried again. If the process was stopped or stuck after it had taken the word to start, `start` answers 0 with a warning.
 - **A `start` that is killed with `KILL` at the wrong moment leaves a process that waits for ever**, in a container that is called `running`. It is never the other way round: a program that runs is not called `created`. The container must then be removed.
 
