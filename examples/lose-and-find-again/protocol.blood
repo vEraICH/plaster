@@ -1,0 +1,88 @@
+/// What the service and the monitor agree on. Both programs use this file, so they cannot disagree.
+///
+/// There is one request and one notice:
+///   `record.read`      the monitor says how far it has read, and gets what came after;
+///   `record.changed`   the service says "there is something new". It carries nothing else.
+///
+/// Two things in the reply let a monitor come back after any interruption. `run` says whose record
+/// this is, and every item has a number. Numbers go up by one, so a missing number is a missed item.
+///
+/// That is enough only because the service keeps three rules:
+///   1. After one notice it sends no other until it is asked. So the monitor asks after each one.
+///   2. Replies and notices leave in the order in which they became true. So a monitor that waits for
+///      a reply can ignore a notice: the reply is newer.
+///   3. A reply holds the oldest items first, and always some if `newest` is larger than `after`.
+namespace again
+
+pub const READ: str = "record.read"
+pub const CHANGED: str = "record.changed"
+
+/// The most items in one reply. A file name can be 4096 bytes, and JSON can make each byte six, so
+/// 32 items always fit in the 1 MiB that `protocol.framing` allows for one message.
+pub const PAGE_ITEMS: u64 = 32
+
+/// One thing a container did.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Seen {
+    pub number: u64,
+    pub container: str,
+    pub action: str,
+    pub target: str,
+}
+
+/// "Give me what came after this number." 0 asks from the beginning.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct Ask {
+    pub after: u64,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Page {
+    /// Which record this is. Another name means other numbers: nothing known before still counts.
+    pub run: str,
+    /// The number of the newest item plaster has. Larger than the last one in `items`: ask again.
+    pub newest: u64,
+    pub items: Vec<Seen>,
+}
+
+/// Adds an item at the end of a list that holds no more than `most`: the oldest one goes.
+pub fn push_up_to(mut list: Vec<Seen>, most: u64, item: Seen) {
+    if list.len() >= most { let _ = list.remove(0) catch { std.NotFound {} => return } }
+    list.push(item.clone())
+}
+
+/// Where the two meet, in a folder both are given.
+pub fn socket_in(folder: str) -> str { std.path.join(folder, "plaster.sock") }
+
+test "a reply full of the longest names fits in one message" {
+    // Byte 1 becomes `\u0001` in JSON: the worst there is.
+    let worst = std.text.from_utf8(Vec.filled(4096, 1u8))?
+    let items: Vec<Seen> = []
+    for i in 0..PAGE_ITEMS {
+        items.push(Seen { number: std.u64.MAX - i, container: "web-api", action: "connect", target: worst.clone() })
+    }
+    let text = std.json.encode(Page { run: "web-1", newest: std.u64.MAX, items: items })
+    assert text.len() + 1000 < protocol.framing.MAX_MESSAGE
+}
+
+/// `Ask`, as a later version might have it: with one field more.
+@derive(std.Eq, std.Show, std.Json)
+priv struct LaterAsk {
+    after: u64,
+    container: str = "",
+}
+
+/// The same, where the new field has no default.
+@derive(std.Eq, std.Show, std.Json)
+priv struct LaterAskNoDefault {
+    after: u64,
+    container: str,
+}
+
+test "a field can be added later, if it has a default" {
+    let old = std.json.encode(Ask { after: 57 })
+    let new = std.json.encode(LaterAsk { after: 57, container: "web-api" })
+    assert std.json.decode<Ask>(new)? == Ask { after: 57 }
+    assert std.json.decode<LaterAsk>(old)? == LaterAsk { after: 57, container: "" }
+    assert (try std.json.decode<LaterAskNoDefault>(old)).is_err()
+}

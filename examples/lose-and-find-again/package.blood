@@ -1,0 +1,14 @@
+/// Two programs in one package: `again.service.main`, a stand-in for plaster, and
+/// `again.monitor.main`, a stand-in for plastermon.
+Package {
+    name: "again"
+    version: "0.1.0"
+    entry: "again.monitor.main"
+    toolchain: "0.0.30"
+    deps: [
+        Dep { name: "jsonrpc", source: .Blood, caps: [] },
+        // plaster's own package, for telling one message from the next. It is taken from this
+        // repository at one commit, so a later change to it cannot change what was tried here.
+        Dep { name: "protocol", source: .Git { url: "https://github.com/vEraICH/plaster.git", rev: "ed266b5b6ccbca58bc28a57a33a810ec1c788dc4", path: "protocol" }, caps: [] },
+    ]
+}
