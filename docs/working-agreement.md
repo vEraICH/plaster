@@ -8,6 +8,7 @@ Who does what on plaster, how risk is decided, and which machine does what. The 
 
 - **Owner:** the repository owner. Sets direction together with the architect, approves the manifesto and major decisions, and is the only one who merges into `main`.
 - **Architect:** Claude, working with the owner in architect sessions. Owns design and direction with the owner, writes the issues, gives the verdict on high-risk pull requests, and may merge pull requests into `develop`.
+- **Designer:** Claude, working with the owner in designer sessions. Designs how a person meets plaster: the screens and the flow of plastermon, in a terminal first and a web page later, and the words plaster prints to a person. The Designer works directly under the owner. The architect and the Designer are peers: neither gives the other a verdict. Its pages live in [`docs/design/ux/`](design/ux/). How work passes between the Designer and the architect is being agreed with the owner.
 - **Orchestrator agent:** assigns issues to sub-agents, coordinates them, and approves and merges routine pull requests into `develop`. Runs in the cloud.
 - **Builder and reviewer sub-agents:** do the implementation and first-line review. Run in the cloud.
 
@@ -67,6 +68,7 @@ Decided by the owner on 31 December 2026, after [the first trial of the team](re
 
 ## Known constraints
 
+- The Designer has no memory between sessions either. Its role, and what it has designed, must be written in the repository.
 - The architect has no memory between sessions. Decisions must be written down in this repository, and these docs are the source of truth.
 - Blood is pre-alpha and new, and no model knows it well. Builder agents must load the instructions for coding agents that ship in the [Blood repository](https://github.com/anomalyco/blood) before writing Blood.
 
