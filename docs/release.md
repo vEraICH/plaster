@@ -16,15 +16,16 @@ Then:
 
 | Step | What happens | Who |
 |---|---|---|
-| 1. Marked | An annotated tag, such as `v0.0.1`, on that commit of `develop`. A branch `version/0.0.1` at the same commit, so that later work on `develop` does not slip in | Orchestrator |
+| 1. Named | The Orchestrator names the commit of `develop` where the version ended, and makes a branch `version/0.0.1` there, so that later work on `develop` does not slip in | Orchestrator |
 | 2. Offered | A pull request from `version/0.0.1` into `main`, titled with the version. It says what the version can do, what was checked and on which machines, and what was not | Orchestrator |
 | 3. **The owner is told** | The Orchestrator tells the owner directly that the pull request waits, with its number, and writes the same in its log | Orchestrator |
-| 4. **Merged** | The owner merges it with "Create a merge commit", or says no. `main` is the owner's. With squash or rebase, the tagged commit would not be part of `main` | **Owner** |
-| 5. Next | The version number on `develop` moves on, as the first task of the next version. The `version/` branch is removed once merged | Architect writes the task |
+| 4. **Merged** | The owner merges it with "Create a merge commit", or says no. `main` is the owner's. With squash or rebase, the commit that gets the tag would not be part of `main` | **Owner** |
+| 5. **Tagged** | The owner makes an annotated tag, such as `v0.0.1`, on the commit the Orchestrator named. No agent's machine may push a tag | **Owner** |
+| 6. Next | The version number on `develop` moves on, as the first task of the next version. The `version/` branch is removed once merged | Architect writes the task |
 
-- **This is the one tag an agent may make.** Only the Orchestrator, only for a version before 0.1.0, only when the three conditions hold. It never moves or deletes a tag. A wrong tag is reported to the owner and left alone.
+- **No agent makes a tag.** The owner makes every one ([decision 17](decisions/0017-what-the-first-research-round-changed.md)). Tags named `v*` are protected on GitHub: they can be made, and never moved or deleted. A wrong tag is reported to the owner and left alone.
 - **A tag here is a mark, not a release.** No GitHub release is published, and the changelog still says there is none.
-- **Nobody but the owner merges into `main`.** If the owner says no, the pull request is closed, the reason is written in the log, and the tag stays as a record of what was offered.
+- **Nobody but the owner merges into `main`.** If the owner says no, the pull request is closed and the reason is written in the log. No tag is made.
 
 ## From 0.1.0: seven steps
 
@@ -44,7 +45,7 @@ Then:
 - **Nothing after step 4 happens without it.** If the owner is away, the release waits.
 - **A no is recorded.** The release issue says why, the work goes back to `develop`, and the release starts again at step 1.
 - **A failed check in step 2 stops the release.** There is no "just this once". That is what makes a version number mean something.
-- **From 0.1.0, no agent tags, publishes or merges into `main`.** That is rule 8 of [`AGENTS.md`](../AGENTS.md). The Orchestrator's tag for a version before 0.1.0 is the one exception, above.
+- **No agent tags, publishes or merges into `main`**, before 0.1.0 or after. That is rule 8 of [`AGENTS.md`](../AGENTS.md).
 - **A patch version, such as 0.1.1, takes the same seven steps**, straight from `develop`. A separate branch for an old version is made only when an old version must be fixed while a new one is being built.
 
 ## What people download

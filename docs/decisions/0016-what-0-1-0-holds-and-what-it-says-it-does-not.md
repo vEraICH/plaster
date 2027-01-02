@@ -33,3 +33,8 @@
 ## Also agreed the same day, as a working idea and not yet a decision
 
 A project tells plaster where its rule file is with **an environment setting on the container**, such as `PLASTER_RULES=/path/to/plaster.toml`. Container labels were the first idea, and the report showed that they do not reach the runtime. To be confirmed in a recording from a real engine before it becomes a decision. It matters only when asking and rules are built.
+
+## Changed on 2 January 2027
+
+Point 1 no longer holds for the system call filter: it moves into 0.1.0, because the research showed it can be built from Blood and is not large ([decision 17](0017-what-the-first-research-round-changed.md)). The device filter stays out. The working idea at the end of this page, the environment setting for the rule file, is now decided there too, with a guard.
+

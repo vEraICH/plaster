@@ -78,7 +78,7 @@ The owner set this on 1 January 2027, to cap the budget.
 
 ## When a version before 0.1.0 ends
 
-Follow "Before 0.1.0" in [how a version is released](release.md), step by step. In short: when the milestone has no open issue, the code says that version, and the checks pass on `develop`, you tag that commit, make a `version/` branch there, open a pull request from it into `main`, and **tell the owner** that it waits. You never merge it. This tag is the only one you may make.
+Follow "Before 0.1.0" in [how a version is released](release.md), step by step. In short: when the milestone has no open issue, the code says that version, and the checks pass on `develop`, you name that commit, make a `version/` branch there, open a pull request from it into `main`, and **tell the owner** that it waits, with the commit's full name. You never merge it, and you never make a tag: the owner makes every tag.
 
 ## Brief for a builder
 

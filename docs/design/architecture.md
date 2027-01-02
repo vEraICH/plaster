@@ -193,6 +193,14 @@ Each row is a small program in [`examples/`](../../examples/README.md) that ran,
 | Can a program edit a rule file and keep a person's comments? | Yes | `rules-in-toml` |
 | Do patterns cut the number of questions? | From 8 to 1 on a made-up morning of 12 events | `rule-patterns` |
 
+## What is decided about watching and rules, ahead of building them
+
+From [decision 17](../decisions/0017-what-the-first-research-round-changed.md):
+
+- **The file watch is set in two places at once:** the root folder's file system, and every mount inside the container. The record says when a container could have stepped out.
+- **A project names its rule file with an environment setting on the container.** plaster accepts it only as a full path inside a folder the machine's owner has allowed.
+- **File rules stop mistakes, not a program that wants to get round them.** plastermon shows the real path that arrived.
+
 ## Two rules that research gave us
 
 Both were learned the hard way in January 2027, and both hold for every part.
@@ -226,8 +234,6 @@ Answered since version 3:
 Still open:
 
 - When the watcher ends, the kernel allows everything. What does plaster do then: stop the container, or say the record is incomplete?
-- Where the file watch is set: the root folder's file system, every mount inside, or both, and what plaster says about volumes for an app that steps out of its mounts. See [the layers report](../reports/2027-01-watching-a-layered-root.md).
-- A rule that names a file can be avoided by giving the file another name. Rules by name stop mistakes, not an app that wants to get round them.
 - Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?
