@@ -30,8 +30,59 @@ priv const APPLIED: [str; 17] = [
     "linux.namespaces.path",
 ]
 
+/// Every setting that version 1.3.0 of the OCI runtime specification names and that plaster may warn
+/// about. Each that the file asks for is named in a warning, whatever else the file holds. One that
+/// `APPLIED` gains may stay here.
+priv const SPECIFIED: [str; 45] = [
+    "domainname",
+    "hooks",
+    "annotations",
+    "solaris",
+    "windows",
+    "vm",
+    "zos",
+    "freebsd",
+    "process.terminal",
+    "process.consoleSize",
+    "process.commandLine",
+    "process.capabilities",
+    "process.rlimits",
+    "process.noNewPrivileges",
+    "process.apparmorProfile",
+    "process.oomScoreAdj",
+    "process.scheduler",
+    "process.selinuxLabel",
+    "process.ioPriority",
+    "process.execCPUAffinity",
+    "process.user.umask",
+    "process.user.additionalGids",
+    "process.user.username",
+    "root.readonly",
+    "mounts.type",
+    "mounts.source",
+    "mounts.options",
+    "mounts.uidMappings",
+    "mounts.gidMappings",
+    "linux.uidMappings",
+    "linux.gidMappings",
+    "linux.sysctl",
+    "linux.resources",
+    "linux.cgroupsPath",
+    "linux.devices",
+    "linux.netDevices",
+    "linux.seccomp",
+    "linux.rootfsPropagation",
+    "linux.maskedPaths",
+    "linux.readonlyPaths",
+    "linux.mountLabel",
+    "linux.intelRdt",
+    "linux.memoryPolicy",
+    "linux.personality",
+    "linux.timeOffsets",
+]
+
 /// How many names from the file plaster holds for its warnings, and how many mounts it names. It only
-/// counts the rest, so that no file can fill the screen. The specification has fewer settings than this.
+/// counts the rest, so that no file can fill the screen. A setting in `SPECIFIED` is held beyond that.
 pub const MOST_NAMED: u64 = 100
 
 /// What plaster knows about a container before it starts one.
@@ -47,7 +98,7 @@ pub struct Spec {
     /// say. plaster applies none of them yet, and mounts `/proc` by itself.
     pub mounts: Vec<str>,
     /// What the file asks for that plaster does not apply yet, each once, in the file's order. Whole
-    /// entries of `mounts` are not among them. At most `MOST_NAMED`.
+    /// entries of `mounts` are not among them. At most `MOST_NAMED`, and one more for each name in `SPECIFIED`.
     pub not_applied: Vec<Setting>,
     /// How many more there are. Here a name that is there twice counts twice.
     pub more_not_applied: u64,
@@ -188,8 +239,9 @@ priv fn find_not_applied(object: std.json.Cursor, above: Vec<str>, mut found: Fo
                 if full == "mounts" && destination(entry)? != "/proc" { continue }
                 find_not_applied(entry, name, mut found)?
             }
-        } else if !is_nothing(member.value)? || (full == "process.capabilities" && member.value.kind()? == .Object) {
-            // An empty `capabilities` asks that the program has none at all.
+        } else if !is_nothing(member.value)? || ((full == "process.capabilities" || full == "linux.intelRdt") && member.value.kind()? == .Object) {
+            // An empty `capabilities` asks that the program has none at all. An empty `intelRdt` asks
+            // that the program is put in a class of its own, named after the container.
             add(mut found, Setting { name, value: .None })
         }
     }
@@ -213,8 +265,21 @@ priv fn find_other_values(value: std.json.Cursor, name: Vec<str>, mut found: Fou
 }
 
 priv fn add(mut found: Found, move setting: Setting) {
-    for known in found.settings { if known == setting { return } }
-    if found.settings.len() < MOST_NAMED { found.settings.push(setting) } else { found.more += 1 }
+    let named = false
+    for known in found.settings {
+        if known == setting { return }
+        if known.name == setting.name { named = true }
+    }
+    // Once is enough past the limit: the mount on `/proc` may have any number of options.
+    if found.settings.len() < MOST_NAMED || (!named && is_specified(setting.name)) { found.settings.push(setting) } else { found.more += 1 }
+}
+
+/// Whether the specification has a setting `name`. A `.` inside one part cannot make it pass for two.
+priv fn is_specified(name: Vec<str>) -> bool {
+    for part in name { if part.contains(".") { return false } }
+    let full = std.text.join(name, ".")
+    for setting in SPECIFIED { if setting == full { return true } }
+    false
 }
 
 priv fn in_list(name: str) -> bool {

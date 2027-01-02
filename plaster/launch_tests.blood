@@ -10,6 +10,13 @@ priv struct Ran {
     calls: Vec<plaster.kernel.Call>,
 }
 
+/// Runs the bundle with no log file.
+priv fn run_unlogged(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let log = plaster.report.open(.None, .Text)
+    defer plaster.report.close(log)
+    run(bundle, log)
+}
+
 /// What `/proc` holds for the process `number`, whose parent is `parent`. Plaster and its child are one
 /// process to the fake kernel, so this is its own parent unless a test wants it to have lost it.
 priv fn write_proc(number: str, parent: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -20,7 +27,7 @@ priv fn write_proc(number: str, parent: str) needs { std.sys.Fs } fails { std.sy
 
 /// Runs a bundle that holds only `config`. `files` are on the disk as well.
 priv fn ran(config: str, files: Vec<str>, move answers: plaster.kernel.Answers) -> Ran fails { std.sys.IoError, std.Malformed } {
-    provide { plaster.kernel.Kernel.Fake(answers), std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { plaster.kernel.Kernel.Fake(answers), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         for file in files {
             std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
             std.sys.write_text(file, "")?
@@ -28,7 +35,7 @@ priv fn ran(config: str, files: Vec<str>, move answers: plaster.kernel.Answers) 
         write_proc("40", "40")?
         std.sys.Fs.make_dir_all("/bundle")?
         std.sys.write_text("/bundle/config.json", config)?
-        let code = run("/bundle")
+        let code = run_unlogged("/bundle")
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         Ran { code, said: std.sys.Stdio.Capture.stderr_text()?, calls: plaster.kernel.Calls.made() }
     }
@@ -89,20 +96,125 @@ test "the child makes its calls in order, and closes files last before the progr
     assert result.said == ""
 }
 
+/// Runs `CONFIG` with a log file that holds one line already. Answers what that run did, and what the
+/// log file holds after it, without its first line.
+priv fn ran_logged(config: str, move answers: plaster.kernel.Answers) -> (Ran, str) fails { std.sys.IoError, std.Malformed } {
+    provide { plaster.kernel.Kernel.Fake(answers), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        write_proc("40", "40")?
+        std.sys.Fs.make_dir_all("/bundle")?
+        std.sys.write_text("/bundle/config.json", config)?
+        std.sys.write_text("/log", "old\n")?
+        std.sys.Fs.make_dir_all("/proc/40/fd")?
+        std.sys.Fs.symlink("/log", "/given")?
+        let log = plaster.report.open(.Some("/given"), .Text)
+        // The fake's disk chooses the number plaster holds the log file as. Its path is gone by the time
+        // the child looks.
+        if log.file is .Some(fd) { std.sys.Fs.symlink("/log", "/proc/40/fd/${fd.borrow().raw_fd()}") ?? () }
+        std.sys.Fs.remove("/given") ?? ()
+        let code = run("/bundle", log)
+        plaster.report.close(log)
+        let text = std.sys.Fs.read_text("/log")?
+        assert text.starts_with("old\n")
+        (Ran { code, said: std.sys.Stdio.Capture.stderr_text()?, calls: plaster.kernel.Calls.made() }, text[4..text.len()].clone())
+    }
+}
+
+test "with a log file, the child closes everything it was given before it does anything else" {
+    let (result, log) = ran_logged(CONFIG, child())?
+    let expected = set_up_calls()
+    expected.insert(PARENTS, .CloseFrom { first: 3 })?
+    // The fake's disk numbers its files below 0, so all from 3 up is closed at the end too. The test
+    // below does this on a real disk.
+    expected.push(attempt("/one/app"))
+    expected.push(.Exit { code: 0 })
+    assert result.calls == expected
+    assert result.said == ""
+    assert log == ""
+}
+
+/// The real disk, where this process is its own parent. That is how the fake kernel, which starts no
+/// second process, needs it.
+priv layer OwnParent: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path == "/proc/self/status" { return std.bytes.of_str("PPid:\t${std.sys.Fs.read_link("/proc/self")?}\n") }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+
+@target(os: "linux")
+test "on a real disk, the child keeps its own log file open when it closes the rest" {
+    provide { plaster.kernel.Kernel.Fake(child()), std.sys.Clock.Fixed, std.sys.SystemEnv, std.sys.SystemFs, OwnParent, std.sys.Stdio.Capture } {
+        let bundle = std.r#test.TempDir.with_prefix("plaster")?.keep()
+        std.sys.write_text("${bundle}/config.json", CONFIG)?
+        let log = plaster.report.open(.Some("${bundle}/log"), .Text)
+        let above_plasters = plaster.report.first_above(log)
+        let code = run(bundle, log)
+        plaster.report.close(log)
+        std.sys.Fs.remove_tree(bundle)?
+        assert code == 0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let closed_from: Vec<u32> = []
+        for call in plaster.kernel.Calls.made() { if call is .CloseFrom { first } { closed_from.push(first) } }
+        assert closed_from.len() == 2
+        assert closed_from[0] == 3
+        // The fake kernel closes nothing, so plaster's log file is still open and the child's has another
+        // number.
+        assert closed_from[1] > 3
+        assert closed_from[1] != above_plasters
+    }
+}
+
+test "with a log file, every failure is in it and on standard error, the child's too" {
+    let refusals: Vec<(str, str)> = [
+        (r#"{"type":"ipc"}"#, r#"{"type":"user"}"#),
+        (r#""cwd":"/srv""#, r#""cwd":"srv""#),
+        (r#""args":["app","-v"]"#, r#""args":[]"#),
+        (r#""args":["app","-v"]"#, r#""args":"app""#),
+    ]
+    for (old, new) in refusals {
+        assert CONFIG.contains(old)
+        let (result, log) = ran_logged(CONFIG.replace(old, new), child())?
+        assert result.code == 125
+        assert result.said.starts_with("plaster: config.json ")
+        assert log == "1970-01-01T00:00:00Z error: ${result.said["plaster: ".len()..result.said.len()]}"
+    }
+    // One step more than without a log file.
+    for at in 0..set_up_calls().len() + 1 {
+        if at == PARENTS - 1 { continue }
+        let (result, log) = ran_logged(CONFIG, plaster.kernel.Answers { refuse_at: .Some(at), ..child() })?
+        assert result.code == 125
+        assert result.said.starts_with("plaster: cannot ")
+        assert result.said.ends_with(": operation not permitted (EPERM)\n")
+        assert log == "1970-01-01T00:00:00Z error: ${result.said["plaster: ".len()..result.said.len()]}"
+    }
+    let (missing, log) = ran_logged(CONFIG, plaster.kernel.Answers { execve: .Some(std.os.Errno { code: std.os.ENOENT }), ..child() })?
+    assert missing.code == 127
+    assert missing.said == "plaster: program not found: app\n"
+    assert log == "1970-01-01T00:00:00Z error: program not found: app\n"
+}
+
+test "with a log file, warnings are in it and not in the app's output" {
+    let (result, log) = ran_logged(CONFIG.replace(r#""cwd":"/srv""#, r#""cwd":"/srv","terminal":true,"rlimits":[1]"#), plaster.kernel.allowing())?
+    assert result.code == 0
+    assert result.said == ""
+    assert log == "1970-01-01T00:00:00Z warning: config.json sets process.terminal, which is not applied yet\n1970-01-01T00:00:00Z warning: config.json sets process.rlimits, which is not applied yet\n"
+}
+
 test "a child that cannot see whether plaster lives says so, and starts nothing" {
-    provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { plaster.kernel.Kernel.Fake(child()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         write_proc("40", "40")?
         std.sys.Fs.make_dir_all("/bundle")?
         std.sys.write_text("/bundle/config.json", CONFIG)?
         // The file is there without the line, and then it is not there.
         std.sys.write_text("/proc/40/status", "Name:\tplaster-bin\n")?
-        assert run("/bundle") == 125
+        assert run_unlogged("/bundle") == 125
         std.sys.Fs.remove("/proc/40/status")?
-        assert run("/bundle") == 125
+        assert run_unlogged("/bundle") == 125
         let said = std.sys.Stdio.Capture.stderr_text()?.lines()
         assert said.len() == 2
-        assert said[0] == "plaster: cannot read /proc/self/status: ${std.sys.IoKind.Invalid}"
-        assert said[1] == "plaster: cannot read /proc/self/status: ${std.sys.IoKind.NotFound}"
+        assert said[0] == "plaster: cannot read /proc/self/status: invalid argument (EINVAL)"
+        assert said[1] == "plaster: cannot read /proc/self/status: no such file or directory (ENOENT)"
         for call in plaster.kernel.Calls.made() { assert call != attempt("/one/app") }
     }
 }
@@ -153,7 +265,7 @@ test "a signal that cannot be passed on is said, and plaster goes on waiting" {
     let answers = plaster.kernel.Answers { arrive: [15], refuse_at: .Some(PARENTS + 1), waitpid: .Ok(.Exited { code: 5 }), ..plaster.kernel.allowing() }
     let result = ran(CONFIG, [], answers)?
     assert result.code == 5
-    assert result.said == "plaster: cannot pass the signal 15 on to the program: EPERM\n"
+    assert result.said == "plaster: cannot pass the signal 15 on to the program: operation not permitted (EPERM)\n"
 }
 
 test "a signal that came before the program ends the child, unless it is ignored" {
@@ -182,11 +294,11 @@ test "a signal that plaster's caller had blocked stays blocked" {
 
 test "a child whose parent is not plaster any more starts nothing" {
     for parent in ["1", "4", "400", ""] {
-        provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
+        provide { plaster.kernel.Kernel.Fake(child()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
             write_proc("40", parent)?
             std.sys.Fs.make_dir_all("/bundle")?
             std.sys.write_text("/bundle/config.json", CONFIG)?
-            assert run("/bundle") == 125
+            assert run_unlogged("/bundle") == 125
             assert std.sys.Stdio.Capture.stderr_text()? == "plaster: plaster has ended, so the program was not started\n"
             // It stops right after it has asked the kernel to end it with its parent.
             let calls = plaster.kernel.Calls.made()
@@ -279,10 +391,10 @@ priv fn warned(config: str) -> Vec<str> fails { std.sys.IoError, plaster.spec.Er
     }
     let short: Vec<str> = []
     for line in warnings(spec) {
-        assert line.starts_with("plaster: warning: config.json sets ")
+        assert line.starts_with("config.json sets ")
         // Whatever the file holds, a line is one line and changes nothing on the screen.
         assert std.text.escape_term_hazards(line) == line
-        short.push(line["plaster: warning: config.json sets ".len()..line.len()].clone())
+        short.push(line["config.json sets ".len()..line.len()].clone())
     }
     short
 }
@@ -375,7 +487,7 @@ test "the warnings come after every refusal, and before anything is asked of the
     // The first call fails, and what plaster says about it is below the warning.
     let failed = ran(config, [], plaster.kernel.Answers { refuse_at: .Some(0), ..child() })?
     assert failed.code == 125
-    assert failed.said == "plaster: warning: config.json sets process.terminal, which is not applied yet\nplaster: cannot read which mount namespace plaster is in: EPERM\n"
+    assert failed.said == "plaster: warning: config.json sets process.terminal, which is not applied yet\nplaster: cannot read which mount namespace plaster is in: operation not permitted (EPERM)\n"
 }
 
 /// What plaster warns about when the file's `mounts` is the JSON text `mounts`.
@@ -403,8 +515,8 @@ test "one line names every mount but /proc, and no name can end it or hide it" {
 }
 
 test "a bundle that cannot be read, and a file that is not JSON, are failures of plaster's own" {
-    provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
-        assert run("/nowhere") == 125
+    provide { plaster.kernel.Kernel.Fake(child()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_unlogged("/nowhere") == 125
         assert std.sys.Stdio.Capture.stderr_text()?.starts_with("plaster: cannot read /nowhere/config.json: ")
         assert plaster.kernel.Calls.made().is_empty()
     }
@@ -463,7 +575,7 @@ test "when any step is refused, plaster names it, and the program is never start
         if steps[at] == .Fork { continue }
         let result = ran(CONFIG, [], plaster.kernel.Answers { refuse_at: .Some(at), ..child() })?
         assert result.code == 125
-        assert result.said == "plaster: cannot ${named[at]}: EPERM\n"
+        assert result.said == "plaster: cannot ${named[at]}: operation not permitted (EPERM)\n"
         for call in result.calls { assert call != attempt("/one/app") }
         // The refused call is the last one, but for the child's exit.
         assert result.calls[at] == steps[at]
@@ -475,13 +587,13 @@ test "a child that cannot be started or waited for is a failure of plaster's own
     let error = std.os.Errno { code: std.os.ECHILD }
     let no_fork = ran(CONFIG, [], plaster.kernel.Answers { fork: .Err(error), ..plaster.kernel.allowing() })?
     assert no_fork.code == 125
-    assert no_fork.said == "plaster: cannot start a process: ECHILD\n"
+    assert no_fork.said == "plaster: cannot start a process: no child processes (ECHILD)\n"
     let no_wait = ran(CONFIG, [], plaster.kernel.Answers { waitpid: .Err(error), ..plaster.kernel.allowing() })?
     assert no_wait.code == 125
-    assert no_wait.said == "plaster: cannot wait for the program: ECHILD\n"
+    assert no_wait.said == "plaster: cannot wait for the program: no child processes (ECHILD)\n"
     let no_signal = ran(CONFIG, [], plaster.kernel.Answers { refuse_at: .Some(PARENTS), ..plaster.kernel.allowing() })?
     assert no_signal.code == 125
-    assert no_signal.said == "plaster: cannot wait for the program: EPERM\n"
+    assert no_signal.said == "plaster: cannot wait for the program: operation not permitted (EPERM)\n"
 }
 
 test "a program is looked for in each folder of PATH, in order" {
@@ -514,7 +626,7 @@ test "the program is looked for with the last PATH, and gets only that one" {
 /// Runs a bundle whose `root.path` is `path`. In it, `rootfs` is a folder, `link` a link to that,
 /// `up` a link to the folder above, and the one with odd characters in its name a link as well. The bundle itself is reached through a link.
 priv fn ran_from_root(path: str) -> Ran fails { std.sys.IoError, std.Malformed } {
-    provide { plaster.kernel.Kernel.Fake(child()), std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { plaster.kernel.Kernel.Fake(child()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         write_proc("40", "40")?
         std.sys.Fs.make_dir_all("/real/rootfs/in")?
         std.sys.Fs.symlink("/real", "/bundle")?
@@ -522,7 +634,7 @@ priv fn ran_from_root(path: str) -> Ran fails { std.sys.IoError, std.Malformed }
         std.sys.Fs.symlink("..", "/real/up")?
         std.sys.Fs.symlink("rootfs", "/real/a\"b\u{1b}")?
         std.sys.write_text("/real/config.json", CONFIG.replace(r#""path":"rootfs""#, "\"path\":${std.json.encode(path)}"))?
-        let code = run("/bundle")
+        let code = run_unlogged("/bundle")
         Ran { code, said: std.sys.Stdio.Capture.stderr_text()?, calls: plaster.kernel.Calls.made() }
     }
 }
@@ -579,14 +691,14 @@ test "text from the file cannot write to the terminal, whatever plaster says abo
     let steps = set_up_calls()
     let entered: plaster.kernel.Call = .Chdir { path: "/srv" }
     let cwd = ran(CONFIG.replace("/srv", "/${bad}"), [], plaster.kernel.Answers { refuse_at: place_of(steps, entered), ..child() })?
-    assert cwd.said == "plaster: cannot enter process.cwd, /${shown}: EPERM\n"
+    assert cwd.said == "plaster: cannot enter process.cwd, /${shown}: operation not permitted (EPERM)\n"
     let mounted: plaster.kernel.Call = .Mount { source: "/bundle/rootfs", target: "/bundle/rootfs", kind: "none", flags: 0x5000 }
     let root = ran(CONFIG.replace("rootfs", bad), [], plaster.kernel.Answers { refuse_at: place_of(steps, mounted), ..child() })?
-    assert root.said == "plaster: cannot mount the root folder /bundle/${shown}: EPERM\n"
+    assert root.said == "plaster: cannot mount the root folder /bundle/${shown}: operation not permitted (EPERM)\n"
     let missing = ran(CONFIG.replace(r#""app""#, "\"${bad}\""), [], plaster.kernel.Answers { execve: .Some(std.os.Errno { code: std.os.ENOENT }), ..child() })?
     assert missing.said == "plaster: program not found: ${shown}\n"
     let refused = ran(CONFIG.replace("PATH=/one", "PATH=/${bad}"), [], plaster.kernel.Answers { execve: .Some(std.os.Errno { code: std.os.EACCES }), ..child() })?
-    assert refused.said == "plaster: cannot run /${shown}/app: EACCES\n"
+    assert refused.said == "plaster: cannot run /${shown}/app: permission denied (EACCES)\n"
     // What plaster says about a file it cannot read as JSON is one line too.
     for (old, new) in [(r#""type":"ipc""#, "\"type\":\"${bad}\""), (r#""hostname":"box""#, "\"${bad}\":1,\"hostname\":[]")] {
         let said = ran(CONFIG.replace(old, new), [], child())?.said
@@ -640,7 +752,7 @@ test "a name without a folder is not found when there is no PATH" {
 test "a program that is there and cannot be run says why" {
     let refused = not_started(std.os.EACCES, [])?
     assert refused.code == 126
-    assert refused.said == "plaster: cannot run /one/app: EACCES\n"
+    assert refused.said == "plaster: cannot run /one/app: permission denied (EACCES)\n"
     // Not being allowed to run one file does not stop the search.
     assert refused.calls.contains(attempt("/two/app"))
 
@@ -681,6 +793,23 @@ priv fn make_bundle() -> str needs { plaster.kernel.Kernel, std.sys.Env, std.sys
     bundle
 }
 
+/// Runs the bundle, with `log.json` in it as the log file when the test has made one. When the test has
+/// made `by-number` too, plaster is given that file already open, and a path that only names its number.
+priv fn run_logged(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let path = "${bundle}/log.json"
+    if std.sys.Fs.exists("${bundle}/by-number") ?? false {
+        let given = std.sys.Fs.open(path, .Append) catch { std.sys.IoError { .. } => return 254 }
+        let log = plaster.report.open(.Some("/proc/self/fd/${given.borrow().raw_fd()}"), .Json)
+        let code = run(bundle, log)
+        plaster.report.close(log)
+        std.sys.Fs.close_quiet(given)
+        return code
+    }
+    let log = plaster.report.open(if std.sys.Fs.exists(path) ?? false { .Some(path) } else { .None }, .Json)
+    defer plaster.report.close(log)
+    run(bundle, log)
+}
+
 /// The kinds of namespace, as `/proc/self/ns` names them.
 priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
 
@@ -690,7 +819,7 @@ priv const KINDS: [str; 5] = ["pid", "net", "ipc", "uts", "mnt"]
 /// status is not the program's. `SIGCHLD` and `SIGUSR1` are ignored, and `SIGUSR2` and
 /// `SIGCHLD` blocked. Answers what `run` did, or 254 with a line that says why: `SIGCHLD` or `SIGUSR1`
 /// was not ignored, or the mounts or the hostname are not as they were before.
-priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.set_apart()?
         plaster.kernel.Kernel.unshare(plaster.kernel.NEW_HOSTNAME)?
@@ -718,7 +847,7 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kern
             std.sys.Stdio.eprintln("the test did not start plaster with SIGCHLD and SIGUSR1 ignored")
             return 254
         }
-        let code = run(bundle)
+        let code = run_logged(bundle)
         if std.sys.Fs.read_text("/proc/self/mountinfo")? == mounts && std.sys.Env.hostname()? == hostname { return code }
         std.sys.Stdio.eprintln("the mounts or the hostname where plaster was started have changed")
     } catch {
@@ -731,7 +860,7 @@ priv fn run_apart(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kern
 
 /// Runs the bundle with each `(old, new)` text of its `config.json` replaced, and answers the exit
 /// status, or 255 when a signal ended plaster.
-priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let original = std.sys.Fs.read_text("${bundle}/config.json")?
     let ending = plaster.kernel.Kernel.waitpid(started(bundle, changes)?)?
     std.sys.write_text("${bundle}/config.json", original)?
@@ -744,7 +873,7 @@ priv fn run_changed(bundle: str, changes: Vec<(str, str)>) -> u8 needs { plaster
 /// Changes the bundle's `config.json` like `run_changed`, starts plaster on it, and answers plaster's
 /// process number without waiting. It runs in a child, because creating a process namespace changes the
 /// process that asks.
-priv fn started(bundle: str, changes: Vec<(str, str)>) -> i32 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+priv fn started(bundle: str, changes: Vec<(str, str)>) -> i32 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let config = std.sys.Fs.read_text("${bundle}/config.json")?
     for (old, new) in changes {
         assert config.contains(old)
@@ -816,7 +945,7 @@ priv fn reporting(more: str) -> (str, str) { (ARGS.clone(), "\"args\": [\"inside
 @tag("root")
 @target(os: "linux")
 test "the bundle's program is alone inside, and nothing is left behind" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the bundle's program is alone inside, and nothing is left behind")? { return }
         let bundle = make_bundle()?
         let hostname = std.sys.Env.hostname()?
@@ -863,7 +992,7 @@ test "the bundle's program is alone inside, and nothing is left behind" {
 @tag("root")
 @target(os: "linux")
 test "a namespace the file leaves out is shared, and the signal of a crash is passed back" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("a namespace the file leaves out is shared, and the signal of a crash is passed back")? { return }
         let bundle = make_bundle()?
         // The kernel drops a signal that process 1 sends to itself, but not the one for a crash.
@@ -884,7 +1013,7 @@ test "a namespace the file leaves out is shared, and the signal of a crash is pa
 @tag("root")
 @target(os: "linux")
 test "the search for the program happens inside the root folder" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the search for the program happens inside the root folder")? { return }
         let bundle = make_bundle()?
         std.sys.Fs.make_dir_all("${bundle}/rootfs/data")?
@@ -903,8 +1032,35 @@ test "the search for the program happens inside the root folder" {
 
 @tag("root")
 @target(os: "linux")
+test "the log file gets what the child says, and the program does not get the log file" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("the log file gets what the child says, and the program does not get the log file")? { return }
+        let bundle = make_bundle()?
+        for by_number in [false, true] {
+            if by_number { std.sys.write_text("${bundle}/by-number", "")? }
+            std.sys.write_text("${bundle}/log.json", "old\n")?
+            // These are said after the root folder was swapped, and the first after every file was closed.
+            assert run_changed(bundle, [(ARGS, r#""args": ["/missing"]"#)])? == 127
+            assert run_changed(bundle, [(r#""cwd": "/bin""#, r#""cwd": "/missing""#)])? == 125
+            let lines = std.sys.Fs.read_text("${bundle}/log.json")?.lines()
+            assert lines.len() == 3
+            assert lines[0] == "old"
+            assert lines[1].starts_with(r#"{"level":"error","msg":"program not found: /missing","time":"2"#)
+            assert lines[2].starts_with(r#"{"level":"error","msg":"cannot enter process.cwd, /missing: no such file or directory (ENOENT)","time":"2"#)
+
+            assert run_changed(bundle, [reporting("")])? == 0
+            let report = std.sys.Fs.read_text("${bundle}/rootfs/report")?.lines()
+            assert report.contains("descriptors: 0 1 2")
+            assert std.sys.Fs.read_text("${bundle}/log.json")?.lines().len() == 3
+        }
+        std.sys.Fs.remove_tree(bundle)?
+    }
+}
+
+@tag("root")
+@target(os: "linux")
 test "signals sent to plaster reach the program, and plaster answers with its exit status" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("signals sent to plaster reach the program, and plaster answers with its exit status")? { return }
         let bundle = make_bundle()?
         let running = started(bundle, [reporting(", \"--catch\", \"--exit\", \"5\"")])?
@@ -956,7 +1112,7 @@ priv fn state_of(pid: i32) -> str needs { std.sys.Fs } {
 @tag("root")
 @target(os: "linux")
 test "the program ends when plaster is killed" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the program ends when plaster is killed")? { return }
         let bundle = make_bundle()?
         let running = started(bundle, [reporting(", \"--catch\"")])?
@@ -974,7 +1130,7 @@ test "the program ends when plaster is killed" {
 /// Runs in a forked child, in a session of its own, so that a signal to the program's group that gets
 /// out ends only this process and its children. Starts a process beside plaster, runs the bundle, and
 /// answers what plaster did, or 200 and up when something else went wrong.
-priv fn run_beside_another(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run_beside_another(bundle: str) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.Kernel.new_session()?
         // The test must not go on if this is still the group of whoever runs it.
@@ -999,7 +1155,7 @@ priv fn run_beside_another(bundle: str) -> u8 needs { plaster.kernel.Kernel, pla
 @tag("root")
 @target(os: "linux")
 test "a program that signals its own group reaches nothing outside" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("a program that signals its own group reaches nothing outside")? { return }
         let bundle = make_bundle()?
         let child = plaster.kernel.Kernel.fork()?
@@ -1012,7 +1168,7 @@ test "a program that signals its own group reaches nothing outside" {
 @tag("root")
 @target(os: "linux")
 test "a link as the root folder and a working folder without a slash are refused" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("a link as the root folder and a working folder without a slash are refused")? { return }
         let bundle = make_bundle()?
         std.sys.Fs.symlink("rootfs", "${bundle}/link")?
@@ -1039,9 +1195,16 @@ priv enum Early {
     Alone,
 }
 
+/// The child of a plaster without a log file.
+priv fn early_child(root: str, spec: plaster.spec.Spec, before: Before) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let log = plaster.report.open(.None, .Text)
+    defer plaster.report.close(log)
+    become_the_app(root, spec, before, log)
+}
+
 /// Runs in a forked child: does what `start` does before `fork`, and has the child go wrong as `early`
 /// says. Answers the exit code of `become_the_app`, or 200 and up when something else went wrong.
-priv fn start_early(bundle: str, early: Early) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Fs, std.sys.Stdio } {
+priv fn start_early(bundle: str, early: Early) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     try {
         plaster.kernel.set_apart()?
         let handler = if early == .ToldAndIgnored { std.os.SIG_IGN } else { std.os.SIG_DFL }
@@ -1054,7 +1217,7 @@ priv fn start_early(bundle: str, early: Early) -> u8 needs { plaster.kernel.Kern
         let child = plaster.kernel.Kernel.fork()?
         if child == 0 {
             if early != .Alone { plaster.kernel.Kernel.kill(plaster.kernel.Kernel.getpid(), std.os.SIGTERM)? }
-            plaster.kernel.Kernel.exit(become_the_app("${bundle}/rootfs", spec, Before { mounts, number, blocked }))
+            plaster.kernel.Kernel.exit(early_child("${bundle}/rootfs", spec, Before { mounts, number, blocked }))
         }
         match plaster.kernel.Kernel.waitpid(child)? {
             .Exited { code } => code,
@@ -1070,7 +1233,7 @@ priv fn start_early(bundle: str, early: Early) -> u8 needs { plaster.kernel.Kern
 @tag("root")
 @target(os: "linux")
 test "the program is not started when a signal to end came first, or plaster is gone" {
-    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the program is not started when a signal to end came first, or plaster is gone")? { return }
         let bundle = make_bundle()?
         let (args, report) = reporting(", \"--exit\", \"5\"")

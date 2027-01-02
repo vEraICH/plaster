@@ -102,6 +102,45 @@ After `plaster run`: `hostname` still gave the machine's own name, `findmnt` lis
 - The largest thing nobody had checked is checked. Blood's toolchain, plaster's kernel calls and its tests carried over to ARM without a change to plaster.
 - From now on, each version's own test is run on this machine too, as [how a version is released](../release.md) asks.
 
+## The second run: the final code of 0.0.1
+
+2 January 2027, on the same machine, by the owner, one step at a time, and written up by the architect from what was pasted back. For issues #119 and #117. The first run was at `a3cc91e`, before the last tasks of 0.0.1 were merged. This one is at the tag `v0.0.1`, commit `5eca666`. Each command was run once.
+
+| What was run | As | Result |
+|---|---|---|
+| `git checkout v0.0.1` | user | At `5eca666` |
+| `blood check` | user | clean |
+| `blood lint` | user | 0 findings |
+| `blood test --skip-tag root` | user | 117 passed |
+| `blood build` of both programs, then `--version` | user | `plaster 0.0.1` and `plastermon 0.0.1`. The linker gave the same warning as in the first run |
+| `sh tests/bundle/make.sh /tmp/b`, then `sudo ./plaster-bin run /tmp/b` | root | The program ran, and the exit status was 0 |
+| `blood test --tag root`, with `sudo` | root | 10 passed |
+| `examples/container-in-blood`, on `develop` as pulled that morning: `./prepare.sh`, `blood run`, `./cleanup.sh` | root | **Passed.** It failed in the first run. Since pull request #134 it chooses the number of `pivot_root` by processor |
+
+`plaster probe` was not run again.
+
+The program in the container reported four lines it did not report in the first run, because the test program has learned to ask:
+
+```
+session and group: 1 1
+users: 0 0 0
+groups: 0 0 0
+extra groups:
+```
+
+The rest was as in the first run.
+
+The example printed, from inside: process 1, the hostname `plaster-box`, its three arguments, a root folder holding `tmp etc bin`, its own `/etc/motd`, and "No such file or directory" for the host's `/etc/shadow`. Then "the app ended with wait status 0", and that plaster saw `/bin/inside` run and `/etc/motd` opened. Afterwards `hostname` gave the machine's own name.
+
+**What this settles**
+
+- **The signal code runs on ARM.** It hands the kernel a signal set as a Blood struct, which had only run on x86-64. The ten root tests include the signal tests, and all passed.
+- **The program has its own session and no groups of the caller's on ARM**, as the lines above show.
+- **The container example works on both processors.** Issue #117 can be closed.
+- Version 0.0.1 has passed its own tests on x86-64 and on ARM, at the tagged commit.
+
+**Not done in this run:** `plaster probe`, a second run of anything, and the steps of issues #104, #105 and #109 by hand.
+
 ## What was not tried
 
 - **Anything under Docker.** That is for 0.0.3 and after.

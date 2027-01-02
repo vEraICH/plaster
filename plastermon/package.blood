@@ -5,7 +5,7 @@
 /// `test_caps` is for tests alone: one reads this file, to compare the version.
 Package {
     name: "plastermon"
-    version: "0.0.1"
+    version: "0.0.2"
     entry: "plastermon.main"
     caps: [.Env, .Stdio]
     test_caps: [.Fs]

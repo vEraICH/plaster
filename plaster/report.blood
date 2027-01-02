@@ -1,0 +1,149 @@
+/// Says what went wrong, in both places Docker reads it from: on standard error, and in the file that
+/// `--log` names.
+namespace plaster.report
+
+/// How lines are written to the log file.
+@derive(Copy, std.Eq)
+pub enum Format { Text, Json }
+
+/// The log file, if `--log` was given. `file` is empty when it could not be opened.
+pub linear struct Log {
+    path: Option<str>,
+    format: Format,
+    file: Option<std.os.Fd>,
+}
+
+/// What a line is about. Docker reads only the lines with `error`.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+priv enum Level { Error, Warning }
+
+/// One line of a log file in JSON, as `runc` writes it.
+@derive(std.Json)
+priv struct Line { level: Level, msg: str, time: str }
+
+/// Opens the log file at `path`, and creates it when it is not there, for everyone to read and its
+/// owner to write. What it holds already is never touched: the kernel puts each new line at the end. A
+/// link is followed, as `runc` does.
+///
+/// It never fails. plaster goes on without a log file it cannot open, and says so on standard error,
+/// because a full disk must not keep anyone from stopping a container.
+pub fn open(path: Option<str>, format: Format) -> Log needs { std.sys.Fs, std.sys.Stdio } {
+    let file: Option<std.os.Fd> = if path is .Some(name) { open_file(name, name) } else { .None }
+    Log { path: path.clone(), format, file }
+}
+
+/// Opens once more the log file that the process `number` holds as `log`. `number` is as `/proc` shows
+/// it. The path is not used again: one such as `/dev/fd/5` means another file in each process.
+pub fn open_held(log: Log, number: str) -> Log needs { std.sys.Fs, std.sys.Stdio } {
+    let file: Option<std.os.Fd> = if log.file is .Some(fd) {
+        open_file("/proc/${number}/fd/${fd.borrow().raw_fd()}", log.path ?? "")
+    } else { .None }
+    Log { path: log.path.clone(), format: log.format, file }
+}
+
+/// Opens the log file at `place`, or says that the one the person knows as `name` cannot be opened.
+priv fn open_file(place: str, name: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Stdio } {
+    try { .Some(std.sys.Fs.open(place, .Append)?) } catch { std.sys.IoError { kind, .. } => {
+        say("cannot open the log file ${name}: ${io_in_words(kind)}. Warnings are lost")
+        .None
+    } }
+}
+
+pub fn close(move log: Log) needs { std.sys.Fs } {
+    let Log { file, .. } = log
+    if move file is .Some(fd) { std.sys.Fs.close_quiet(fd) }
+}
+
+pub fn is_open(log: Log) -> bool { log.file.is_some() }
+
+/// The first descriptor above the log file's, and above standard input, output and error. The log
+/// file's own closes by itself when this process becomes the program.
+pub fn first_above(log: Log) -> u32 {
+    if log.file is .Some(fd) {
+        let number = fd.borrow().raw_fd()
+        if number > 2 { return number.to_u32() + 1 }
+    }
+    3
+}
+
+/// Reports a failure: `reason` goes to standard error, and to the log file as well. It may hold text
+/// from a file or from the command line, so what could change the terminal or start a new line is
+/// written as an escape, and both places get the same text.
+pub fn failure(log: Log, reason: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    say(reason)
+    add(log, .Error, [reason.clone()])
+}
+
+/// Reports `texts`, which stop nothing. They go to the log file only, when `--log` was given: under
+/// Docker, standard error is the app's own output. Without it they go to standard error.
+pub fn warnings(log: Log, texts: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if log.path.is_some() {
+        add(log, .Warning, texts)
+    } else {
+        for text in texts { say("warning: ${text}") }
+    }
+}
+
+/// A line that cannot be written, because standard error is closed or full, is dropped.
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plaster: ${std.text.escape_term_hazards(text)}") }
+
+/// Adds one line for each of `texts` to the log file, all in one write, so that nobody reads half of
+/// one and two processes cannot mix theirs.
+priv fn add(log: Log, level: Level, texts: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if log.file is .Some(fd) {
+        let time = std.sys.Clock.wall()
+        let lines = ""
+        for text in texts { lines.push(line(log.format, level, text, time)) }
+        std.sys.Fs.write_all(fd, lines) catch { std.sys.IoError { kind, .. } =>
+            say("cannot write to the log file ${log.path ?? ""}: ${io_in_words(kind)}")
+        }
+    }
+}
+
+/// Pure: a line of the log file, with its end. The time is in UTC.
+priv fn line(format: Format, level: Level, text: str, at: std.time.Timestamp) -> str {
+    let msg = std.text.escape_term_hazards(text)
+    let time = std.time.format_rfc3339(at)
+    match format {
+        .Json => "${std.json.encode(Line { level, msg, time })}\n",
+        .Text => "${time} ${if level == .Error { "error" } else { "warning" }}: ${msg}\n",
+    }
+}
+
+/// The kernel's own words for an error and then its C name, such as `operation not permitted (EPERM)`.
+/// Docker chooses its exit status from the words, and a person searches for the name. An error that
+/// Blood has no words for is its number.
+pub fn in_words(error: std.os.Errno) -> str {
+    let name = error.name()
+    if name.is_empty() { "error ${error.code}" } else { "${small(error.message())} (${name})" }
+}
+
+/// The same for a failure that Blood has sorted into kinds of its own.
+pub fn io_in_words(kind: std.sys.IoKind) -> str {
+    let code = match kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .NotPermitted => std.os.EPERM,
+        .Exists => std.os.EEXIST,
+        .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .Invalid => std.os.EINVAL,
+        .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => std.os.EPIPE,
+        .WouldBlock => std.os.EAGAIN,
+        .Other { code } => code,
+        // This one is not the kernel's.
+        .UnexpectedEof => return small(kind.message()),
+    }
+    in_words(std.os.Errno { code })
+}
+
+/// `text` with a small first letter, for the middle of a line.
+priv fn small(text: str) -> str {
+    let first: str = text[0..1].clone()
+    let whole = std.text.ascii_lower_str(first)
+    whole.push(text[1..text.len()])
+    whole
+}

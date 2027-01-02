@@ -42,6 +42,8 @@ plaster is one Blood package, in a workspace, that builds one binary. Inside it,
 | `cli` | Reads the command line and calls the right part | No |
 | `spec` | Reads `config.json` into typed values | No |
 | `state` | Keeps each container's status on disk between commands | Files only |
+| `report` | Says what went wrong, in both places Docker reads it from: standard error, and the file `--log` names. Warnings go to the log file only when there is one | Files only |
+| `probe` | Asks the kernel what it allows on this machine, from a helper process, and changes nothing | Through `kernel` |
 | `kernel` | Declares every kernel and C function plaster calls | Yes. The only part that uses FFI |
 | `launch` | The create and start sequence: namespaces, root folder, identity, then the app | Through `kernel` |
 | `cgroup` | Writes resource limits | Files only |
@@ -191,6 +193,21 @@ Each row is a small program in [`examples/`](../../examples/README.md) that ran,
 | Can a program edit a rule file and keep a person's comments? | Yes | `rules-in-toml` |
 | Do patterns cut the number of questions? | From 8 to 1 on a made-up morning of 12 events | `rule-patterns` |
 
+## What is decided about watching and rules, ahead of building them
+
+From [decision 17](../decisions/0017-what-the-first-research-round-changed.md):
+
+- **The file watch is set in two places at once:** the root folder's file system, and every mount inside the container. The record says when a container could have stepped out.
+- **A project names its rule file with an environment setting on the container.** plaster accepts it only as a full path inside a folder the machine's owner has allowed.
+- **File rules stop mistakes, not a program that wants to get round them.** plastermon shows the real path that arrived.
+
+## Two rules that research gave us
+
+Both were learned the hard way in January 2027, and both hold for every part.
+
+- **Where the kernel can say what is true, the kernel decides.** The list of a container's mounts comes from `/proc/<pid>/mountinfo`, not from `config.json` ([the layers report](../reports/2027-01-watching-a-layered-root.md)). Which cgroup a process is in comes from `/proc/<pid>/cgroup`, not from a message that says so ([the systemd report](../reports/2027-01-a-cgroup-from-systemd.md)). Which mount namespace a new process is in comes from the kernel, before plaster changes any mount: that check exists because a test once destroyed the machine it ran on. A file or a message says what someone wants. Only the kernel says what is.
+- **What arrives over anything shared is not believed without checking who sent it.** A bus, a socket others can reach, a folder others can write to. A process is named by a descriptor opened while plaster is its parent, never by a bare number, because a number can belong to another process a moment later ([the watcher report](../reports/2027-01-a-watcher-under-docker.md)).
+
 ## What is fixed for now
 
 - **Linux only**, x86-64 and ARM64. On macOS, plaster runs inside a Linux virtual machine.
@@ -217,8 +234,6 @@ Answered since version 3:
 Still open:
 
 - When the watcher ends, the kernel allows everything. What does plaster do then: stop the container, or say the record is incomplete?
-- Where the file watch is set: the root folder's file system, every mount inside, or both, and what plaster says about volumes for an app that steps out of its mounts. See [the layers report](../reports/2027-01-watching-a-layered-root.md).
-- A rule that names a file can be avoided by giving the file another name. Rules by name stop mistakes, not an app that wants to get round them.
 - Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?

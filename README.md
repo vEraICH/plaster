@@ -63,7 +63,7 @@ Over time the rules describe what the app needs. That is telemetry on day one, a
 | 0.2.0 | plaster observes, and plastermon shows it |
 | next | Asking and rules, then the rest |
 
-We are building 0.0.1. The full plan, and the rules that go with it, are in [the road map](docs/roadmap.md). It will change as we learn.
+We are building 0.0.2. The full plan, and the rules that go with it, are in [the road map](docs/roadmap.md). It will change as we learn.
 
 ## Requirements
 
@@ -71,11 +71,11 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64, and once on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has three commands, `--version`, `probe` and `run`. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
+Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has three commands, `--version`, `probe` and `run`. It also reads the command line Docker uses (`create`, `start`, `kill`, `delete`, `state`, `features`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.28
+sh install.sh --version 0.0.30
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 

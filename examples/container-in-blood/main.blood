@@ -10,12 +10,13 @@ namespace box
 const ROOT: str = "/tmp/plaster-box"
 
 // Numbers from the Linux headers. Each is named so the code below reads as words.
+// These, and the layout of `Event`, are the same on x86-64 and ARM. Only the number of
+// `pivot_root` differs: see `pivot_root_number`.
 const NEW_PID_HOSTNAME_IPC: i32 = 738197504        // CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC
 const NEW_MOUNTS: i32 = 131072                     // CLONE_NEWNS
 const PRIVATE_EVERYWHERE: u64 = 278528             // MS_REC | MS_PRIVATE
 const BIND_EVERYTHING: u64 = 20480                 // MS_BIND | MS_REC
 const DETACH: i32 = 2                              // MNT_DETACH
-const PIVOT_ROOT: i64 = 155                        // the call's number on x86-64. On ARM it is 41.
 const REPORT_ONLY_DONT_WAIT: u32 = 3               // FAN_CLASS_NOTIF | FAN_CLOEXEC | FAN_NONBLOCK
 const WHOLE_FILE_SYSTEM: u32 = 257                 // FAN_MARK_ADD | FAN_MARK_FILESYSTEM
 const OPENED_OR_RAN: u64 = 4128                    // FAN_OPEN | FAN_OPEN_EXEC
@@ -66,6 +67,14 @@ fn c_table(words: Vec<str>) -> Vec<u64> needs { std.mem.Arena } fails { std.Malf
     table
 }
 
+/// Pure: the number of `pivot_root`, which has no name in libc and differs by processor.
+fn pivot_root_number(cpu: std.os.CpuArch) -> i64 {
+    match cpu {
+        std.os.CpuArch.X86_64 => 155,
+        std.os.CpuArch.Aarch64 => 41,
+    }
+}
+
 /// Runs in the child. If it returns at all, something failed: on success the app has
 /// replaced this program.
 fn become_the_app(program: str, arguments: Vec<str>) needs { Kernel, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
@@ -77,7 +86,7 @@ fn become_the_app(program: str, arguments: Vec<str>) needs { Kernel, std.mem.Are
     let _ = Kernel.mount(.Some(root), root, .None, BIND_EVERYTHING, .None)?
     let _ = Kernel.chdir(root)?
     // Swap roots. The old root lands on top of the new one, and is then let go.
-    let _ = Kernel.pivot_root(PIVOT_ROOT, c".", c".")?
+    let _ = Kernel.pivot_root(pivot_root_number(std.os.host_cpu()), c".", c".")?
     let _ = Kernel.umount2(c".", DETACH)?
     let _ = Kernel.chdir(c"/")?
     let _ = Kernel.sethostname("plaster-box")?
@@ -144,6 +153,11 @@ test "paths are shown as the app sees them" {
     assert as_the_app_sees_it("/tmp/plaster-box/etc/motd") == "/etc/motd"
     assert as_the_app_sees_it("/tmp/plaster-box") == "/"
     assert as_the_app_sees_it("/tmp/plaster-boxes/x") == "/tmp/plaster-boxes/x"
+}
+
+test "pivot_root has its own number on each processor" {
+    assert pivot_root_number(std.os.CpuArch.X86_64) == 155
+    assert pivot_root_number(std.os.CpuArch.Aarch64) == 41
 }
 
 test "the argument table ends with a zero" {

@@ -34,7 +34,7 @@ They need Linux, because namespaces are a Linux kernel feature, and they need ro
 # Install Blood once. Name the version the example's Checked table gives.
 # (Asking for "latest" can also fail behind a proxy.)
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.28   # replace with the version in the Checked table
+sh install.sh --version 0.0.30   # replace with the version in the Checked table
 export PATH="$HOME/.blood/bin:$PATH"
 
 cd examples/kernel-probe
@@ -340,7 +340,7 @@ assert app.contains("-> always allow")
 
 ### A package you name in code must be in `deps`
 
-`review-screen` uses `tui`, which is built on `terminal` and `ui.tokens`. Because `main.blood` names those two itself (`terminal.KEY_ENTER`, `ui.tokens.Theme.Dark`), they must be listed in `deps` as well. Blood 0.0.28's own first-program text for `tui` leaves them out, and `blood check` says exactly what to add.
+`review-screen` uses `tui`, which is built on `terminal` and `ui.tokens`. Because `main.blood` names those two itself (`terminal.KEY_ENTER`, `ui.tokens.Theme.Dark`), they must be listed in `deps` as well. Blood's own first-program text for `tui`, still in 0.0.30, leaves them out, and `blood check` says exactly what to add.
 
 ## More, from the rule file example
 
@@ -788,18 +788,24 @@ Blood helped with this: `mine` is a descriptor that must be used up, and the com
 
 ## When Blood is upgraded
 
-The examples are the upgrade guide, except `docker-recorder` and `watcher-left-behind`, which have no Blood in them. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
+The examples are the upgrade guide, except `docker-recorder`, `watcher-left-behind` and `watch-cost`, which have no Blood in them. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
 
-For each example, on the new version:
+First, once:
+
+- **Read Blood's notes.** `UPGRADE.md`, in the new version's folder under `~/.blood/toolchains/`, covers the last step only. If you skip a version, read its page under `releases/` in the Blood repository too. `blood guide upgrading` has the steps, not the changes.
+- **Install the new version beside the old one:** `blood toolchain install X.Y.Z`. Each folder runs the version it pins. The default stays as it was.
+- **Ask what the new version would touch:** `BLOOD_TOOLCHAIN=X.Y.Z blood rewrite --to X.Y.Z`, in each folder, changes nothing and lists the places to look at. In a folder with a `package.lock` it refuses at first: do step 1 there, then add `--from` and the old version.
+
+Then, for each example, on the new version:
 
 1. Change `toolchain` in `package.blood`, and run `blood pkg lock` if it has a `package.lock`.
-2. Run what the last row of its **Checked** table says was run.
+2. Run what the top row of its **Checked** table says was run. Rows from another kind of machine, such as ARM, are for that machine. What needs root, or changes mounts or processes, runs in [the throwaway machine](../docs/lab.md).
 3. Add a row at the top of the table: the date, the new version, the machine, and the result.
 4. If something broke, the row says what the compiler refused and what the fix was, and the fix goes in the same pull request. If the lesson in this guide changed, fix the guide too.
 
-Blood ships its own upgrade notes with each version: run `blood guide upgrading`, or read `docs/guide/upgrading.md` in the Blood repository. Read them before step 1.
+**A test can break where nothing else does.** From 0.0.28 to 0.0.30 the compiler refused nothing. Two of plaster's tests failed, because a stand-in of Blood's had changed. `blood check` cannot show that: run the tests.
 
-Old rows stay. Read top to bottom, a table is that example's history across Blood versions, and the rows that say "broke" are the list of breaking changes plaster has to follow.
+Old rows stay. Read from the bottom up, a table is that example's history across Blood versions, and the rows that say "broke" are the list of breaking changes plaster has to follow.
 
 ## Where to go next
 

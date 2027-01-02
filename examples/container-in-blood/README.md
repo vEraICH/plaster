@@ -10,5 +10,8 @@ One row for each time this example was run against a version of Blood. Newest fi
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
-| 2027-01-01 | 0.0.28 | Linux ARM (`aarch64`), kernel 6.8, as root | `./prepare.sh`, `blood run`, `./cleanup.sh` | **Failed, as expected.** It printed "the app ended with wait status 32256" and nothing from inside. The example calls `pivot_root` by its x86-64 number. No fix yet. See [the ARM report](../../docs/reports/2027-01-plaster-on-arm.md). |
+| 2027-01-02 | 0.0.30 | The lab's virtual machine: x86-64, kernel 6.8, as root. Not run on ARM: no such machine here | `./prepare.sh`, `blood check`, `blood test` (3 passed), `blood run`, `./cleanup.sh` | Passed. Nothing had to change. |
+| 2027-01-02 | 0.0.28 | Linux ARM (`aarch64`), kernel 6.8, as root | `./prepare.sh`, `blood run`, `./cleanup.sh` | Passed. The number of `pivot_root` is now chosen by processor (pull request #134). See [the ARM report](../../docs/reports/2027-01-plaster-on-arm.md). |
+| 2027-01-01 | 0.0.28 | The lab's virtual machine: x86-64, kernel 6.8, as root | `./prepare.sh`, `blood test` (3 passed), `blood run`, `./cleanup.sh` | Passed, with the number of `pivot_root` now chosen by processor. |
+| 2027-01-01 | 0.0.28 | Linux ARM (`aarch64`), kernel 6.8, as root | `./prepare.sh`, `blood run`, `./cleanup.sh` | **Failed, as expected.** It printed "the app ended with wait status 32256" and nothing from inside. The example calls `pivot_root` by its x86-64 number. The fix is to choose the number by processor. It has not been run on ARM yet. See [the ARM report](../../docs/reports/2027-01-plaster-on-arm.md). |
 | 2026-12-31 | 0.0.28 | Linux x86-64, kernel 6.18, as root | `./prepare.sh`, `blood check`, `blood test` (2 passed), `blood run`, `./cleanup.sh` | Passed. Two refusals on the way: a borrowed `str` cannot be returned without `.clone()`, and a slice of a `str` is already a `str`, so `.to_owned()` is refused. |

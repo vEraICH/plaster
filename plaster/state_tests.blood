@@ -1,0 +1,588 @@
+namespace plaster.state
+
+// Every test that writes does so in a temporary folder of its own, which it made and takes away.
+
+/// The file as format 1 has it. **Never change this text**: later versions must go on reading it.
+priv const FORMAT_1: str = r#"{"format":1,"container":{"id":"web","bundle":"/bundles/web","status":"stopped","process":{"number":4711,"started":123456,"boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"}}}"#
+
+/// The `boot_id` in `FORMAT_1`.
+priv const BOOT: str = "0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"
+
+priv fn web(status: Status, move process: Option<Process>) -> Container {
+    Container { id: "web", bundle: "/bundles/web", status, process }
+}
+
+/// A container that has ended, so that its status does not depend on the machine.
+priv fn ended() -> Container { web(.Stopped, .Some(Process { number: 4711, started: 123456, boot_id: BOOT })) }
+
+// What went wrong, as a person reads it, or "no error".
+
+priv fn load_words(root: str, id: str) -> str needs { std.sys.Fs } {
+    try { let _ = load(root, id)?; "no error" } catch { std.sys.IoError { kind, .. } => "the kernel said ${kind}", error => in_words(error) }
+}
+
+priv fn save_words(root: str, container: Container) -> str needs { std.sys.Fs } {
+    try { save(root, container)?; "no error" } catch { std.sys.IoError { kind, .. } => "the kernel said ${kind}", error => in_words(error) }
+}
+
+priv fn remove_words(root: str, id: str) -> str needs { std.sys.Fs } {
+    try { remove(root, id)?; "no error" } catch { std.sys.IoError { kind, .. } => "the kernel said ${kind}", error => in_words(error) }
+}
+
+priv fn list_words(root: str) -> str needs { std.sys.Fs } {
+    try { let _ = list(root)?; "no error" } catch { std.sys.IoError { kind, .. } => "the kernel said ${kind}", error => in_words(error) }
+}
+
+priv fn parse_words(text: [u8]) -> str {
+    try { let _ = parse(text, "web", "F")?; "no error" } catch { error => in_words(error) }
+}
+
+priv fn rights(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.mode & 0o777 }
+
+priv fn names(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(folder)? { found.push(entry.name.clone()) }
+    found
+}
+
+/// Gives the folder at `path` other rights, whatever the `umask` is.
+priv fn allow(path: str, mode: u32) needs { std.os.Libc } fails { std.os.Errno } {
+    let folder = std.os.Libc.open(path, std.os.O_RDONLY, 0)?
+    std.os.fchmod(folder, mode)?
+    std.os.close(std.os.from_raw(folder))?
+}
+
+/// A file system that fails when a file is to be sent to the disk.
+priv layer FullDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn sync(_fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, "") }
+    ..
+}
+
+/// A file system that has no room for what is in a file.
+priv layer NoRoom: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, "") }
+    ..
+}
+
+/// A file system in which the process of every `/proc/<number>/stat` goes while the file is read.
+priv layer Going: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.ESRCH, path) }
+    ..
+}
+
+/// A file system that may not read `/proc/<number>/stat`.
+priv layer Forbidden: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io_of(std.os.EACCES, path) }
+    ..
+}
+
+test "what is saved is loaded again, and is for its owner only" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = "${temp.path()}/new/root"
+        save(root, ended())?
+        assert load(root, "web")? == ended()
+        assert rights("${temp.path()}/new")? == 0o700
+        assert rights(root)? == 0o700
+        assert rights("${root}/web")? == 0o700
+        assert rights("${root}/web/plaster.json")? == 0o600
+        assert names("${root}/web")? == ["plaster.json"]
+    }
+}
+
+test "the file is written as format 1, and format 1 is read" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        save(temp.path(), ended())?
+        assert std.sys.Fs.read_text("${temp.path()}/web/plaster.json")? == FORMAT_1
+        // One that has no process yet.
+        save(temp.path(), web(.Creating, .None))?
+        assert std.sys.Fs.read_text("${temp.path()}/web/plaster.json")? == r#"{"format":1,"container":{"id":"web","bundle":"/bundles/web","status":"creating"}}"#
+    }
+    assert parse(FORMAT_1, "web", "F")? == ended()
+    assert parse(r#"{"format":1,"container":{"id":"web","bundle":"/b","status":"creating"}}"#, "web", "F")? == Container { id: "web", bundle: "/b", status: .Creating, process: .None }
+}
+
+test "saving again puts a new file in place of the old one" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        save(temp.path(), web(.Creating, .None))?
+        let file = "${temp.path()}/web/plaster.json"
+        let old = std.sys.Fs.open(file, .Read)?
+        defer std.sys.Fs.close(move old)?
+        save(temp.path(), ended())?
+        assert load(temp.path(), "web")? == ended()
+        // Whoever had the old file open still reads all of it.
+        let seen = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_some(old, mut seen)?
+        assert parse(seen, "web", "F")? == web(.Creating, .None)
+        assert names("${temp.path()}/web")? == ["plaster.json"]
+    }
+}
+
+test "a container whose folder holds something else too is saved again" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        save(temp.path(), web(.Creating, .None))?
+        std.sys.write_text("${temp.path()}/web/other", "")?
+        save(temp.path(), ended())?
+        assert load(temp.path(), "web")? == ended()
+        assert names("${temp.path()}/web")? == ["other", "plaster.json"]
+    }
+}
+
+test "a file that cannot reach the disk takes no name, and leaves nothing" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        save(temp.path(), web(.Creating, .None))?
+        let other = Container { id: "other", ..ended() }
+        let no = "the kernel said ${std.sys.IoKind.Other { code: std.os.ENOSPC }}"
+        provide { FullDisk } {
+            assert save_words(temp.path(), ended()) == no
+            assert save_words(temp.path(), other) == no
+        }
+        provide { NoRoom } {
+            assert save_words(temp.path(), ended()) == no
+            assert save_words(temp.path(), other) == no
+        }
+        assert load(temp.path(), "web")? == web(.Creating, .None)
+        assert names("${temp.path()}/web")? == ["plaster.json"]
+        assert names(temp.path())? == ["web"]
+    }
+}
+
+test "what a killed plaster leaves is not a container, and is in nobody's way" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        // Killed before the first file had its name, and even before there was one.
+        for id in ["web", "early"] {
+            std.sys.Fs.create_dir_mode("${root}/${id}", 0o700)?
+            if id == "web" { leave_unfinished("${root}/web/plaster.json")? }
+            assert load_words(root, id) == "container \"${id}\" does not exist"
+            assert list(root)?.is_empty()
+            save(root, Container { id: id.clone(), ..ended() })?
+            assert load(root, id)?.status == .Stopped
+            remove(root, id)?
+            assert names(root)?.is_empty()
+        }
+    }
+}
+
+/// Writes half a file as Blood does, and stops before it gets its name.
+priv fn leave_unfinished(file: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (_, open) = std.sys.AtomicFile.into_parts(std.sys.AtomicFile.create(file, 0o600)?)
+    defer std.sys.Fs.close(move open)?
+    std.sys.Fs.write_all(open, "{\"for")?
+}
+
+test "a broken file is told about, with its place, and is never no such container" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        let file = "${root}/web/plaster.json"
+        save(root, ended())?
+        for text in ["", "{\"format\":1,", "{\"format\":2}"] {
+            std.sys.write_text(file, text)?
+            assert load_words(root, "web").starts_with("\"${file}\" cannot be used: ")
+            assert list(root)? == ["web"]
+        }
+        // Larger than any that plaster writes.
+        std.sys.Fs.write(file, Vec.filled(LARGEST + 1, ' '))?
+        assert load_words(root, "web") == "the kernel said ${std.sys.IoKind.Invalid}"
+    }
+}
+
+test "every shorter part of a file is refused" {
+    for length in 0..FORMAT_1.len() { assert parse_words(FORMAT_1[0..length]).starts_with("\"F\" cannot be used: ") }
+}
+
+test "a file that says something else than plaster writes is refused, and says what" {
+    let cases: Vec<(str, str)> = [
+        (r#""format":1"#, r#""format":"1""#),
+        (r#""format":1,"#, ""),
+        (r#""id":"web","#, ""),
+        (r#""bundle":"/bundles/web","#, ""),
+        (r#""status":"stopped","#, ""),
+        (r#""stopped""#, r#""paused""#),
+        (r#""stopped""#, "4"),
+        (r#""number":4711,"#, ""),
+        (r#","started":123456"#, ""),
+        (r#","boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4""#, ""),
+        (r#""0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4""#, "null"),
+        (r#""0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4""#, "7"),
+        ("4711", r#""4711""#),
+        // Each of these is 4711 or another good number when its high bits are dropped.
+        ("4711", "4294972007"),
+        ("4711", "2147483648"),
+        ("123456", "18446744073709675072"),
+        ("123456", "-1"),
+        ("123456", "1.5"),
+        ("}}}", "}}} x"),
+    ]
+    for (old, new) in cases {
+        assert FORMAT_1.contains(old)
+        assert parse_words(FORMAT_1.replace(old, new)).starts_with("\"F\" cannot be used: ")
+    }
+    assert parse_words([0xff, 0xfe]).starts_with("\"F\" cannot be used: ")
+    let said: Vec<(str, str, str)> = [
+        (r#""format":1"#, r#""format":2"#, "its format is 2, and this plaster reads only 1. Another version of plaster wrote it"),
+        (r#""id":"web""#, r#""id":"w\u001b[2Jb""#, r#"it is about the container "w\u001b[2Jb""#),
+        ("/bundles/web", "bundles\\n/web", r#"its bundle is "bundles\n/web", which is not a full path"#),
+        ("4711", "0", "its process has the number 0"),
+        ("4711", "-1", "its process has the number -1"),
+        (r#""0b9c8d7e-"#, r#""0b9c\n8d7e-"#, r#"its boot_id is "0b9c\n8d7e-1f2a-4b3c-9d4e-5f60718293a4", which the kernel never gives"#),
+        (r#","process":{"number":4711,"started":123456,"boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"}"#, "", "it has no process, and its status is not creating"),
+        (r#"{"number":4711,"started":123456,"boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"}"#, "null", "it has no process, and its status is not creating"),
+    ]
+    for (old, new, reason) in said { assert parse_words(FORMAT_1.replace(old, new)) == "\"F\" cannot be used: ${reason}" }
+}
+
+test "a newer format is told from a broken file, whatever else it holds" {
+    assert parse_words(r#"{"container":["all","new"],"format":2}"#).contains("its format is 2")
+}
+
+test "a name in the file that this plaster does not know is skipped" {
+    assert parse(FORMAT_1.replace("{", r#"{"later":{"a":[1]},"#), "web", "F")? == ended()
+}
+
+test "nothing is saved that could not be loaded" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path()
+        assert save_words(root, web(.Running, .None)).contains("it has no process")
+        assert save_words(root, web(.Running, .Some(Process { number: 0, started: 1, boot_id: BOOT }))).contains("the number 0")
+        assert save_words(root, Container { bundle: "b", ..ended() }).contains("not a full path")
+        let long = Container { bundle: "/${std.text.from_utf8(Vec.filled(LARGEST, 'a'))?}", ..ended() }
+        assert save_words(root, long).ends_with("it would be too large")
+        assert names(root)?.is_empty()
+        // The longest path Linux takes, with as much to escape as there can be.
+        let longest = Container { bundle: "/${std.text.from_utf8(Vec.filled(4094, 1))?}", ..ended() }
+        save(root, longest)?
+        assert load(root, "web")? == longest
+        // A name that JSON must escape comes back as it was.
+        let odd = Container { bundle: "/a \"b\"\n\\é\u{1b}", ..ended() }
+        save(root, odd)?
+        assert load(root, "web")? == odd
+    }
+}
+
+test "an id that could name a path is refused by every function" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = "${temp.path()}/root"
+        save(root, ended())?
+        // A container that an id with a path in it would reach.
+        save(temp.path(), ended())?
+        let long = std.text.from_utf8(Vec.filled(256, 'a'))?
+        for id in ["", ".", "..", "../web", "web/", "/web", "a b", "a\0", "a\n", "é", "a:b", long.clone()] {
+            let no = in_words(.BadId { id: id.clone() })
+            assert load_words(root, id) == no
+            assert remove_words(root, id) == no
+            assert save_words(root, Container { id: id.clone(), ..ended() }) == no
+        }
+        // Nobody could load this one, so it is not listed either.
+        std.sys.Fs.create_dir_mode("${root}/a b", 0o700)?
+        std.sys.write_text("${root}/a b/plaster.json", FORMAT_1)?
+        assert list(root)? == ["web"]
+        assert list(temp.path())? == ["web"]
+        std.sys.Fs.remove_tree("${root}/a b")?
+        for id in ["azAZ09_-.+", "...", ".a", "-", long[0..255].clone()] {
+            save(root, Container { id: id.clone(), ..ended() })?
+            assert load(root, id)?.id == id
+            remove(root, id)?
+        }
+        assert names(root)? == ["web"]
+    }
+}
+
+test "another runtime's container is no such container, and stays as it is" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        std.sys.Fs.create_dir_mode("${root}/runc1", 0o711)?
+        std.sys.write_text("${root}/runc1/state.json", "{}")?
+        // Even one with plaster's own rights.
+        std.sys.Fs.create_dir_mode("${root}/runc2", 0o700)?
+        std.sys.write_text("${root}/runc2/state.json", "{}")?
+        std.sys.write_text("${root}/file", "")?
+        save(root, ended())?
+        assert list(root)? == ["web"]
+        for id in ["runc1", "runc2", "nothing"] {
+            assert load_words(root, id) == "container \"${id}\" does not exist"
+            assert remove_words(root, id) == "container \"${id}\" does not exist"
+        }
+        assert save_words(root, Container { id: "runc1", ..ended() }).ends_with("others than its owner can use it")
+        assert save_words(root, Container { id: "runc2", ..ended() }).ends_with("it holds \"state.json\" and no plaster.json, so it is not plaster's")
+        assert load_words(root, "file").ends_with("it is not a folder")
+        assert names("${root}/runc1")? == ["state.json"]
+        assert names("${root}/runc2")? == ["state.json"]
+    }
+}
+
+test "there are no containers when the root folder does not exist" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = "${temp.path()}/none"
+        assert list(root)?.is_empty()
+        assert load_words(root, "web") == "container \"web\" does not exist"
+        assert remove_words(root, "web") == "container \"web\" does not exist"
+        assert !std.sys.Fs.exists(root)?
+    }
+}
+
+test "a link in the place of a container's folder or file is not followed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = "${temp.path()}/root"
+        let elsewhere = "${temp.path()}/elsewhere"
+        save(elsewhere, ended())?
+        save(root, Container { id: "other", ..ended() })?
+        std.sys.Fs.symlink("${elsewhere}/web", "${root}/web")?
+        let no = "\"${root}/web\" cannot be used: it is a symbolic link, which plaster does not follow"
+        assert load_words(root, "web") == no
+        assert save_words(root, ended()) == no
+        assert remove_words(root, "web") == no
+        assert list(root)? == ["other"]
+        // The same for the file: it is not read, and only the link itself would be removed or replaced.
+        std.sys.Fs.remove("${root}/other/plaster.json")?
+        std.sys.Fs.symlink("${elsewhere}/web/plaster.json", "${root}/other/plaster.json")?
+        assert load_words(root, "other") == "the kernel said ${std.sys.IoKind.Other { code: std.os.ELOOP }}"
+        assert remove_words(root, "other").ends_with("it holds \"plaster.json\", which plaster did not make. Nothing was removed")
+        assert load(elsewhere, "web")? == ended()
+        // The root itself may be reached through a link, as `/var/run` is.
+        std.sys.Fs.symlink(elsewhere, "${temp.path()}/link")?
+        assert list("${temp.path()}/link")? == ["web"]
+        assert load("${temp.path()}/link", "web")? == ended()
+    }
+}
+
+test "a folder that others can use, or a root that others can write in, is refused" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = "${temp.path()}/root"
+        save(root, ended())?
+        for mode in [0o701u32, 0o710, 0o770] {
+            allow("${root}/web", mode)?
+            let no = "\"${root}/web\" cannot be used: others than its owner can use it"
+            assert load_words(root, "web") == no
+            assert save_words(root, ended()) == no
+            assert remove_words(root, "web") == no
+        }
+        allow("${root}/web", 0o700)?
+        for mode in [0o720u32, 0o702, 0o1777] {
+            allow(root, mode)?
+            let no = "\"${root}\" cannot be used: others than its owner can write in it"
+            assert load_words(root, "web") == no
+            assert save_words(root, ended()) == no
+            assert remove_words(root, "web") == no
+            assert list_words(root) == no
+        }
+        allow(root, 0o755)?
+        assert load(root, "web")? == ended()
+    }
+}
+
+test "removing takes one container's folder away, and nothing else" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        save(root, ended())?
+        save(root, Container { id: "other", ..ended() })?
+        assert list(root)? == ["other", "web"]
+        leave_unfinished("${root}/web/plaster.json")?
+        assert names("${root}/web")?.len() == 2
+        assert load(root, "web")? == ended()
+        remove(root, "web")?
+        assert names(root)? == ["other"]
+        assert remove_words(root, "web") == "container \"web\" does not exist"
+        assert load(root, "other")?.id == "other"
+    }
+}
+
+test "a folder that holds something else is not removed, and neither is anything in it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        save(root, ended())?
+        leave_unfinished("${root}/web/plaster.json")?
+        let before = names("${root}/web")?.len()
+        // Files, one with almost the name of an unfinished one, and folders, one with just such a name.
+        for name in ["a file", ".plaster.json.old", "folder", ".plaster.json.blood-tmp-1-1"] {
+            let extra = "${root}/web/${name}"
+            if name == "a file" || name == ".plaster.json.old" { std.sys.write_text(extra, "")? } else { std.sys.Fs.create_dir_mode(extra, 0o700)? }
+            assert remove_words(root, "web") == "\"${root}/web\" cannot be used: it holds \"${name}\", which plaster did not make. Nothing was removed"
+            assert names("${root}/web")?.len() == before + 1
+            std.sys.Fs.remove(extra)?
+        }
+        let bytes = std.bytes.of_str("${root}/web/")
+        bytes.push(0xff)
+        let odd = std.path.OsPath.from_bytes(bytes)
+        std.sys.Fs.write_os(odd, [])?
+        assert remove_words(root, "web").contains("a name that is not text")
+        std.sys.Fs.remove_os(odd)?
+        remove(root, "web")?
+        assert names(root)?.is_empty()
+    }
+}
+
+/// A file system in which somebody puts a file and a folder in a container's folder just before the
+/// second time that `remove` looks at it.
+priv layer Meddling: std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        std.sys.write_text("${dir}/precious", "")?
+        std.sys.Fs.create_dir_mode("${dir}/.plaster.json.blood-tmp-1-1", 0o700)?
+        std.sys.Fs.list(dir)?
+    }
+    ..
+}
+
+test "what is put in the folder while it is removed stays" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        save(root, ended())?
+        leave_unfinished("${root}/web/plaster.json")?
+        provide { Meddling } { assert remove_words(root, "web") == "the kernel said ${std.sys.IoKind.NotEmpty}" }
+        assert names("${root}/web")? == [".plaster.json.blood-tmp-1-1", "precious"]
+    }
+}
+
+/// The number of the process that runs this test.
+priv fn own_number() -> i32 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    std.num.parse_i64(std.sys.Fs.read_link("/proc/self")?)?.to_i32()
+}
+
+@target(os: "linux")
+test "the status is checked against the kernel" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        let number = own_number()?
+        let own = seen(number)? ?? Seen { started: 0, ended: true }
+        let boot_id = boot_id()?
+        assert !own.ended
+        for status in [Status.Creating, Status.Created, Status.Running] {
+            let alive = web(status, .Some(Process { number, started: own.started, boot_id: boot_id.clone() }))
+            save(root, alive)?
+            assert load(root, "web")? == alive
+            // The number has gone to another process, which started later or, after a restart, earlier.
+            for started in [own.started - 1, own.started + 1] {
+                save(root, web(status, .Some(Process { number, started, boot_id: boot_id.clone() })))?
+                assert load(root, "web")?.status == .Stopped
+            }
+            // Linux never gives a number this high.
+            save(root, web(status, .Some(Process { number: std.i32.MAX, started: own.started, boot_id: boot_id.clone() })))?
+            assert load(root, "web")?.status == .Stopped
+        }
+        // Only the run of the machine differs.
+        for status in [Status.Creating, Status.Created, Status.Running] {
+            save(root, web(status, .Some(Process { number, started: own.started, boot_id: BOOT })))?
+            assert load(root, "web")?.status == .Stopped
+        }
+        // One that was seen to stop stays stopped.
+        save(root, web(.Stopped, .Some(Process { number, started: own.started, boot_id: boot_id.clone() })))?
+        assert load(root, "web")?.status == .Stopped
+        // No process yet, so nothing to ask.
+        save(root, web(.Creating, .None))?
+        assert load(root, "web")? == web(.Creating, .None)
+    }
+}
+
+@target(os: "linux")
+test "a process that ended and was not waited for is stopped" {
+    provide { plaster.kernel.Kernel.Live, std.sys.SystemFs } {
+        let child = plaster.kernel.Kernel.fork()?
+        if child == 0 { plaster.kernel.Kernel.exit(0) }
+        // It ends at once, but not before this goes on.
+        let found = loop {
+            let now = seen(child)? ?? Seen { started: 0, ended: true }
+            if now.ended { break now }
+        }
+        assert found.started > 0
+        assert checked(web(.Running, .Some(Process { number: child, started: found.started, boot_id: boot_id()? })))? == .Stopped
+        let _ = plaster.kernel.Kernel.waitpid(child)?
+        assert seen(child)?.is_none()
+    }
+}
+
+test "only an answer from the kernel makes a container stopped" {
+    let running = web(.Running, .Some(Process { number: 7, started: 99, boot_id: BOOT }))
+    provide { std.sys.MemFs } {
+        // Without `/proc`, nobody can tell.
+        assert (try checked(running)) is .Err(_)
+        std.sys.Fs.make_dir_all("/proc/sys/kernel/random")?
+        std.sys.write_text("/proc/sys/kernel/random/boot_id", "${BOOT}\n")?
+        assert (try checked(running)) is .Err(_)
+        std.sys.Fs.make_dir_all("/proc/self")?
+        assert checked(running)? == .Stopped
+        provide { Going } { assert seen(7)?.is_none() }
+        provide { Forbidden } { assert (try seen(7)) is .Err(_) }
+        std.sys.Fs.make_dir_all("/proc/7")?
+        std.sys.write_text("/proc/7/stat", "7 (app) S 1")?
+        assert (try checked(running)) is .Err(_)
+        std.sys.write_text("/proc/7/stat", "7 (app) S 1 7 7 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 99 1 1\n")?
+        assert checked(running)? == .Running
+        // The process is there, and the machine's own `boot_id` is another, is broken, or cannot be read.
+        std.sys.write_text("/proc/sys/kernel/random/boot_id", "1${BOOT[1..36]}\n")?
+        assert checked(running)? == .Stopped
+        for broken in ["", "\n", "x${BOOT}", BOOT[1..36].clone()] {
+            std.sys.write_text("/proc/sys/kernel/random/boot_id", broken)?
+            assert (try checked(running)) is .Err(_)
+        }
+        std.sys.Fs.remove("/proc/sys/kernel/random/boot_id")?
+        assert (try checked(running)) is .Err(_)
+    }
+}
+
+test "only text that the kernel could have written is a boot_id" {
+    assert is_boot_id(BOOT)
+    for (old, new) in [("0b", "0B"), ("0b", "0g"), ("0b", "0/"), ("0b", "0:"), ("0b", "0`"), ("7e-1", "7ea1"), ("2a-4", "2aa4"), ("3c-9", "3ca9"), ("4e-5", "4ea5"), ("9c8", "9-8"), ("a4", "a"), ("a4", "a44")] {
+        assert !is_boot_id(BOOT.replace(old, new))
+    }
+    assert !is_boot_id("")
+}
+
+test "the program's name cannot pass for what follows it" {
+    let rest = " 1 7 7 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 99 1000 5 6\n"
+    for name in ["app", "a b", "a) Z 1 2", ") Z", "((", "))", ""] {
+        assert parse_stat("7 (${name}) S${rest}") == .Some(Seen { started: 99, ended: false })
+    }
+    let odd = std.bytes.Bytes.new()
+    odd.push_str("7 (")
+    odd.push_bytes([0xff, 0xc3])
+    odd.push_str(") S${rest}")
+    assert parse_stat(odd) == .Some(Seen { started: 99, ended: false })
+    for (state, ended) in [("R", false), ("D", false), ("T", false), ("Z", true), ("X", true)] {
+        assert parse_stat("7 (app) ${state}${rest}") == .Some(Seen { started: 99, ended })
+    }
+    for line in ["", "7 app S${rest}", "7 (app)", "7 (app) S 1 7", "7 (app) S${rest.replace("99", "x")}", "7 (app) S${rest.replace("99", "18446744073709551616")}"] {
+        assert parse_stat(line).is_none()
+    }
+}
+
+test "text that is not plaster's own cannot change the terminal or start a line" {
+    let odd = "a\"\n\u{1b}[2J\u{202e}"
+    for error in [Error.BadId { id: odd.clone() }, Error.NotThere { id: odd.clone() }, Error.Unusable { path: odd.clone(), reason: odd.clone() }] {
+        let said = in_words(error)
+        assert said == std.text.escape_term_hazards(said)
+    }
+    assert in_words(.NotThere { id: odd }) == r#"container "a\"\n\u001b[2J\u{202e}" does not exist"#
+}
