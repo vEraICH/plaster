@@ -91,7 +91,7 @@ Give it exactly this, with the number filled in.
 > 3. Do what "Done when" asks, and touch only what "May touch" lists. If the task needs more, stop and comment.
 > 4. If the task has any Blood code, load `skills/blood/SKILL.md` from the Blood repository first, and read the nearest example in `examples/`.
 > 5. Fix the lines of `README.md` and `docs/` that your change makes untrue, and only those. List them in the pull request. This is always inside "May touch".
-> 6. Run every check in "How to check". Build the program too: `blood check` alone misses some mistakes. Anything that makes kernel calls as root runs only in the throwaway machine of `docs/lab.md`.
+> 6. Run every check in "How to check". Build the program too: `blood check` alone misses some mistakes. Anything that makes kernel calls as root runs only in the throwaway machine of `docs/lab.md`. **Where you are root outside that machine, never run a plain `blood test`: it runs plaster's root tests. Use `blood test --skip-tag root`.**
 > 7. Open a pull request into `develop` that names the issue and says what was done, how it was checked, and what was not checked.
 > 8. If the pull request is high risk by rule 6, label it `in-review`. Do not label it `needs-architect`: the Orchestrator does that when the reviewer is satisfied.
 > 9. Do not merge it. Report back with the pull request number.
@@ -110,7 +110,7 @@ Give it exactly this, with the number filled in.
 > 7. Try to break it, and say which of these you did: remove or change a line and see whether a test fails; start the program in an unusual state, such as a signal ignored, no arguments, or as an ordinary user; make a kernel call fail with `strace` fault injection. A line whose removal no test notices is a finding.
 >
 > 8. **Numbers that are cut.** In Blood, `.to_u8()` and the like drop the high bits of a number that does not fit, without a word. For each such place in the change, say why the number always fits, or what happens when it does not. A filter was once built wrong this way, and no check complained.
-> 9. **Safety.** A changed version of code that makes kernel calls runs as root only in a machine that is thrown away afterwards, never in the machine you work in. `docs/lab.md` says how to make one. Removing one line can turn a test into something that destroys the machine it runs on. If you have no such machine, do that part as an ordinary user, and say it was not done as root.
+> 9. **Safety.** A changed version of code that makes kernel calls runs as root only in a machine that is thrown away afterwards, never in the machine you work in. `docs/lab.md` says how to make one. Removing one line can turn a test into something that destroys the machine it runs on. If you have no such machine, do that part as an ordinary user, and say it was not done as root. Where you are root outside that machine, never run a plain `blood test`: it runs plaster's root tests. Use `blood test --skip-tag root`.
 >
 > Comment your verdict on the pull request, starting `[<name>] Reviewed:`. Say "satisfied" or list what must change. Do not merge.
 
