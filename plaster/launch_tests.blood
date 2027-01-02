@@ -2088,6 +2088,13 @@ priv fn meet_every_mishap(bundle: str) needs { plaster.kernel.Kernel, plaster.ke
         assert create_with(bundle, .Killed, STEPS[at])? == .Killed { signal: 9 }
         let alive = others_later()?
         assert alive.len() <= if at < let_go { 0u64 } else { 1 }
+        // The container was written down before there was a process, so its id is taken, whether the
+        // process lives or not.
+        if at >= made {
+            assert create_as_child(bundle)? == 125
+            assert last_line(bundle).contains(r#""msg":"container \"c1\" already exists""#)
+            assert others()? == alive
+        }
         if !alive.is_empty() {
             delete_by_force(bundle, alive[0])?
         } else if at >= made {
@@ -2116,6 +2123,15 @@ priv fn meet_every_mishap(bundle: str) needs { plaster.kernel.Kernel, plaster.ke
         }
         nothing_is_left(bundle)?
     }
+    // A plaster that was killed before the file had its name leaves only this, and had started no process. The
+    // next `create` with the id takes the folder over.
+    std.sys.Fs.create_dir_mode("${bundle}/run/c1", 0o700)?
+    std.sys.write_text("${bundle}/run/c1/.plaster.json.blood-tmp-1-1", "{\"for")?
+    assert create_as_child(bundle)? == 0
+    let alive = others()?
+    assert alive.len() == 1
+    delete_by_force(bundle, alive[0])?
+    nothing_is_left(bundle)?
 }
 
 @tag("root")

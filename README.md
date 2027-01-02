@@ -115,7 +115,7 @@ Known limits of `create`:
 - **Docker must use its `cgroupfs` driver.** plaster refuses `--systemd-cgroup`, which Docker sends on most servers. Put `"exec-opts": ["native.cgroupdriver=cgroupfs"]` in `/etc/docker/daemon.json` and restart Docker ([decision 16](docs/decisions/0016-what-0-1-0-holds-and-what-it-says-it-does-not.md)).
 - **`--no-pivot` is refused.** Without `pivot_root`, the host's files are harder to keep out of the container. Docker sends this flag when `DOCKER_RAMDISK` is set for its engine, as minikube does.
 - **No terminal yet.** `--console-socket` is refused.
-- **A `create` that is killed with `KILL` cannot clean up.** The kernel ends the container's process, but the container's folder under `--root` may stay, and the pid file too.
+- **A `create` that is killed with `KILL` cannot clean up.** The kernel ends the container's process, but the container's folder under `--root` may stay, and the pid file too. A new `create` with the same id is then refused until that folder is removed.
 - **One reason can be missing from the log file.** If plaster is killed after it starts the container's process and before that process has opened the log file, the process says "plaster has ended" on standard error only. No program is started. This is so for `run` too.
 
 Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:
