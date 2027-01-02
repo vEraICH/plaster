@@ -141,6 +141,43 @@ The example printed, from inside: process 1, the hostname `plaster-box`, its thr
 
 **Not done in this run:** `plaster probe`, a second run of anything, and the steps of issues #104, #105 and #109 by hand.
 
+## The third run: Blood 0.0.30
+
+2 January 2027, in the evening. For issue #140. Run by the owner on the same machine, one step at a time, with the Orchestrator guiding. Written by the architect from the results the owner passed on. Each check was run once.
+
+- **Code:** `64497658a5795e1029120c91f1212591e5a4612b`, the commit of the branch `version/0.0.2`. It is the end of 0.0.2's code.
+- **Machine:** the same Colima machine, `aarch64`. The kernel version was not printed this time.
+- **Blood:** 0.0.30, installed beside 0.0.28. The archive was fetched by hand on the Mac, and its checksum was OK. The installer was given the two files:
+
+```sh
+curl -fsSL -o /tmp/install.sh https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+# In the folder with the archive:
+sh /tmp/install.sh --version 0.0.30 --archive blood-0.0.30-linux-arm64.tar.gz --checksums SHA256SUMS.txt
+```
+
+The installer also made 0.0.30 the default.
+
+| What was run | As | Result |
+|---|---|---|
+| `blood check` | user | Clean |
+| `blood lint` | user | 0 findings |
+| `blood test --skip-tag root` | user | 165 passed |
+| `blood build` of both programs, then `--version` | user | `plaster 0.0.2` (450.2 KiB) and `plastermon 0.0.2` (194.2 KiB). The linker warning `-z pack-relative-relocs ignored`, as before |
+| `tests/bundle/make.sh /tmp/b`, then `plaster-bin run /tmp/b` | user, then root | Exit status 0. The same lines as in the second run, apart from the namespace numbers |
+| `blood test --tag root` | root | 11 passed |
+| `examples/container-in-blood`: prepare, `blood run`, clean up | root | Passed: wait status 0, `/bin/inside` run and `/etc/motd` opened were seen, and the host's `/etc/shadow` was not there |
+
+**Was the machine left as it was?** It had 33 mounts before the first root run, after it, and at the end. The hostname did not change.
+
+**Compared with Blood 0.0.28:** nothing behaved differently. There are more tests than in the second run because the code has grown. The counts are the same as on x86-64 at this commit: 165 without root, and 11 as root.
+
+**What this settles**
+
+- **Blood 0.0.30 builds and runs plaster on ARM** as 0.0.28 did.
+- **0.0.2's code has passed its own tests on x86-64 and on ARM**, at the commit of `version/0.0.2`. That was the last thing 0.0.2 waited for.
+
+**Not done in this run:** `plaster probe`, and a second run of anything. `create`, `start` and `features` are not in this commit: they belong to 0.0.3 and have not run on ARM.
+
 ## What was not tried
 
 - **Anything under Docker.** That is for 0.0.3 and after.
