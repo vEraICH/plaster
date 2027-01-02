@@ -92,6 +92,12 @@ pub service Kernel {
     /// later `told` waits also while nobody else has the pipe open. A link is not followed. The kernel
     /// closes it when this process becomes a program.
     fn open_pipe(path: str) -> i32 fails { std.os.Errno };
+    /// Opens the named pipe at `path` for writing only. It does not wait: when no process has the pipe open
+    /// for reading, this fails with `ENXIO`. A link is not followed. The kernel closes it when this process
+    /// becomes a program.
+    fn open_to_tell(path: str) -> i32 fails { std.os.Errno };
+    /// The same for reading only, for `all_left` and `hear`. It never waits and never fails with `ENXIO`.
+    fn open_to_hear(path: str) -> i32 fails { std.os.Errno };
     /// Two descriptors joined to each other: what is told to one is heard on the other. The kernel closes
     /// them when this process becomes a program.
     fn socket_pair() -> (i32, i32) fails { std.os.Errno };
@@ -101,6 +107,17 @@ pub service Kernel {
     /// Waits for one byte from `file`, and takes it. Answers false when none can come any more, because
     /// nobody holds the other end.
     fn told(file: i32) -> bool fails { std.os.Errno };
+    /// Puts `bytes` in the pipe `file`. Up to `PIPE_TAKES` of them go in whole, and an empty pipe takes
+    /// them without waiting for anyone to read.
+    fn send(file: i32, bytes: Vec<u8>) fails { std.os.Errno };
+    /// Waits until no process has the pipe of `file` open for writing any more, and takes nothing from it.
+    /// Answers false when that is not so after `milliseconds`. `file` is from `open_to_hear`, and somebody
+    /// must have had the pipe open for writing since then.
+    fn all_left(file: i32, milliseconds: i32) -> bool fails { std.os.Errno };
+    /// Takes up to `PIPE_TAKES` bytes that are in the pipe now, without waiting. `file` is from
+    /// `open_to_hear`. Answers nothing when the pipe is empty and somebody may still send, and an empty
+    /// list when it is empty and nobody can.
+    fn hear(file: i32) -> Option<Vec<u8>> fails { std.os.Errno };
     fn getpid() -> i32;
     /// The user this process acts as. 0 is root.
     fn geteuid() -> u32;
@@ -131,6 +148,16 @@ pub const MOUNT_FOLDER: u64 = 0x1000      // MS_BIND
 pub const MOUNT_AND_BELOW: u64 = 0x4000   // MS_REC
 pub const MOUNT_PRIVATE: u64 = 0x40000    // MS_PRIVATE
 
+/// What `tell` sends.
+pub const TOLD: u8 = 1
+
+/// Linux's `PIPE_BUF`: a pipe never takes only a part of this many bytes, and an empty one always has room
+/// for them.
+pub const PIPE_TAKES: u64 = 4096
+
+/// The kernel's error for a pipe that nobody has open to read. Blood has no name for it.
+pub const ENXIO: i32 = 6
+
 /// `MNT_DETACH`, for `umount2`.
 priv const DETACH: i32 = 2
 
@@ -154,6 +181,11 @@ priv struct Processors { words: [u64; 128] }
 @repr(C)
 @derive(Copy)
 priv struct Pair { one: i32, other: i32 }
+
+/// C's `struct pollfd`: what to watch, for what, and what the kernel found.
+@repr(C)
+@derive(Copy)
+priv struct Watched { file: i32, wanted: i16, found: i16 }
 
 /// C's `sigset_t`. Signal `n` is bit `n - 1` of the first word, and the kernel reads only that word.
 @repr(C)
@@ -200,6 +232,7 @@ priv extern service Libc {
     fn socketpair(family: i32, kind: i32, protocol: i32, mut pair: Pair) -> i32 fails { std.os.Errno } = "socketpair"
     fn read(file: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn write(file: i32, bytes: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn poll(mut watched: Watched, count: u64, milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
     fn umask(mask: u32) -> u32 = "umask"
     fn sched_setaffinity(pid: i32, size: u64, processors: Processors) -> i32 fails { std.os.Errno } = "sched_setaffinity"
     fn keyctl(number: i64, ...operation: u64, name: u64) -> i64 fails { std.os.Errno } = "syscall"
@@ -356,18 +389,44 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
             Libc.open(c_text(path)?, std.os.O_RDWR | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
         }
     }
+    fn open_to_tell(path: str) -> i32 fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            Libc.open(c_text(path)?, std.os.O_WRONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+        }
+    }
+    fn open_to_hear(path: str) -> i32 fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            Libc.open(c_text(path)?, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+        }
+    }
     fn socket_pair() -> (i32, i32) fails { std.os.Errno } {
         let pair = Pair { one: -1, other: -1 }
         let _ = Libc.socketpair(std.os.AF_UNIX, std.os.SOCK_STREAM | std.os.SOCK_CLOEXEC, 0, mut pair)?
         (pair.one, pair.other)
     }
     fn tell(file: i32) fails { std.os.Errno } {
-        let _ = Libc.write(file, [1u8])?
+        let _ = Libc.write(file, [TOLD])?
     }
     fn told(file: i32) -> bool fails { std.os.Errno } {
         let byte: [u8; 1] = [0]
         // It answers how many bytes came, which is 0 or 1.
         until_not_interrupted() { try { Libc.read(file, mut byte)?.to_i32() } }? == 1
+    }
+    fn send(file: i32, bytes: Vec<u8>) fails { std.os.Errno } {
+        let _ = Libc.write(file, bytes)?
+    }
+    fn all_left(file: i32, milliseconds: i32) -> bool fails { std.os.Errno } {
+        // Nothing is asked for. The kernel always tells when nobody can write any more.
+        let watched = Watched { file, wanted: 0, found: 0 }
+        let _ = until_not_interrupted() { try Libc.poll(mut watched, 1, milliseconds) }?
+        watched.found & std.os.POLLHUP != 0
+    }
+    fn hear(file: i32) -> Option<Vec<u8>> fails { std.os.Errno } {
+        let bytes: Vec<u8> = Vec.filled(PIPE_TAKES, 0)
+        match try Libc.read(file, mut bytes) {
+            .Ok(count) => .Some(bytes.slice(0, count.to_u64())),
+            .Err(error) => if error.code == std.os.EAGAIN { .None } else { fail error },
+        }
     }
     fn getpid() -> i32 {
         Libc.getpid()

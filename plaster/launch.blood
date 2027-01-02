@@ -1,5 +1,6 @@
 /// Starts a bundle's program in its own namespaces, with the bundle's folder as its root. `run` then
-/// passes signals on to it and waits for it to end. `create` leaves it waiting, and ends.
+/// passes signals on to it and waits for it to end. `create` leaves it waiting, and ends. `release` lets
+/// it go on, for `plaster start`.
 namespace plaster.launch
 
 // What `plaster run` exits with when it is not the program's own exit status. `docker run` uses the
@@ -528,15 +529,129 @@ priv fn take_away(order: Order, made: Made, log: plaster.report.Log) needs { pla
     }
 }
 
+/// How long `start` waits for the container's first process to become the program or to say why it cannot,
+/// in milliseconds. Both take a moment. Only a process that is stopped or stuck needs this long.
+priv const PATIENCE: i32 = 10000
+
+/// How many bytes of a reason the process sends to `start`.
+priv const LONGEST_REASON: u64 = 4000
+
+/// Lets the first process of the container `id` go on, which `create` left waiting, and answers 0 once it
+/// has. It does not wait for the program to end. Any other answer comes with a report, as for `run`. When
+/// the process says why it could not become the program, that is the report, and its exit code the answer.
+///
+/// The container is saved as `running` before the process is told. So a plaster killed in between leaves a
+/// process that waits and is called running, and never a program that runs and is called created.
+pub fn release(root: str, id: str, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let doing = ""
+    try {
+        let .Some(held) = plaster.state.hold(root, id)? else { return stop(log, FAILED, not_created(id, "being started by another command")) }
+        defer std.sys.Fs.close_quiet(held)
+        let container = plaster.state.load(root, id)?
+        if container.status != .Created { return stop(log, FAILED, not_created(id, status_name(container.status))) }
+        let pipe = plaster.state.pipe_of(root, id)
+        doing = "open the named pipe ${pipe}"
+        // The process is reached through its pipe and never by its number, which may be another's by now.
+        let to = match try plaster.kernel.Kernel.open_to_tell(pipe) {
+            .Ok(file) => file,
+            .Err(error) => if error.code == plaster.kernel.ENXIO {
+                return stop(log, FAILED, "cannot start the container ${quoted(id)}: its first process does not wait for start any more")
+            } else { fail error },
+        }
+        // Before anything is sent, so that what nobody takes can be taken back.
+        let from = plaster.kernel.Kernel.open_to_hear(pipe)?
+        // The container may have been taken away and made again since it was read, by something that does
+        // not ask for `hold`. Then these may be the new one's pipe. No two containers have the same
+        // process, so what reads the same is the same, and what is sent can only go to its process.
+        let now = plaster.state.load(root, id)?
+        if now != container {
+            return stop(log, FAILED, if now.status == .Created { "the container ${quoted(id)} was made again while this started it. Nothing was started" } else { not_created(id, status_name(now.status)) })
+        }
+        // A signal to end must not stop this half way. It is too late for one.
+        doing = "block the signals that would end it half way"
+        let _ = plaster.kernel.Kernel.block_signals(PASSED_ON.to_vec())?
+        doing = "tell the container's first process to start"
+        container.status = .Running
+        try {
+            plaster.state.update(root, container)?
+            plaster.kernel.Kernel.tell(to)?
+        } catch { error => {
+            call_created_again(root, container, log)
+            fail error
+        } }
+        // From here on only the process has the pipe open for writing. The kernel closes it when the process
+        // becomes the program, and when it ends.
+        plaster.kernel.Kernel.close(to) ?? ()
+        doing = "hear whether the program started"
+        let left = plaster.kernel.Kernel.all_left(from, PATIENCE)?
+        let heard = plaster.kernel.Kernel.hear(from)?
+        what_became(root, container, left, heard, log)
+    } catch {
+        std.os.Errno { code } => stop(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => stop(log, FAILED, "cannot use ${path}: ${plaster.report.io_in_words(kind)}"),
+        error => stop(log, FAILED, plaster.state.in_words(error)),
+    }
+}
+
+/// Reads what came back through the pipe after the process was told to start, and answers for `release`.
+/// `left` says whether the process has let go of the pipe.
+priv fn what_became(root: str, container: plaster.state.Container, left: bool, heard: Option<Vec<u8>>, log: plaster.report.Log) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let problem = "cannot start the container ${quoted(container.id)}"
+    let bytes = heard ?? []
+    if !bytes.is_empty() {
+        // The word to start itself: the process never took it, and now it never can.
+        if bytes[0] == plaster.kernel.TOLD {
+            if left { return stop(log, FAILED, "${problem}: its first process ended before it became the program") }
+            call_created_again(root, container, log)
+            return stop(log, FAILED, "${problem}: its first process does not answer. Something may have stopped it, with the signal STOP for example. The program was not started, and start can be tried again")
+        }
+        return stop(log, bytes[0], std.text.from_utf8_lossy(bytes.slice(1, bytes.len())))
+    }
+    // Nothing is left to hear, so the process became the program, or was killed just before. Nobody can
+    // tell these two apart.
+    if !left && heard.is_none() {
+        plaster.report.warnings(log, ["the container ${quoted(container.id)} was started, and its first process has not become the program yet. If it cannot, only its standard error will say why"])
+    }
+    0
+}
+
+/// Saves the container as `created` again, when the process was not told to start. One whose process has
+/// ended stays as it is.
+priv fn call_created_again(root: str, container: plaster.state.Container, log: plaster.report.Log) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let now = plaster.state.load(root, container.id)?
+        if now.status != .Running { return }
+        now.status = .Created
+        plaster.state.update(root, now)?
+    } catch {
+        std.sys.IoError { kind, path } => plaster.report.warnings(log, ["cannot use ${path}: ${plaster.report.io_in_words(kind)}. The container may be called running, and it still waits"]),
+        error => plaster.report.warnings(log, [plaster.state.in_words(error)]),
+    }
+}
+
+/// Why `start` refuses a container that is `what` and not created.
+priv fn not_created(id: str, what: str) -> str { "the container ${quoted(id)} is ${what}, and only one that is created can be started" }
+
+/// The status as the OCI specification writes it.
+priv fn status_name(status: plaster.state.Status) -> str {
+    match status {
+        .Creating => "creating",
+        .Created => "created",
+        .Running => "running",
+        .Stopped => "stopped",
+    }
+}
+
 /// The child of `create`: gets everything ready, waits for `start`, and becomes the program. It holds
 /// three descriptors of its own, `socket` to talk to plaster, the log file and the named pipe. Only the
-/// pipe is left while it waits, and the kernel closes that one as it becomes the program.
+/// pipe is left while it waits, and the kernel closes that one as it becomes the program. What goes wrong
+/// after the wait goes through the pipe to `start`, which has a log file.
 priv fn in_the_waiting_child(asked: Asked, before: Before, pipe: str, socket: i32, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     plaster.kernel.Kernel.close_all_but(socket) catch { error => return stop(log, FAILED, "cannot close plaster's open files: ${plaster.report.in_words(error)}") }
     let own = plaster.report.open_held(log, before.number)
     let ready = try get_ready(asked, before, pipe, socket, own)
     plaster.report.close(own)
-    // The log file is closed, so what goes wrong from here on is said on standard error only.
+    // The log file is closed, so from here on `stop` says things on standard error only.
     let none = plaster.report.open(.None, .Text)
     defer plaster.report.close(none)
     match ready {
@@ -582,7 +697,33 @@ priv fn wait_for_start(spec: plaster.spec.Spec, file: i32, socket: i32, log: pla
     let started = plaster.kernel.Kernel.told(file) catch { error => return stop(log, FAILED, "cannot wait for start: ${plaster.report.in_words(error)}") }
     // It cannot be false: this process holds the other end of the pipe as well.
     if !started { return stop(log, FAILED, "the named pipe ended before start") }
-    execute(spec.process.args, last_of_each(spec.process.env), log)
+    let .Some(problem) = become_the_program(spec, file) else { return 0 }
+    // `start` comes first: it waits for this, and standard error may be full.
+    plaster.kernel.Kernel.send(file, for_start(problem)) ?? ()
+    stop(log, problem.code, problem.reason)
+}
+
+/// Why a process could not become the program, and its exit code.
+priv struct Problem { code: u8, reason: str }
+
+/// The problem as it goes through the pipe to `start`: the exit code, and then the reason. The code is
+/// never `TOLD`. A pipe takes this whole, so the process does not wait when nobody reads.
+priv fn for_start(problem: Problem) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(LONGEST_REASON + 1)
+    bytes.push_byte(problem.code)
+    let reason = problem.reason
+    bytes.push_str(if reason.len() > LONGEST_REASON { reason[0..reason.floor_char_boundary(LONGEST_REASON)] } else { reason })
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+/// Becomes the program, once `start` has come through the pipe `file`. It answers only when it could not.
+priv fn become_the_program(spec: plaster.spec.Spec, file: i32) -> Option<Problem> needs { plaster.kernel.Kernel, std.sys.Fs } {
+    // Nothing else is open. This does not count on it: a descriptor left open here could be a way out of
+    // the container. The kernel closes the pipe itself.
+    plaster.kernel.Kernel.close_all_but(file) catch { error =>
+        return .Some(Problem { code: FAILED, reason: "cannot close plaster's open files: ${plaster.report.in_words(error)}" })
+    }
+    try_to_run(spec.process.args, last_of_each(spec.process.env))
 }
 
 /// Looks in the root folder for the program `name`, as `execute` does later, without starting it. So a
@@ -622,14 +763,20 @@ priv fn last_of_each(env: Vec<str>) -> Vec<str> {
     kept
 }
 
-/// Tries each place the program may be, and becomes the first that runs. Like a shell, it goes on
-/// past a file it is not allowed to run, and remembers it.
+/// Becomes the program. It answers only when it could not, after it has said why, with the exit code.
 priv fn execute(args: Vec<str>, env: Vec<str>, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let .Some(problem) = try_to_run(args, env) else { return 0 }
+    stop(log, problem.code, problem.reason)
+}
+
+/// Tries each place the program may be, and becomes the first that runs. Like a shell, it goes on
+/// past a file it is not allowed to run, and remembers it. It answers only when none ran.
+priv fn try_to_run(args: Vec<str>, env: Vec<str>) -> Option<Problem> needs { plaster.kernel.Kernel, std.sys.Fs } {
     let refused = ""
     for place in places(args[0], env) {
         let error = match try plaster.kernel.Kernel.execve(place, args, env) {
             // Only a fake kernel gets here.
-            .Ok(_) => return 0,
+            .Ok(_) => return .None,
             .Err(error) => error,
         }
         // The kernel also says "no such file" for a program that is there but needs a loader that
@@ -646,7 +793,7 @@ priv fn execute(args: Vec<str>, env: Vec<str>, log: plaster.report.Log) -> u8 ne
         if refused.is_empty() { refused = "cannot run ${place}: ${reason}" }
         if error.code != std.os.EACCES { break }
     }
-    if refused.is_empty() { stop(log, NOT_FOUND, "program not found: ${args[0]}") } else { stop(log, CANNOT_RUN, refused) }
+    .Some(if refused.is_empty() { Problem { code: NOT_FOUND, reason: "program not found: ${args[0]}" } } else { Problem { code: CANNOT_RUN, reason: refused } })
 }
 
 /// Pure: where to look for the program `name`, in order. A name with a `/` is a path, and the only

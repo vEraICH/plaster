@@ -638,6 +638,91 @@ test "a container that cannot be added leaves nothing" {
     }
 }
 
+priv fn update_words(root: str, container: Container) -> str needs { std.sys.Fs } {
+    try { update(root, container)?; "no error" } catch { std.sys.IoError { kind, .. } => "the kernel said ${kind}", error => in_words(error) }
+}
+
+test "what is known is updated, and a container that was taken away does not come back" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        save(root, web(.Creating, .None))?
+        update(root, ended())?
+        assert load(root, "web")? == ended()
+        assert names("${root}/web")? == ["plaster.json"]
+        assert rights("${root}/web/plaster.json")? == 0o600
+        assert update_words(root, Container { bundle: "web", ..ended() }).ends_with("its bundle is \"web\", which is not a full path")
+        assert load(root, "web")? == ended()
+        remove(root, "web")?
+        assert update_words(root, ended()) == "container \"web\" does not exist"
+        assert names(root)?.is_empty()
+    }
+}
+
+/// What came of asking for the container "web" alone: "held", "busy" or why not. It is let go at once.
+priv fn hold_words(root: str) -> str needs { std.sys.Fs } {
+    try {
+        let .Some(held) = hold(root, "web")? else { return "busy" }
+        std.sys.Fs.close_quiet(held)
+        "held"
+    } catch { std.sys.IoError { kind, .. } => "the kernel said ${kind}", error => in_words(error) }
+}
+
+/// A file system in which another command takes the container "web" away and adds it again, just before
+/// this one locks its folder.
+priv layer Replacing: std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        let folder = std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}")?
+        std.sys.Fs.rename(folder, "${folder}-old")?
+        std.sys.Fs.create_dir_mode(folder, OWNER_FOLDER)?
+        std.sys.Fs.lock(fd, how)?
+    }
+    ..
+}
+
+@target(os: "linux")
+test "one command at a time holds a container, and a killed one keeps nobody out" {
+    provide { plaster.kernel.Kernel.Live, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        assert hold_words(root) == "container \"web\" does not exist"
+        save(root, ended())?
+        save(root, Container { id: "other", ..ended() })?
+        assert hold_words(root) == "held"
+        {
+            let .Some(held) = hold(root, "web")? else { fail NotFound {} }
+            defer std.sys.Fs.close_quiet(held)
+            assert hold_words(root) == "busy"
+            // The file is another one now, and the folder is the same.
+            update(root, web(.Creating, .None))?
+            assert hold_words(root) == "busy"
+            let .Some(other) = hold(root, "other")? else { fail NotFound {} }
+            std.sys.Fs.close_quiet(other)
+        }
+        assert hold_words(root) == "held"
+
+        let (ours, theirs) = plaster.kernel.Kernel.socket_pair()?
+        let child = plaster.kernel.Kernel.fork()?
+        if child == 0 {
+            let .Some(held) = hold(root, "web")? else { fail NotFound {} }
+            defer std.sys.Fs.close_quiet(held)
+            plaster.kernel.Kernel.tell(theirs)?
+            let _ = plaster.kernel.Kernel.told(theirs)?
+            plaster.kernel.Kernel.exit(0)
+        }
+        assert plaster.kernel.Kernel.told(ours)?
+        assert hold_words(root) == "busy"
+        plaster.kernel.Kernel.kill(child, std.sys.SIGKILL)?
+        let _ = plaster.kernel.Kernel.waitpid(child)?
+        assert hold_words(root) == "held"
+
+        // The folder this one opened is not the container's any more.
+        provide { Replacing } { assert hold_words(root) == "container \"web\" does not exist" }
+    }
+}
+
 @target(os: "linux")
 test "the named pipe is taken away with its container, and only a pipe is" {
     provide { plaster.kernel.Kernel.Live, std.sys.Host } {
@@ -673,6 +758,3 @@ test "what is remembered of a process is what it is known by later" {
         assert (try process_of(std.i32.MAX)) is .Err(_)
     }
 }
-
-/// `load`, for the tests of other parts. Nothing outside this part needs it yet.
-pub fn known(root: str, id: str) -> Container needs { std.sys.Fs } fails { std.sys.IoError, Error } { load(root, id)? }

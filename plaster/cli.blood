@@ -1,9 +1,9 @@
 /// Reads the command line and calls the right part of plaster.
 namespace plaster.cli
 
-const USAGE: str = "usage: plaster [--log <file>] [--log-format text|json] --version | probe | features | run <bundle>\n       plaster [--root <folder>] [--log <file>] [--log-format text|json] create --bundle <folder> --pid-file <file> <id>\nnot built yet: start | kill | delete | state"
+const USAGE: str = "usage: plaster [--log <file>] [--log-format text|json] --version | probe | features | run <bundle>\n       plaster [--root <folder>] [--log <file>] [--log-format text|json] create --bundle <folder> --pid-file <file> <id>\n       plaster [--root <folder>] [--log <file>] [--log-format text|json] start <id>\nnot built yet: kill | delete | state"
 
-/// Why `create` refuses what it is asked, and what to do about it.
+/// Why `create` and `start` refuse what they are asked, and what to do about it.
 const NO_SYSTEMD: str = "--systemd-cgroup is refused: plaster cannot ask systemd for a cgroup, and does not do something else in silence. Switch Docker to its other cgroup driver: put \"exec-opts\": [\"native.cgroupdriver=cgroupfs\"] in /etc/docker/daemon.json and restart Docker"
 const NO_PIVOT: str = "create --no-pivot is refused: without pivot_root, the host's files are harder to keep out of the container. Docker sends this flag when DOCKER_RAMDISK is set for its engine"
 
@@ -206,8 +206,8 @@ priv fn not_for_run(globals: Globals) -> Option<str> {
 }
 
 /// Does what `args` asks and returns the exit status: 0 for success, 2 for a command line plaster
-/// cannot read, 125 for what is not built yet or refused, 1 for an answer that cannot be printed. What `run` and `create` exit
-/// with is in `plaster.launch`.
+/// cannot read, 125 for what is not built yet or refused, 1 for an answer that cannot be printed. What `run`, `create` and `start`
+/// exit with is in `plaster.launch`.
 /// Every failure is reported through `plaster.report`, in the log file too when `--log` was given.
 pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let globals = no_globals()
@@ -248,7 +248,10 @@ priv fn obey(command: Command, globals: Globals, log: plaster.report.Log) -> u8 
             if console_socket.is_some() { return not_built("create --console-socket", log) }
             plaster.launch.create(plaster.launch.Order { root: globals.root.clone(), id: id.clone(), bundle: bundle.clone(), pid_file: pid_file.clone() }, log)
         },
-        .Start { .. } => not_built("start", log),
+        .Start { id } => {
+            if globals.systemd_cgroup { return refused(NO_SYSTEMD, log) }
+            plaster.launch.release(globals.root, id, log)
+        },
         .Kill { .. } => not_built("kill", log),
         .Delete { .. } => not_built("delete", log),
         .State { .. } => not_built("state", log),

@@ -37,9 +37,14 @@ pub enum Call {
     Close { file: i32 },
     MakePipe { path: str },
     OpenPipe { path: str },
+    OpenToTell { path: str },
+    OpenToHear { path: str },
     SocketPair,
     Tell { file: i32 },
     Told { file: i32 },
+    Send { file: i32, bytes: Vec<u8> },
+    AllLeft { file: i32, milliseconds: i32 },
+    Hear { file: i32 },
     Getpid,
     Geteuid,
 }
@@ -66,6 +71,11 @@ pub struct Answers {
     pub blocked: Vec<i32>,
     /// What `told` answers, in order. After these it is true each time.
     pub told: Vec<bool>,
+    /// Plays a pipe that nobody has open to read: `open_to_tell` fails with `ENXIO`.
+    pub nobody_waits: bool,
+    /// What `all_left` and `hear` answer.
+    pub all_left: bool,
+    pub heard: Option<Vec<u8>>,
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
     /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
@@ -80,9 +90,12 @@ pub service Calls {
     fn made() -> Vec<Call>;
 }
 
-/// The numbers the fake gives to what it opens: the two joined descriptors, and the named pipe.
+/// The numbers the fake gives to what it opens: the two joined descriptors, and the named pipe, opened for
+/// both, to tell and to hear.
 pub const FAKE_PAIR: (i32, i32) = (20, 21)
 pub const FAKE_PIPE: i32 = 22
+pub const FAKE_TELL: i32 = 23
+pub const FAKE_HEAR: i32 = 24
 
 /// A kernel that touches nothing: it records each call and gives back `answers`.
 pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
@@ -200,6 +213,15 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
         set_up(log, answers.refuse_at, .OpenPipe { path: path.clone() })?
         FAKE_PIPE
     }
+    fn open_to_tell(path: str) -> i32 fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .OpenToTell { path: path.clone() })?
+        if answers.nobody_waits { fail std.os.Errno { code: ENXIO } }
+        FAKE_TELL
+    }
+    fn open_to_hear(path: str) -> i32 fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .OpenToHear { path: path.clone() })?
+        FAKE_HEAR
+    }
     fn socket_pair() -> (i32, i32) fails { std.os.Errno } {
         set_up(log, answers.refuse_at, .SocketPair)?
         FAKE_PAIR
@@ -211,6 +233,17 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
         let before = made_before(log) { call => call is .Told { .. } }
         set_up(log, answers.refuse_at, .Told { file })?
         answers.told.get_cloned(before) ?? true
+    }
+    fn send(file: i32, bytes: Vec<u8>) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Send { file, bytes: bytes.clone() })?
+    }
+    fn all_left(file: i32, milliseconds: i32) -> bool fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .AllLeft { file, milliseconds })?
+        answers.all_left
+    }
+    fn hear(file: i32) -> Option<Vec<u8>> fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Hear { file })?
+        answers.heard.clone()
     }
     fn getpid() -> i32 {
         record(log, .Getpid)
@@ -251,7 +284,7 @@ priv fn set_up(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Optio
 
 /// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], told: [], geteuid: 0, refuse_at: .None }
+    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], told: [], nobody_waits: false, all_left: true, heard: .Some([]), geteuid: 0, refuse_at: .None }
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
@@ -334,6 +367,11 @@ test "the fake records every call in order" {
         assert Kernel.socket_pair()? == FAKE_PAIR
         Kernel.tell(6)?
         assert Kernel.told(7)?
+        assert Kernel.open_to_tell("/p")? == FAKE_TELL
+        assert Kernel.open_to_hear("/p")? == FAKE_HEAR
+        Kernel.send(8, [2, 3])?
+        assert Kernel.all_left(9, 50)?
+        assert Kernel.hear(9)? == .Some([])
         assert Kernel.mount_namespace()? == "mnt:[1]"
         Kernel.exit(3)
         assert Calls.made() == [
@@ -374,6 +412,11 @@ test "the fake records every call in order" {
             .SocketPair,
             .Tell { file: 6 },
             .Told { file: 7 },
+            .OpenToTell { path: "/p" },
+            .OpenToHear { path: "/p" },
+            .Send { file: 8, bytes: [2, 3] },
+            .AllLeft { file: 9, milliseconds: 50 },
+            .Hear { file: 9 },
             .MountNamespace,
             .Exit { code: 3 },
         ]
@@ -413,6 +456,14 @@ test "the fake plays the signals it is told to" {
 test "the fake tells what it is told to, and then goes on telling" {
     provide { Kernel.Fake(Answers { told: [true, false], ..allowing() }) } {
         for answer in [true, false, true, true] { assert Kernel.told(3)? == answer }
+    }
+}
+
+test "the fake plays a pipe as it is told to" {
+    provide { Kernel.Fake(Answers { nobody_waits: true, all_left: false, heard: .None, ..allowing() }) } {
+        assert (try Kernel.open_to_tell("/p")) == .Err(std.os.Errno { code: ENXIO })
+        assert !Kernel.all_left(3, 0)?
+        assert Kernel.hear(3)?.is_none()
     }
 }
 
@@ -924,9 +975,6 @@ test "two joined descriptors carry a byte each way, and an end is noticed" {
     }
 }
 
-/// The kernel's error for a pipe that nobody has open to read. Blood has no name for it.
-pub const ENXIO: i32 = 6
-
 /// What `start` will do: opens the pipe at `path` for writing without waiting, and sends one byte.
 /// Fails with `ENXIO` when nobody waits on it.
 pub fn release(path: str) needs { std.os.Libc } fails { std.os.Errno } {
@@ -961,6 +1009,53 @@ test "a process waits on a named pipe until a byte comes, and a dead one keeps n
         }
         std.sys.Fs.symlink("p", "${temp.path()}/link")?
         assert (try Kernel.open_pipe("${temp.path()}/link")) == .Err(std.os.Errno { code: std.os.ELOOP })
+    }
+}
+
+@target(os: "linux")
+test "a pipe says when its last writer has left, and gives back what nobody took" {
+    provide { Kernel.LiveWithSignals, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pipe")?
+        defer std.r#test.TempDir.close(move temp)?
+        let path = "${temp.path()}/p"
+        Kernel.make_pipe(path)?
+        // `take` says whether the child takes the byte, and it then sends `said` before it ends.
+        let cases: Vec<(bool, Vec<u8>, Vec<u8>)> = [(false, [], [TOLD]), (true, [], []), (true, Vec.filled(PIPE_TAKES, 7), Vec.filled(PIPE_TAKES, 7))]
+        for (take, said, heard) in cases {
+            assert (try Kernel.open_to_tell(path)) == .Err(std.os.Errno { code: ENXIO })
+            let (ours, theirs) = Kernel.socket_pair()?
+            let child = Kernel.fork()?
+            if child == 0 {
+                let pipe = Kernel.open_pipe(path)?
+                Kernel.tell(theirs)?
+                let _ = Kernel.told(theirs)?
+                if take { let _ = Kernel.told(pipe)? }
+                if !said.is_empty() { Kernel.send(pipe, said)? }
+                let _ = Kernel.told(theirs)?
+                Kernel.exit(0)
+            }
+            assert Kernel.told(ours)?
+            let to = Kernel.open_to_tell(path)?
+            let from = Kernel.open_to_hear(path)?
+            assert Kernel.hear(from)?.is_none()
+            Kernel.tell(to)?
+            Kernel.close(to)?
+            // The child still has it open. This takes nothing, and does not wait for ever.
+            let before = uptime()?
+            assert !Kernel.all_left(from, 50)?
+            assert uptime()? - before < 10.0
+            Kernel.tell(ours)?
+            Kernel.tell(ours)?
+            assert Kernel.all_left(from, 60000)?
+            assert Kernel.waitpid(child)? == .Exited { code: 0 }
+            assert Kernel.hear(from)? == .Some(heard.clone())
+            assert Kernel.hear(from)? == .Some([])
+            for file in [from, ours, theirs] { Kernel.close(file)? }
+        }
+        std.sys.Fs.symlink("p", "${temp.path()}/link")?
+        for opened in [try Kernel.open_to_tell("${temp.path()}/link"), try Kernel.open_to_hear("${temp.path()}/link")] {
+            assert opened == .Err(std.os.Errno { code: std.os.ELOOP })
+        }
     }
 }
 
@@ -1002,7 +1097,9 @@ test "no program gets the pipe or the joined descriptors" {
         if child == 0 {
             let (one, other) = Kernel.socket_pair()?
             let pipe = Kernel.open_pipe(path)?
-            Kernel.execve("/bin/sh", ["sh", "-c", "for n in ${one} ${other} ${pipe}; do [ ! -e /proc/self/fd/$$n ] || exit 1; done"], ["PATH=/usr/bin:/bin"])?
+            let to = Kernel.open_to_tell(path)?
+            let from = Kernel.open_to_hear(path)?
+            Kernel.execve("/bin/sh", ["sh", "-c", "for n in ${one} ${other} ${pipe} ${to} ${from}; do [ ! -e /proc/self/fd/$$n ] || exit 1; done"], ["PATH=/usr/bin:/bin"])?
         }
         assert Kernel.waitpid(child)? == .Exited { code: 0 }
     }

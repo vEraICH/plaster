@@ -178,7 +178,6 @@ test "a line plaster cannot read exits 2, and says why on standard error" {
 test "what is not built yet exits 125 and says so by name" {
     let cases: Vec<(Vec<str>, str)> = [
         (["create", "--bundle", "/b", "--pid-file", "/p", "--console-socket", "/s", "a"], "create --console-socket"),
-        (["start", "a"], "start"),
         (["kill", "a", "9"], "kill"),
         (["delete", "a"], "delete"),
         (["state", "a"], "state"),
@@ -233,6 +232,20 @@ test "create passes what it was given to launch" {
     }
 }
 
+test "start looks for the container under --root, and refuses --systemd-cgroup by name" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/proc/self")?
+        std.sys.Fs.make_dir_all("/proc/sys/kernel/random")?
+        std.sys.write_text("/proc/sys/kernel/random/boot_id", "0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4\n")?
+        plaster.state.save("/r", plaster.state.Container { id: "a", bundle: "/b", status: .Creating, process: .None })?
+        for root in ["/r", "/other"] { assert run(["--root", root.clone(), "start", "a"]) == 125 }
+        assert run(["--root", "/r", "--systemd-cgroup", "start", "a"]) == 125
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "plaster: the container \"a\" is creating, and only one that is created can be started\nplaster: container \"a\" does not exist\nplaster: ${NO_SYSTEMD}\n"
+        assert plaster.kernel.Calls.made().is_empty()
+    }
+}
+
 test "probe exits 0 when the kernel refuses every namespace" {
     let answers = plaster.kernel.Answers { waitpid: .Ok(.Exited { code: 1 }), ..plaster.kernel.allowing() }
     provide { plaster.kernel.Kernel.Fake(answers), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
@@ -274,7 +287,7 @@ test "a failure is printed and is one line in the log file, whatever the command
     let cases: Vec<(Vec<str>, str)> = [
         (["run", "/nowhere"], "cannot read /nowhere/config.json: no such file or directory (ENOENT)"),
         (["--systemd-cgroup", "run", "/nowhere"], "--systemd-cgroup before run is not built yet"),
-        (["start", "a"], "start is not built yet"),
+        (["kill", "a", "9"], "kill is not built yet"),
         (["restore"], "restore is not built yet"),
     ]
     for (rest, reason) in cases {
