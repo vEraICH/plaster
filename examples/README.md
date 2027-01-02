@@ -184,6 +184,24 @@ fn send_answer(fd: i32, request: u64, ...a: Answer) -> i32 fails { std.os.Errno 
 
 Both lines call C's `ioctl`, which takes different arguments depending on the request. Each Blood name gives one use its own exact types. The `...` marks where C's variable arguments begin.
 
+### Waiting for two things at once
+
+```blood
+let on: [Watched; 2] = [
+    Watched { fd: fd, wanted: READABLE, happened: 0 },
+    Watched { fd: child_end, wanted: READABLE, happened: 0 },
+]
+let _ = Kernel.poll(mut on, FOR_EVER) catch { ... }
+```
+
+Receiving a question puts the supervisor to sleep until there is one. If the child ends first, some kernels never wake it. So the supervisor does not receive yet. It asks C's `poll` to wait for whichever comes first: a question, or the child's end. `child_end` is a descriptor that stands for the child, from the kernel call `pidfd_open`.
+
+Three things to notice:
+
+- **A waiting question is answered first,** also when the child has ended in the same moment. `after_waiting` decides this. It is pure, so its tests need no kernel.
+- **The child's end is the end of the watch.** A child may leave a process of its own behind. The supervisor does not stay for it: it closes the descriptor the questions arrive on, and from then on the kernel refuses that process every connection, with "Function not implemented".
+- **A failed wait is not always the end.** `EINTR` only says that a signal came in between, so the supervisor waits again.
+
 ### The decision is a pure function
 
 ```blood

@@ -29,6 +29,14 @@ struct Answer {
     flags: u32
 }
 
+/// One thing to wait for, matching C's `struct pollfd`: we fill in `wanted`, the kernel `happened`.
+@repr(C) @derive(Copy)
+struct Watched {
+    fd: i32
+    wanted: i16
+    happened: i16
+}
+
 extern service Kernel {
     /// From shim.c: start the watched child, and get the descriptor its questions arrive on.
     fn start_child(mut child_pid: i32) -> i32 = "ask_start_child"
@@ -36,6 +44,11 @@ extern service Kernel {
     /// Two uses of the same C function, `ioctl`. `...` marks where its variable arguments start.
     fn next_question(fd: i32, request: u64, ...mut q: Question) -> i32 fails { std.os.Errno } = "ioctl"
     fn send_answer(fd: i32, request: u64, ...a: Answer) -> i32 fails { std.os.Errno } = "ioctl"
+    /// Sleeps until something happens to one of `on`. C gets a pointer and a count, as it expects.
+    fn poll(mut on: [Watched], milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
+    /// A descriptor that stands for a process. An older libc has no name for this call, so it goes
+    /// through the general `syscall` door.
+    fn pidfd_open(number: i64, ...pid: i32, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
     fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
     fn close(fd: i32) -> i32 = "close"
 }
@@ -43,6 +56,10 @@ extern service Kernel {
 /// Request numbers for `ioctl`, from the Linux header `linux/seccomp.h`.
 const RECEIVE: u64 = 3226476800
 const SEND: u64 = 3222806785
+const PIDFD_OPEN: i64 = 434                        // the call's number, on x86-64 and on ARM
+/// For `poll`: a question waits on the one descriptor, or the process behind the other has ended.
+const READABLE: i16 = 1
+const FOR_EVER: i32 = -1
 /// Answer flag: let the paused call carry on as if nobody had asked.
 const CONTINUE: u32 = 1
 /// "Operation not permitted", as a negative number.
@@ -63,11 +80,31 @@ fn empty_question() -> Question {
     Question { id: 0, pid: 0, flags: 0, nr: 0, arch: 0, ip: 0, arg0: 0, arg1: 0, arg2: 0, arg3: 0, arg4: 0, arg5: 0 }
 }
 
-/// Answer one question. Returns false when the kernel has no more to ask.
-fn answer_one(fd: i32) -> bool needs { Kernel, std.sys.Stdio } fails { std.sys.IoError } {
+/// What to do after a wait.
+@derive(Copy, std.Eq)
+enum Next { Answer, Stop, WaitAgain }
+
+/// Decides it from what the kernel said about the questions and about the child. Pure, like `allowed`.
+///
+/// A waiting question comes first, so none is lost when it arrives together with the child's end.
+/// Without one, any news is a reason to stop: the child has ended, or nobody is left who could ask.
+fn after_waiting(questions: i16, child: i16) -> Next {
+    if (questions & READABLE) != 0 { return .Answer }
+    if questions != 0 || child != 0 { return .Stop }
+    .WaitAgain
+}
+
+/// Receive one question and answer it. Call it only when one waits: on some kernels, such as 6.8,
+/// receiving sleeps for ever when nobody is left to ask.
+fn answer_one(fd: i32) needs { Kernel, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
     let q = empty_question()
-    let got = try { let _ = Kernel.next_question(fd, RECEIVE, mut q)?; true } catch { _ => false }
-    if !got { return false }
+    let _ = Kernel.next_question(fd, RECEIVE, mut q) catch {
+        std.os.Errno { code } => {
+            // The one who asked was killed before we looked, or a signal came. Neither is the end.
+            if code == std.os.ENOENT || code == std.os.EINTR { return }
+            fail std.os.Errno { code }
+        }
+    }
     let ip: u32 = 0
     let port: u32 = 0
     // For connect(), arg1 is where the address sits in the child's memory.
@@ -81,7 +118,28 @@ fn answer_one(fd: i32) -> bool needs { Kernel, std.sys.Stdio } fails { std.sys.I
         Answer { id: q.id, val: 0, error: REFUSED, flags: 0 }
     }
     let _ = Kernel.send_answer(fd, SEND, a) catch { _ => 0 }
-    true
+}
+
+/// Answer questions until the child has ended. `child_end` is the descriptor that stands for it.
+fn supervise(fd: i32, child_end: i32) needs { Kernel, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let on: [Watched; 2] = [
+        Watched { fd: fd, wanted: READABLE, happened: 0 },
+        Watched { fd: child_end, wanted: READABLE, happened: 0 },
+    ]
+    loop {
+        let _ = Kernel.poll(mut on, FOR_EVER) catch {
+            std.os.Errno { code } => {
+                // A signal interrupted the wait. Nothing is lost: wait again.
+                if code == std.os.EINTR { continue }
+                fail std.os.Errno { code }
+            }
+        }
+        match after_waiting(on[0].happened, on[1].happened) {
+            .Answer => answer_one(fd)?
+            .Stop => return
+            .WaitAgain => {}
+        }
+    }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -92,10 +150,20 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
             std.sys.Stdio.write_out("could not start the watched child\n")?
             return
         }
-        while answer_one(fd)? {}
+        try {
+            // The child cannot be mistaken for another process: until `waitpid`, its number stays its own.
+            let child_end = Kernel.pidfd_open(PIDFD_OPEN, child, 0)?.to_i32()
+            defer { let _ = Kernel.close(child_end) }
+            supervise(fd, child_end)?
+        } catch {
+            std.os.Errno { code } => std.sys.Stdio.write_out("supervisor: cannot go on watching, error ${code}\n")?
+            _ => ?
+        }
+        // Close before waiting for the child. From here on the kernel refuses whatever is asked, also
+        // for a process the child left behind. Otherwise a paused child would wait for us, and we for it.
+        let _ = Kernel.close(fd)
         let status: i32 = 0
         let _ = Kernel.waitpid(child, mut status, 0) catch { _ => 0 }
-        let _ = Kernel.close(fd)
         std.sys.Stdio.write_out("supervisor: child finished with status ${status}\n")?
     }
 }
@@ -107,4 +175,20 @@ test "only localhost is allowed" {
 
 test "an address prints as four numbers" {
     assert dotted(LOCALHOST) == "127.0.0.1"
+}
+
+test "a waiting question is answered before the child's end counts" {
+    assert after_waiting(READABLE, 0) == .Answer
+    assert after_waiting(READABLE, READABLE) == .Answer
+}
+
+test "without a question, the child's end stops the wait, and so does nobody being left" {
+    let nobody_left: i16 = 16                      // POLLHUP
+    assert after_waiting(0, READABLE) == .Stop
+    assert after_waiting(nobody_left, 0) == .Stop
+    assert after_waiting(nobody_left, READABLE) == .Stop
+}
+
+test "no news means waiting again" {
+    assert after_waiting(0, 0) == .WaitAgain
 }

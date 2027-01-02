@@ -33,6 +33,8 @@ supervisor: child finished with status 0
 
 In Blood: the two kernel structs, the loop that receives a question and sends an answer, and the rule that decides. In C: installing the filter, passing the question channel from the child to the supervisor, and reading the address out of the child's memory.
 
+**Added on 2 January 2027:** on kernel 6.8 this example gave its answers and then never ended. The call that receives a question goes on sleeping there after the child has ended. The example now waits with `poll`, for a question and for the child's end, and receives only when a question waits. On kernel 6.8 it ends, 5 times out of 5. See [issue #147](https://github.com/vEraICH/plaster/issues/147).
+
 ### Asked before a file is opened: fanotify
 
 `examples/ask-before-open`. The supervisor asks the kernel to check with it before any file on one mount is opened. A child then opens two files.
