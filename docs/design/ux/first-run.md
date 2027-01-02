@@ -34,9 +34,9 @@ A first run that is still going says "so far".
 
 ## What is open
 
-- **What "differs" means.** A new file in a folder the container already used should not be new, or every deploy floods the list. Where the line goes, for files, addresses and programs, needs real data from a real app. It is on the Designer's list of research questions.
-- **The same container.** What makes tomorrow's run the same container as today's. With the architect, in issue #163.
-- **Where "seen" is kept.** With the architect, in issue #163.
+- **What "differs" means.** A new file in a folder the container already used should not be new, or every deploy floods the list. Where the line goes, for files, addresses and programs, needs real data from a real app. It is research issue #174.
+- **A container with no name.** [Decision 19](../../decisions/0019-a-container-is-named-by-a-setting.md) says a container is the same one tomorrow when it carries the same name, given by a setting. Without a name plaster cannot compare, and plastermon marks nothing as new or as known. That third case is not yet drawn.
+- **An ended container.** "Seen" is kept by plaster, with who marked it. Who takes it for a container that has ended is owed by the architect.
 - **Sixty at once.** A machine with sixty first runs shows sixty items. Not designed.
 - **Later.** A first run that a person has seen is the natural start of a rule file. Not designed, and not in 0.2.0.
 
