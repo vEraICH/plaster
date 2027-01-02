@@ -88,11 +88,13 @@ pub struct Answers {
     pub just_ended: Vec<i32>,
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
-    /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
+    /// Makes one call fail with `refuse_with`: the one that has this many calls before it. It counts every
     /// call, and works on those that set up a container: `unshare`, `mount_namespace`, `reset_signal`,
     /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir`, `close_from` and `close_all_but`, those
     /// for processes, pipes and sockets, and those for signals, the session, groups, the user, processors and keys.
     pub refuse_at: Option<u64>,
+    /// The error for it. Only the calls for processes and their namespaces use this. The others fail with `EPERM`.
+    pub refuse_with: i32,
 }
 
 /// Lets a test read what was called, in order.
@@ -152,26 +154,26 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
         set_up(log, answers.refuse_at, .Kill { pid, signal })?
     }
     fn open_process(number: i32) -> i32 fails { std.os.Errno } {
-        set_up(log, answers.refuse_at, .OpenProcess { number })?
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .OpenProcess { number })?
         if namespaces_of(answers.processes, number).is_empty() { fail std.os.Errno { code: std.os.ESRCH } }
         fake_process(number)
     }
     fn signal_process(process: i32, signal: i32) fails { std.os.Errno } {
-        set_up(log, answers.refuse_at, .SignalProcess { process, signal })?
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .SignalProcess { process, signal })?
         if answers.just_ended.contains(process % 1000) { fail std.os.Errno { code: std.os.ESRCH } }
     }
     fn open_process_namespace(number: i32) -> i32 fails { std.os.Errno } {
-        set_up(log, answers.refuse_at, .OpenProcessNamespace { number })?
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .OpenProcessNamespace { number })?
         if namespaces_of(answers.processes, number).is_empty() { fail std.os.Errno { code: std.os.ENOENT } }
         fake_namespace(number, 0)
     }
     fn outer_process_namespace(file: i32) -> Option<i32> fails { std.os.Errno } {
-        set_up(log, answers.refuse_at, .OuterProcessNamespace { file })?
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .OuterProcessNamespace { file })?
         let outside = file / 1000 - 1
         if outside.to_u64() < namespaces_of(answers.processes, file % 1000).len() { .Some(fake_namespace(file % 1000, outside)) } else { .None }
     }
     fn namespace_name(file: i32) -> str fails { std.os.Errno } {
-        set_up(log, answers.refuse_at, .NamespaceName { file })?
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .NamespaceName { file })?
         namespaces_of(answers.processes, file % 1000)[(file / 1000 - 2).to_u64()].clone()
     }
     fn end_with_parent() fails { std.os.Errno } {
@@ -321,14 +323,19 @@ priv fn asked_for_mounts(calls: Vec<Call>) -> bool {
 
 /// Records `call`, then fails if it is the one to refuse.
 priv fn set_up(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Option<u64>, move call: Call) fails { std.os.Errno } {
+    set_up_or(log, refuse_at, std.os.EPERM, call)?
+}
+
+/// The same with another error.
+priv fn set_up_or(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Option<u64>, error: i32, move call: Call) fails { std.os.Errno } {
     let before = std.sync.Shared.with_mutex(log) { mut calls => calls.len() }
     record(log, call)
-    if refuse_at is .Some(at) && at == before { fail std.os.Errno { code: std.os.EPERM } }
+    if refuse_at is .Some(at) && at == before { fail std.os.Errno { code: error } }
 }
 
 /// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], told: [], nobody_waits: false, all_left: true, heard: .Some([]), processes: [], just_ended: [], geteuid: 0, refuse_at: .None }
+    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], told: [], nobody_waits: false, all_left: true, heard: .Some([]), processes: [], just_ended: [], geteuid: 0, refuse_at: .None, refuse_with: std.os.EPERM }
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any

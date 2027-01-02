@@ -137,6 +137,8 @@ Known limits of `kill`:
 
 - **It says that the signal was sent, not that it did anything.** The first process of a container is special to the kernel: a signal that it does not catch is dropped, all but `KILL` and `STOP`. So before `start`, `TERM` does nothing. Under `runc`, it ends a container that waits.
 - **With `--all`, a process that starts while the signal is being sent may not get it.** `KILL` has no such gap: the kernel ends every process in the container when the first one ends.
+- **It needs the `/proc` of the process namespace that it runs in.** With another one, as in a container that has the host's `/proc`, it refuses and signals nobody.
+- **A program whose main thread has ended counts as ended, although its other threads go on.** `kill` then says `container not running`, as `runc` does.
 - **Signal 0 is refused**, and so is a `kill` with no signal. `runc` takes both.
 
 Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:

@@ -5,7 +5,8 @@
 /// `config.json`, asks `/proc/self` for its own number and its parent's, and looks at the root folder
 /// and at a program it could not start. It also adds to the file `--log` names. `plaster create` reads
 /// the same, and writes the container's folder under `--root` and the file `--pid-file` names. `plaster start` reads and writes
-/// that folder, and locks it. `plaster kill` reads it, and lists `/proc` for `--all`. `.Stdio` is standard input, output and error.
+/// that folder, and locks it. `plaster kill` reads it, asks `/proc/self` whose
+/// process numbers `/proc` shows, and lists `/proc` for `--all`. `.Stdio` is standard input, output and error.
 ///
 /// `ffi` lists every C function plaster calls. All of them are declared in `kernel.blood`.
 Package {
