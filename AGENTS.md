@@ -46,8 +46,8 @@ Work lives in GitHub Issues on this repository. Nothing else is the task list.
 ## Who does what
 
 - **Owner:** sets direction with the architect, answers `needs-decision`, and is the only one who merges into `main`.
-- **Architect:** writes the issues, sets risk and environment, gives the verdict on `needs-architect`, and may merge pull requests into `develop`.
-- **Designer:** designs what a person sees and reads: the screens and the flow of plastermon, and the words plaster prints to a person. Works directly under the owner, as a peer of the architect. Its pages are in [`docs/design/ux/`](docs/design/ux/), and the architect merges them into `develop`. Answers `needs-designer`. These rules apply to the Designer too.
+- **Architect:** writes the issues, but for the research issues the Designer writes, sets risk and environment, gives the verdict on `needs-architect`, and may merge pull requests into `develop`.
+- **Designer:** designs what a person sees and reads: the screens and the flow of plastermon, and the words plaster prints to a person. Works directly under the owner, as a peer of the architect. Its pages are in [`docs/design/ux/`](docs/design/ux/), and the architect merges them into `develop`. Writes the research issues a design depends on, which the architect reviews before they are `ready`. Answers `needs-designer`. These rules apply to the Designer too.
 - **Orchestrator:** marks issues `ready`, assigns them, approves and merges routine pull requests into `develop`, closes issues whose pull requests are merged, and releases claims that show no activity for 48 hours.
 - **Builders and reviewers:** follow the rules above.
 
