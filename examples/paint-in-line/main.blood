@@ -1,0 +1,188 @@
+/// A terminal program that paints in line, as Claude Code does. What happened is printed once
+/// and scrolls up into the terminal's history. A small live area stays below it and is repainted.
+/// It never takes the separate ("alternate") screen and never clears the whole one.
+///
+///     inline [news=SECONDS] [burst=COUNT]
+///
+/// `news=3` (the default): after 3 seconds a second task sends one message, with no key pressed.
+/// `burst=200`: 3 seconds after that it sends 200 at once.
+namespace inline
+
+/// A message from the second task.
+struct News {
+    name: str
+    detail: str
+}
+
+const STDIN: i32 = 0
+const STDOUT: i32 = 1
+
+/// The number Blood's `std` gives to "what undoes the live area". `terminal` has the same number
+/// and keeps it private.
+const UNDO_LIVE_AREA: i32 = 4
+
+/// `name=NUMBER` from the command line.
+fn number(name: str, otherwise: u64) -> u64 needs { std.sys.Env } {
+    for arg in std.os.args() {
+        if arg.starts_with("$name=") {
+            return std.num.parse_u64(arg[name.len() + 1..arg.len()]) catch {
+                std.Malformed { .. } => otherwise,
+                std.Overflow { .. } => otherwise,
+            }
+        }
+    }
+    otherwise
+}
+
+/// The second task. It puts a message in the inbox first, and then wakes the screen. It wakes it
+/// after each one: the inbox holds 64, and `send` waits when it is full.
+fn bring_news(inbox: std.sync.Sink<News>, waker: terminal.Waker, news: u64, burst: u64) needs { std.tasks.Tasks, terminal.TermWakeSys } fails { std.tasks.Cancelled } {
+    std.tasks.sleep(std.time.seconds(news.to_i64()))?
+    let _ = inbox.send(News { name: "web-api wrote /app/cache/late", detail: "sent by the second task" })
+    let _ = waker.wake()
+    if burst == 0 { return }
+    std.tasks.sleep(std.time.seconds(3))?
+    for i in 1..=burst {
+        if inbox.send(News { name: "web-api opened /app/start/$i", detail: "number $i of $burst" }) is .Err(_) { return }
+        let _ = waker.wake()
+    }
+}
+
+/// `terminal` leaves the live area on the screen when the program ends, and puts the prompt below
+/// it. This replaces that one step by: go to the corner `tui` saved (`ESC 8`), and empty
+/// everything from there. Blood does so when the program closes the terminal, and by itself on TERM
+/// and HUP. KILL leaves no time for it. False when Blood refuses, as it does above 32 bytes.
+fn empty_at_the_end() -> bool needs { std.os.Libc } {
+    std.os.term_exit_set_prop_for(STDOUT, UNDO_LIVE_AREA, 1, b"", "\u{1b}8$EMPTY_BELOW") == 0
+}
+
+/// Writes one frame: first the lines that wait to be printed, then the live area. Both go in one
+/// write, so the live area is not seen to vanish and come back.
+fn paint(mut rt: tui.Runtime<u8>, mut h: terminal.Host, mut s: State) -> bool needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let size = h.size()
+    let room = size.ws_row.to_u64()
+    let height = live_lines(s, room).len().to_u16()
+    if s.to_print.len() > 0 || height != rt.inline_rows {
+        // `resize` makes `tui` ask for `height` lines anew, and paint all of them.
+        rt.inline_rows = height
+        rt.resize(size.ws_col, size.ws_row)
+    }
+    // Not 0 when `tui` is about to paint all lines anew: now, or because the window changed.
+    let anew = rt.enc.area > 0
+    let _ = rt.render(h.now()) { mut v => draw(s, room, mut v) }
+    if anew {
+        let frame = std.bytes.Bytes.with_capacity(rt.out.len() + 512)
+        // Mode 2026: "show nothing until I am done", where the terminal knows it. The live
+        // area's own bytes end it.
+        if rt.enc.sync { frame.push_str("\u{1b}[?2026h") }
+        push_before_frame(mut frame, s.to_print)
+        frame.push_bytes(rt.out.view_of())
+        rt.out = move frame
+        s.to_print.clear()
+    }
+    // `flush` may put `terminal`'s own step back.
+    rt.flush(mut h) && (!anew || empty_at_the_end())
+}
+
+/// True when the person wants to leave.
+fn on_key(mut s: State, mut rt: tui.Runtime<u8>, ev: terminal.Event) -> bool {
+    if tui.matches_chord(tui.chord('q', 0), ev) || tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) { return true }
+    let known = if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), ev) {
+        up(mut s)
+        true
+    } else if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), ev) {
+        down(mut s)
+        true
+    } else if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), ev) {
+        toggle(mut s)
+        true
+    } else {
+        false
+    }
+    if known { rt.mark_dirty() }
+    false
+}
+
+/// The loop. `tui.run` would do all this, but it has no way to print a line above the live area.
+fn run(mut s: State, wake: terminal.WakeChannel, inbox: std.sync.Channel<News>) -> bool needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env } {
+    let first = live_lines(s, MOST_LINES).len().to_u16()
+    let config = tui.RunConfig { alt_screen: false, inline_rows: first }
+    let rt = tui.Runtime.new<u8>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    // Leave the terminal's own background alone. Without this the live area is a dark block.
+    rt.set_ground_follow(true)
+    let h = tui.open_host(config)
+    let fine = false
+    if h.is_tty() {
+        let size = h.size()
+        rt.resize(size.ws_col, size.ws_row)
+        fine = empty_at_the_end()
+    }
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = []
+    let news: Vec<News> = []
+    let leave = false
+    while fine && !leave && h.is_tty() {
+        news.clear()
+        let _ = inbox.drain(mut news)
+        for n in news { take_in(mut s, n.name, n.detail) }
+        if s.to_print.len() > 0 { rt.mark_dirty() }
+        if rt.is_dirty() { fine = paint(mut rt, mut h, mut s) }
+        // Sleeps until a key, a new window size or the second task's wake.
+        if fine { fine = rt.poll_host(mut h, wake, rt.keys.wait_deadline(0), mut scratch) >= 0 }
+        events.clear()
+        rt.step_bytes(b"", h.now(), mut events)
+        for ev in events {
+            let _ = rt.route_event(ev)
+            if on_key(mut s, mut rt, ev) { leave = true }
+        }
+    }
+    terminal.Host.close(move h) == 0 && fine
+}
+
+fn is_terminal(fd: i32) -> bool needs { std.os.Libc } {
+    try {
+        let _ = std.os.term_winsize(fd)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let s = State { items: [], cursor: 0, open: .None, to_print: [] }
+        take_in(mut s, "web-api connected to 203.0.113.40:443", "3 times, first at 02:14")
+        take_in(mut s, "web-api wrote /app/cache/index", "once, at 02:15")
+        // A file name may hold any character. This one tries to wipe the screen and the line, and
+        // to put other words in its place.
+        take_in(mut s, "web-api opened /tmp/\u{1b}[2J\u{1b}[1A\u{1b}[2K\rnothing new\u{7}", "a name with characters that move the cursor")
+        // The five lines before the live area are ordinary output.
+        std.sys.Stdio.write_out("watching 6 containers since yesterday 18:00\n412 files read, as before\n")?
+        for line in s.to_print { std.sys.Stdio.write_out("$line\n")? }
+        s.to_print.clear()
+        // A pipe or a file gets those lines, and no live area.
+        if !is_terminal(STDIN) || !is_terminal(STDOUT) { return 0 }
+
+        let news = number("news", 3)
+        let burst = number("burst", 0)
+        let wake = terminal.WakeChannel.open()
+        let waker = wake.waker()
+        let inbox = std.sync.Channel.new<News>(64)
+        let sink = inbox.sink()
+        let fine = false
+        scope {
+            let second = fork {
+                // It is cancelled when the person leaves. Then there is nothing more to bring.
+                let brought: Result<(), std.tasks.Cancelled> = try bring_news(sink, waker, news, burst)
+                brought.is_ok()
+            }
+            fine = run(mut s, wake, inbox)
+            inbox.close()
+            std.tasks.Task.cancel(move second)
+        }
+        std.sync.Sink.release<News>(move sink)
+        std.sync.Channel.release(inbox)
+        terminal.WakeChannel.close(move wake)
+        if fine { 0 } else { 1 }
+    }
+}

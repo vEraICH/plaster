@@ -1,0 +1,63 @@
+namespace inline
+
+fn three() -> State {
+    let s = State { items: [], cursor: 0, open: .None, to_print: [] }
+    for name in ["one", "two", "three"] { take_in(mut s, name, "detail of $name") }
+    s
+}
+
+fn texts(s: State, room: u64) -> str {
+    let out: Vec<str> = []
+    for line in live_lines(s, room) { out.push(line.text.clone()) }
+    std.text.join(out, "\n")
+}
+
+test "the arrows stop at both ends, and Enter opens and closes" {
+    let s = three()
+    up(mut s)
+    assert s.cursor == 0
+    for _ in 0..5 { down(mut s) }
+    assert s.cursor == 2
+    toggle(mut s)
+    assert texts(s, 20).contains("* v three\n      detail of three\n3 new.")
+    toggle(mut s)
+    assert !texts(s, 20).contains("detail of three")
+}
+
+test "news leaves the cursor and the open row where they are" {
+    let s = three()
+    down(mut s)
+    toggle(mut s)
+    take_in(mut s, "four", "")
+    assert texts(s, 20).starts_with("  > one\n* v two\n      detail of two\n  > three\n  > four\n4 new.")
+}
+
+test "however small the room, the chosen row and the status line are shown" {
+    let s = three()
+    for i in 0..200 { take_in(mut s, "burst $i", "") }
+    assert live_lines(s, 500).len() == MOST_LINES
+    s.cursor = 120
+    for room in 2..20 {
+        let text = texts(s, room)
+        assert text.contains("* > burst 117")
+        assert text.contains("203 new.")
+        assert live_lines(s, room).len() <= room
+    }
+    assert live_lines(s, 1).len() == 1
+}
+
+test "characters a terminal obeys are made visible" {
+    let s = three()
+    s.to_print.clear()
+    take_in(mut s, "a\u{1b}[2Jb\rc\u{9b}Ad\ne", "\u{1b}[8m")
+    assert s.to_print[0] == r"new: a\x1b[2Jb\rc\u{009b}Ad\ne"
+    assert s.items[3].detail == r"\x1b[8m"
+}
+
+test "the live area is drawn from the state" {
+    let app = tui.TestApp.new<u8>(60, 6)
+    let s = three()
+    app.draw { mut v => draw(s, 6, mut v) }
+    assert app.row(0) == "* > one"
+    assert app.contains("3 new.")
+}
