@@ -1,16 +1,33 @@
 namespace plaster.spec
 
+/// The path to a file of this repository, from whichever folder `blood test` runs in: the top folder,
+/// or any package's. `path` starts from the top folder. Every test that reads such a file asks here.
+pub fn from_top(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("plaster/package.blood")? { path.clone() } else { "../${path}" }
+}
+
 /// Puts the bytes of a sample file at `/bundle/config.json` in an in-memory file system and loads
 /// it from there. Only the sample itself comes from the real disk.
 priv fn load_sample(name: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoError, Error } {
-    // Tests run from the repository root or from inside `plaster/`.
-    let folder = if std.sys.Fs.exists("package.blood")? { "spec_samples" } else { "plaster/spec_samples" }
-    let sample = std.sys.Fs.read("${folder}/${name}")?
+    let sample = std.sys.Fs.read(from_top("plaster/spec_samples/${name}")?)?
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/bundle")?
         std.sys.Fs.write("/bundle/config.json", sample)?
         load("/bundle")?
     }
+}
+
+priv fn setting(name: Vec<str>) -> Setting { Setting { name: name.clone(), value: .None } }
+
+/// What the file asks for and plaster does not apply, as text: the parts of a name with a `/` between
+/// them, which shows a part with a `.` in it, and then the value if there is one.
+priv fn names(spec: Spec) -> Vec<str> {
+    let found: Vec<str> = []
+    for setting in spec.not_applied {
+        let name = std.text.join(setting.name, "/")
+        found.push(if setting.value is .Some(value) { "${name}=${value}" } else { name })
+    }
+    found
 }
 
 /// Why a sample is refused, or "no error".
@@ -38,10 +55,29 @@ test "the default file from runc spec is read" {
                 args: ["sh"],
                 env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TERM=xterm"],
                 cwd: "/",
+                user: User { uid: 0, gid: 0 },
             },
             root: Root { path: "rootfs", readonly: true },
             hostname: .Some("runc"),
-            namespaces: [.Pid, .Network, .Ipc, .Uts, .Mount],
+            namespaces: [
+                Namespace { kind: .Pid, path: .None },
+                Namespace { kind: .Network, path: .None },
+                Namespace { kind: .Ipc, path: .None },
+                Namespace { kind: .Uts, path: .None },
+                Namespace { kind: .Mount, path: .None },
+            ],
+            mounts: ["/proc", "/dev", "/dev/pts", "/dev/shm", "/dev/mqueue", "/sys", "/sys/fs/cgroup"],
+            not_applied: [
+                setting(["process", "terminal"]),
+                setting(["process", "capabilities"]),
+                setting(["process", "rlimits"]),
+                setting(["process", "noNewPrivileges"]),
+                setting(["root", "readonly"]),
+                setting(["linux", "resources"]),
+                setting(["linux", "maskedPaths"]),
+                setting(["linux", "readonlyPaths"]),
+            ],
+            more_not_applied: 0,
         }
     }
 }
@@ -78,6 +114,199 @@ test "optional fields may be left out" {
     assert !spec.root.readonly
     assert spec.hostname.is_none()
     assert spec.namespaces.is_empty()
+    assert spec.process.user == User { uid: 0, gid: 0 }
+    assert spec.mounts.is_empty()
+    assert spec.not_applied.is_empty()
+}
+
+/// The smallest usable file, with `more` added to the object named `inside`, or to the file itself
+/// when that is empty.
+priv fn with_more(inside: str, more: str) -> Spec fails { Error } {
+    let text = r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/","user":{"uid":0}},"root":{"path":"/r"},"linux":{"namespaces":[]}}"#
+    let start = if inside.is_empty() { "{" } else { "\"${inside}\":{" }
+    assert text.contains(start)
+    let at = text.find(start) ?? 0
+    parse("${text[0..at + start.len()]}${more},${text[at + start.len()..text.len()]}")?
+}
+
+test "each setting that is not applied is named when the file asks for it, and only that one" {
+    let cases: Vec<(str, str, str)> = [
+        ("process", r#""terminal":true"#, "process.terminal"),
+        ("user", r#""additionalGids":[0]"#, "process.user.additionalGids"),
+        ("user", r#""umask":18"#, "process.user.umask"),
+        ("process", r#""capabilities":{"bounding":["CAP_KILL"]}"#, "process.capabilities"),
+        ("process", r#""rlimits":[{"type":"RLIMIT_NOFILE","hard":1,"soft":1}]"#, "process.rlimits"),
+        ("process", r#""noNewPrivileges":true"#, "process.noNewPrivileges"),
+        ("process", r#""oomScoreAdj":-500"#, "process.oomScoreAdj"),
+        ("root", r#""readonly":true"#, "root.readonly"),
+        ("", r#""domainname":"example.org""#, "domainname"),
+        ("linux", r#""resources":{"devices":[]}"#, "linux.resources"),
+        ("linux", r#""seccomp":{"defaultAction":"SCMP_ACT_ERRNO"}"#, "linux.seccomp"),
+        ("linux", r#""maskedPaths":["/proc/kcore"]"#, "linux.maskedPaths"),
+        ("linux", r#""readonlyPaths":["/proc/sys"]"#, "linux.readonlyPaths"),
+        ("linux", r#""sysctl":{"net.ipv4.ping_group_range":"0 1"}"#, "linux.sysctl"),
+        ("linux", r#""cgroupsPath":"/docker/1""#, "linux.cgroupsPath"),
+        ("", r#""hooks":{"prestart":[]}"#, "hooks"),
+        // Docker sends 0, and that is a value to set.
+        ("process", r#""oomScoreAdj":0"#, "process.oomScoreAdj"),
+        ("user", r#""umask":0"#, "process.user.umask"),
+        // The program is to have no capabilities at all.
+        ("process", r#""capabilities":{}"#, "process.capabilities"),
+        // A value of the wrong type is not a reason to refuse the file, and not applied either.
+        ("process", r#""terminal":"yes""#, "process.terminal"),
+        ("linux", r#""maskedPaths":7"#, "linux.maskedPaths"),
+        // A key may be there twice, or be written with an escape.
+        ("process", r#""terminal":true,"terminal":false"#, "process.terminal"),
+        ("process", r#""terminal":false,"terminal":true"#, "process.terminal"),
+        ("process", r#""termin\u0061l":true"#, "process.terminal"),
+        // Names that were on no list before, and names plaster has never heard of.
+        ("linux", r#""devices":[{"path":"/dev/a"},{"path":"/dev/b"}]"#, "linux.devices"),
+        ("linux", r#""rootfsPropagation":"shared""#, "linux.rootfsPropagation"),
+        ("process", r#""apparmorProfile":"p""#, "process.apparmorProfile"),
+        ("", r#""annotations":{"a":"b"}"#, "annotations"),
+        ("", r#""moon":{"ociVersion":{"deep":[1,{"x":null}]}}"#, "moon"),
+        ("linux", r#""moon":-1e999"#, "linux.moon"),
+        ("user", r#""username":"app""#, "process.user.username"),
+        ("root", r#""moon":1"#, "root.moon"),
+        // A capital letter makes another name.
+        ("", r#""Linux":{"namespaces":[]}"#, "Linux"),
+        ("process", r#""Args":["b"]"#, "process.Args"),
+    ]
+    for (inside, more, name) in cases {
+        let spec = with_more(inside, more)?
+        assert names(spec) == [name.replace(".", "/")]
+        assert spec.more_not_applied == 0
+        assert spec.mounts.is_empty()
+    }
+}
+
+test "a setting that asks for nothing, or is in another place, is not named" {
+    for name in ["terminal", "capabilities", "rlimits", "noNewPrivileges", "oomScoreAdj"] {
+        assert with_more("process", "\"${name}\":null")?.not_applied.is_empty()
+    }
+    for nothing in ["null", "false", "[ ]", "{ }", "\"\""] {
+        for (inside, name) in [("process", "terminal"), ("user", "additionalGids"), ("user", "umask"), ("", "domainname"), ("linux", "resources"), ("linux", "cgroupsPath"), ("", "hooks"), ("", "mounts")] {
+            let spec = with_more(inside, "\"${name}\":${nothing}")?
+            assert spec.not_applied.is_empty()
+            assert spec.mounts.is_empty()
+        }
+    }
+    assert with_more("root", r#""readonly":false"#)?.not_applied.is_empty()
+    // `capabilities` is the one empty object that asks for something, and only in `process`.
+    assert names(with_more("", r#""capabilities":{},"terminal":true,"x":{"process":{"terminal":true},"hooks":1}"#)?) == ["terminal", "x"]
+    // `linux` may be `null`.
+    assert parse(r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/","user":null},"root":{"path":"/r"},"linux":null}"#)?.not_applied.is_empty()
+}
+
+test "a name with a dot or an equals sign in it does not pass for a setting plaster applies" {
+    for (inside, key, name) in [
+        ("", "process.args", "process.args"),
+        ("", "process.terminal", "process.terminal"),
+        ("", "linux.namespaces", "linux.namespaces"),
+        ("process", "user.uid", "process/user.uid"),
+        ("", "", ""),
+        ("process", "", "process/"),
+        ("", "mounts.type=proc", "mounts.type=proc"),
+        ("linux", "namespaces.type", "linux/namespaces.type"),
+    ] {
+        assert names(with_more(inside, "\"${key}\":1")?) == [name.clone()]
+    }
+    // Nor with a value that plaster applies for the mount on `/proc`.
+    for (key, value) in [("mounts.type", "proc"), ("mounts.source", "proc"), ("mounts.options", "rw")] {
+        assert names(with_more("", "\"${key}\":\"${value}\"")?) == [key.clone()]
+    }
+    assert names(with_more("", r#""mounts":[{"destination":"/proc","type=proc":1,"options=rw":1}]"#)?) == ["mounts/type=proc", "mounts/options=rw"]
+}
+
+test "an unknown name in the entries of a list is named once, and the entries are still read" {
+    let spec = parse(r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/"},"root":{"path":"/r"},"linux":{"namespaces":[{"type":"pid","moon":1,"path":null},{"moon":2,"type":"ipc","sun":false}]}}"#)?
+    assert names(spec) == ["linux/namespaces/moon"]
+    assert spec.namespaces.len() == 2
+}
+
+test "the mount on /proc is looked into, and the others are not" {
+    let cases: Vec<(str, Vec<str>)> = [
+        // What the real files ask for, and what plaster does anyway.
+        (r#"{"destination":"/proc","type":"proc","source":"proc"}"#, []),
+        (r#"{"destination":"/proc","type":"proc","source":"proc","options":["nosuid","noexec","nodev"]}"#, []),
+        (r#"{"destination":"/proc","type":null,"source":"","options":["rw",null,""]}"#, []),
+        (r#"{"options":["ro","nosuid","hidepid=2","ro"],"destination":"/proc"}"#, ["mounts/options=ro", "mounts/options=hidepid=2"]),
+        (r#"{"destination":"/proc","type":"bind","source":"/etc"}"#, ["mounts/type=bind", "mounts/source=/etc"]),
+        (r#"{"destination":"/proc","options":"ro","type":7}"#, ["mounts/options=ro", "mounts/type"]),
+        (r#"{"destination":"/proc","options":[5]}"#, ["mounts/options"]),
+        (r#"{"destination":"/proc","uidMappings":[{"size":1}],"gidMappings":[]}"#, ["mounts/uidMappings"]),
+        (r#"{"destination":"/sys","type":"sysfs","options":["ro"],"moon":1}"#, []),
+        (r#"{"type":"bind","options":["ro"]}"#, []),
+    ]
+    // It is looked into wherever it is in the list.
+    let other = r#"{"destination":"/dev","type":"tmpfs","options":["ro"]}"#
+    for (entry, found) in cases {
+        for list in [entry.clone(), "${other},${entry}", "${other},5,${entry},${other}"] {
+            assert names(with_more("", "\"mounts\":[${list}]")?) == found
+        }
+    }
+    // Something other than a list is one mount that does not say where it goes.
+    assert names(with_more("", r#""mounts":{"destination":"/proc","options":["ro"]}"#)?).is_empty()
+}
+
+test "a name that is there twice is named once, and so are the same names in another order" {
+    assert names(with_more("", r#""moon":1,"sun":1,"moon":null,"moon":[2]"#)?) == ["moon", "sun"]
+}
+
+test "at most 100 names are held, and the rest are counted" {
+    let more = "\"n0\":1"
+    for i in 1..100 { more.push(",\"n${i}\":1") }
+    let full = with_more("linux", more)?
+    assert full.not_applied.len() == 100
+    assert full.more_not_applied == 0
+    more.push(r#","n5":1,"last":1,"none":[],"last":1"#)
+    let over = with_more("linux", more)?
+    assert over.not_applied == full.not_applied
+    assert over.more_not_applied == 2
+}
+
+test "every setting plaster reads is on the list, or is warned about" {
+    // A field added to `File` does not compile here until it is filled in, and then its name must be in
+    // `APPLIED`. `root.readonly` is the one that is read and not applied.
+    let everything = File {
+        oci_version: .Some("1.0.0"),
+        process: .Some(FileProcess {
+            args: .Some(["a"]),
+            env: .Some(["A=1"]),
+            cwd: .Some("/"),
+            user: .Some(FileUser { uid: .Some(1), gid: .Some(1) }),
+        }),
+        root: .Some(FileRoot { path: .Some("/r"), readonly: .Some(true) }),
+        hostname: .Some("box"),
+        linux: .Some(FileLinux { namespaces: .Some([FileNamespace { type: .Pid, path: .Some("/p") }]) }),
+    }
+    assert names(parse(std.bytes.of_str(std.json.encode(everything)))?) == ["root/readonly"]
+}
+
+test "the place of every mount is read, and one that does not say is not lost" {
+    let cases: Vec<(str, Vec<str>)> = [
+        (r#""mounts":[{"type":"proc","destination":"/proc"},{"destination":"\/a\nb"}]"#, ["/proc", "/a\nb"]),
+        (r#""mounts":[{"type":"bind"},{"destination":5},{"destination":null},null,"/x"]"#, ["", "", "", "", ""]),
+        (r#""mounts":"/x""#, [""]),
+        (r#""mounts":{"destination":"/x"},"mounts":[{"destination":"/b"}]"#, ["", "/b"]),
+        (r#""mounts":[{"destination":"/a"}],"mounts":[{"destination":"/b"}]"#, ["/a", "/b"]),
+        (r#""mounts":[{"destination":"/proc","destination":"/etc"}]"#, ["/etc"]),
+        (r#""mounts":[{"destination":"/proc","destination":5}]"#, [""]),
+    ]
+    for (more, places) in cases {
+        let spec = with_more("", more)?
+        assert spec.mounts == places
+        assert spec.not_applied.is_empty()
+    }
+}
+
+test "the user, the group and the path of a namespace are read" {
+    let spec = parse("{\"ociVersion\":\"1.0.0\",\"process\":{\"args\":[\"a\"],\"cwd\":\"/\",\"user\":{\"uid\":1000,\"gid\":50}},\"root\":{\"path\":\"/r\"},\"linux\":{\"namespaces\":[{\"type\":\"mount\"},{\"type\":\"network\",\"path\":\"/proc/1/ns/net\"}]}}")?
+    assert spec.process.user == User { uid: 1000, gid: 50 }
+    assert spec.namespaces == [
+        Namespace { kind: .Mount, path: .None },
+        Namespace { kind: .Network, path: .Some("/proc/1/ns/net") },
+    ]
 }
 
 test "every missing or empty required field is named in full" {
@@ -101,6 +330,7 @@ test "text that is not usable JSON is refused, whatever is wrong with it" {
         "[]",
         "{} extra",
         "{\"process\":{\"args\":\"sh\"}}",
+        "{\"process\":{\"user\":{\"uid\":-1}}}",
         "{\"linux\":{\"namespaces\":[{\"type\":\"moon\"}]}}",
     ]
     for text in cases {

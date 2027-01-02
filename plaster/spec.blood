@@ -1,9 +1,38 @@
-/// Reads an OCI bundle's `config.json` into typed values. It reads only the fields plaster uses
-/// and acts on none of them.
+/// Reads an OCI bundle's `config.json` into typed values. It reads the fields plaster
+/// uses, and finds every other setting the file asks for. It acts on none of them.
 namespace plaster.spec
 
 /// The file a bundle keeps its configuration in.
 priv const FILE_NAME: str = "config.json"
+
+/// Every setting plaster applies, and `ociVersion`, which it reads and needs nothing from. Any other
+/// name in the file is warned about, so **a change that makes plaster apply a setting adds its name here**.
+/// A name that only leads to one here, such as `process`, is looked into and not warned about. After
+/// a `=` is the one value that is applied: these are for the mount on `/proc`, which plaster makes by
+/// itself. `root.readonly` is read and not applied, so it is not here.
+priv const APPLIED: [str; 17] = [
+    "ociVersion",
+    "process.args",
+    "process.env",
+    "process.cwd",
+    "process.user.uid",
+    "process.user.gid",
+    "root.path",
+    "hostname",
+    "mounts.destination",
+    "mounts.type=proc",
+    "mounts.source=proc",
+    "mounts.options=nosuid",
+    "mounts.options=nodev",
+    "mounts.options=noexec",
+    "mounts.options=rw",
+    "linux.namespaces.type",
+    "linux.namespaces.path",
+]
+
+/// How many names from the file plaster holds for its warnings, and how many mounts it names. It only
+/// counts the rest, so that no file can fill the screen. The specification has fewer settings than this.
+pub const MOST_NAMED: u64 = 100
 
 /// What plaster knows about a container before it starts one.
 @derive(std.Eq, std.Show)
@@ -12,8 +41,27 @@ pub struct Spec {
     pub process: Process,
     pub root: Root,
     pub hostname: Option<str>,
-    /// The kinds of namespace to create, in the order the file lists them.
+    /// The namespaces the app runs in, in the order the file lists them.
     pub namespaces: Vec<Namespace>,
+    /// Where each entry of `mounts` goes, in the file's order. Empty text for an entry that does not
+    /// say. plaster applies none of them yet, and mounts `/proc` by itself.
+    pub mounts: Vec<str>,
+    /// What the file asks for that plaster does not apply yet, each once, in the file's order. Whole
+    /// entries of `mounts` are not among them. At most `MOST_NAMED`.
+    pub not_applied: Vec<Setting>,
+    /// How many more there are. Here a name that is there twice counts twice.
+    pub more_not_applied: u64,
+}
+
+/// One thing the file asks for.
+@derive(std.Eq, std.Show)
+pub struct Setting {
+    /// Its full name, from the outside in: `process`, then `terminal`. Each part is as the file has
+    /// it, so it may hold anything, a `.` too. Parts of a list's entries follow the list's name. One
+    /// that starts with `mounts` is about the mount on `/proc`.
+    pub name: Vec<str>,
+    /// The value, when plaster applies the setting for another one.
+    pub value: Option<str>,
 }
 
 /// The app to run.
@@ -25,6 +73,14 @@ pub struct Process {
     pub env: Vec<str>,
     /// The folder the app starts in.
     pub cwd: str,
+    pub user: User,
+}
+
+/// Who the app runs as. A file that does not say means user 0 and group 0, as it does to `runc`.
+@derive(Copy, std.Eq, std.Show)
+pub struct User {
+    pub uid: u32,
+    pub gid: u32,
 }
 
 /// The container's root folder.
@@ -35,11 +91,19 @@ pub struct Root {
     pub readonly: bool,
 }
 
+/// One namespace the file lists.
+@derive(std.Eq, std.Show)
+pub struct Namespace {
+    pub kind: Kind,
+    /// Set when the file asks to join a namespace that exists, instead of creating one.
+    pub path: Option<str>,
+}
+
 /// Every kind the OCI runtime specification names. Any other name is refused, because skipping one
 /// would start a container less separate than its file asked for.
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "lowercase")
-pub enum Namespace { Pid, Network, Mount, Ipc, Uts, User, Cgroup, Time }
+pub enum Kind { Pid, Network, Mount, Ipc, Uts, User, Cgroup, Time }
 
 /// Why a `config.json` that was read from disk could not be used.
 @derive(std.Eq, std.Show)
@@ -50,29 +114,159 @@ pub enum Error {
     Malformed { reason: str },
 }
 
-/// Reads `config.json` from the folder `bundle`. Private only until another part calls it, because
-/// `blood lint` refuses a public function that nothing but tests reaches.
-priv fn load(bundle: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+/// Reads `config.json` from the folder `bundle`.
+pub fn load(bundle: str) -> Spec needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     parse(std.sys.Fs.read(std.path.join(bundle, FILE_NAME))?)?
 }
 
 /// Pure: the bytes of a `config.json` in, typed values out.
 priv fn parse(bytes: [u8]) -> Spec fails { Error } {
-    let file = std.json.decode_bytes<File>(bytes) catch { bad => fail .Malformed { reason: bad.format_in(bytes) } }
-    let process = file.process ?? FileProcess { args: .None, env: .None, cwd: .None }
+    let found = Found { settings: [], more: 0 }
+    let (file, mounts) = try {
+        let file = std.json.decode_bytes<File>(bytes)?
+        let whole = std.json.Cursor.new(bytes)
+        find_not_applied(whole, [], mut found)?
+        (file, mount_places(whole)?)
+    } catch { bad => fail .Malformed { reason: bad.format_in(bytes) } }
+    let process = file.process ?? FileProcess { args: .None, env: .None, cwd: .None, user: .None }
     let root = file.root ?? FileRoot { path: .None, readonly: .None }
     let linux = file.linux ?? FileLinux { namespaces: .None }
+    let user = process.user ?? FileUser { uid: .None, gid: .None }
     let args = process.args ?? []
     if args.is_empty() { fail .Missing { field: "process.args" } }
     let namespaces: Vec<Namespace> = []
-    for entry in linux.namespaces ?? [] { namespaces.push(entry.type) }
+    for entry in linux.namespaces ?? [] { namespaces.push(Namespace { kind: entry.type, path: entry.path.clone() }) }
     Spec {
         oci_version: required(file.oci_version, "ociVersion")?,
-        process: Process { args, env: process.env ?? [], cwd: required(process.cwd, "process.cwd")? },
+        process: Process {
+            args,
+            env: process.env ?? [],
+            cwd: required(process.cwd, "process.cwd")?,
+            user: User { uid: user.uid ?? 0, gid: user.gid ?? 0 },
+        },
         root: Root { path: required(root.path, "root.path")?, readonly: root.readonly ?? false },
         hostname: file.hostname,
         namespaces,
+        mounts,
+        not_applied: found.settings,
+        more_not_applied: found.more,
     }
+}
+
+// What plaster does not apply is looked up in the text and not through `File` below. There, a value of
+// the wrong type, or a key that is there twice, would refuse a file over a setting that is not used.
+
+/// What `find_not_applied` has found so far.
+priv struct Found {
+    settings: Vec<Setting>,
+    more: u64,
+}
+
+/// Adds to `found` everything `object` asks for that is not in `APPLIED`. `above` is the full name
+/// of `object`. It looks into an object or a list only when `APPLIED` has a name inside it, so a
+/// setting plaster does not know gets one line, whatever it holds.
+priv fn find_not_applied(object: std.json.Cursor, above: Vec<str>, mut found: Found) fails { std.json.Bad } {
+    if object.kind()? != .Object { return }
+    let members = object
+    while members.next_field()? is .Some(member) {
+        let key = member.key_str()?
+        let name = above.clone()
+        name.push(key.clone())
+        let full = std.text.join(name, ".")
+        // `APPLIED` has no part with these two in it. Without this, a key `user.uid` in `process` would
+        // pass for the `uid` in `user`.
+        let plain = !key.contains(".") && !key.contains("=")
+        if plain && in_list(full) { continue }
+        if plain && leads_to_list("${full}=") {
+            find_other_values(member.value, name, mut found)?
+        } else if plain && leads_to_list("${full}.") {
+            if member.value.kind()? == .Object && full != "mounts" { find_not_applied(member.value, name, mut found)? }
+            if member.value.kind()? != .Array { continue }
+            let entries = member.value
+            while entries.next_elem()? is .Some(entry) {
+                // `mount_places` tells about every other mount.
+                if full == "mounts" && destination(entry)? != "/proc" { continue }
+                find_not_applied(entry, name, mut found)?
+            }
+        } else if !is_nothing(member.value)? || (full == "process.capabilities" && member.value.kind()? == .Object) {
+            // An empty `capabilities` asks that the program has none at all.
+            add(mut found, Setting { name, value: .None })
+        }
+    }
+}
+
+/// Adds each text in `value`, which is one text or a list of them, that plaster does not apply for the
+/// setting `name`. Anything else that asks for something is added without its value.
+priv fn find_other_values(value: std.json.Cursor, name: Vec<str>, mut found: Found) fails { std.json.Bad } {
+    if is_nothing(value)? { return }
+    match value.kind()? {
+        .Str => {
+            let text = value.as_str()?
+            if !in_list("${std.text.join(name, ".")}=${text}") { add(mut found, Setting { name: name.clone(), value: .Some(text) }) }
+        },
+        .Array => {
+            let entries = value
+            while entries.next_elem()? is .Some(entry) { find_other_values(entry, name, mut found)? }
+        },
+        _ => add(mut found, Setting { name: name.clone(), value: .None }),
+    }
+}
+
+priv fn add(mut found: Found, move setting: Setting) {
+    for known in found.settings { if known == setting { return } }
+    if found.settings.len() < MOST_NAMED { found.settings.push(setting) } else { found.more += 1 }
+}
+
+priv fn in_list(name: str) -> bool {
+    for applied in APPLIED { if applied == name { return true } }
+    false
+}
+
+/// Whether a name in `APPLIED` starts with `start`.
+priv fn leads_to_list(start: str) -> bool {
+    for applied in APPLIED { if applied.starts_with(start) { return true } }
+    false
+}
+
+/// Whether a value asks for nothing: `null`, `false`, or an empty list, object or text. A number
+/// always asks, because 0 is a value like any other.
+priv fn is_nothing(value: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let inside = value
+    match value.kind()? {
+        .Null => true,
+        .Bool => !value.as_bool()?,
+        .Number => false,
+        .Str => value.as_str()?.is_empty(),
+        .Array => inside.next_elem()?.is_none(),
+        .Object => inside.next_field()?.is_none(),
+    }
+}
+
+/// Where each entry of `mounts` goes. Something other than a list counts as one entry that does not say.
+priv fn mount_places(file: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let places: Vec<str> = []
+    let members = file
+    while members.next_field()? is .Some(member) {
+        if !member.key_eq("mounts") || is_nothing(member.value)? { continue }
+        if member.value.kind()? != .Array {
+            places.push("")
+            continue
+        }
+        let entries = member.value
+        while entries.next_elem()? is .Some(entry) { places.push(destination(entry)?) }
+    }
+    places
+}
+
+/// The `destination` of one entry of `mounts`, or empty text. When it is there twice, the last one counts.
+priv fn destination(entry: std.json.Cursor) -> str fails { std.json.Bad } {
+    let place = ""
+    if entry.kind()? != .Object { return place }
+    let members = entry
+    while members.next_field()? is .Some(member) {
+        if member.key_eq("destination") { place = if member.value.kind()? == .Str { member.value.as_str()? } else { "" } }
+    }
+    place
 }
 
 priv fn required(move value: Option<str>, field: str) -> str fails { Error } {
@@ -100,6 +294,13 @@ priv struct FileProcess {
     args: Option<Vec<str>>,
     env: Option<Vec<str>>,
     cwd: Option<str>,
+    user: Option<FileUser>,
+}
+
+@derive(Copy, std.Json)
+priv struct FileUser {
+    uid: Option<u32>,
+    gid: Option<u32>,
 }
 
 @derive(std.Json)
@@ -113,7 +314,8 @@ priv struct FileLinux {
     namespaces: Option<Vec<FileNamespace>>,
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 priv struct FileNamespace {
-    type: Namespace,
+    type: Kind,
+    path: Option<str>,
 }

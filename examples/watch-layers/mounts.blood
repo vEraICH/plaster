@@ -1,0 +1,88 @@
+/// Reading the kernel's own list of a container's mounts, `/proc/<pid>/mountinfo`, and writing
+/// names as text. Everything here is pure: it can be tested without a container.
+namespace layerwatch
+
+/// One line of the list.
+struct MountPoint {
+    /// The kernel's number for this mount. Two mounts on the same folder have different numbers.
+    id: str
+    /// Where it is mounted, from the container's root. Bytes, because a name need not be text.
+    path: Vec<u8>
+}
+
+fn is_octal(byte: u8) -> bool {
+    byte >= '0' && byte <= '7'
+}
+
+/// The kernel writes a space, a tab, a line break and a backslash as `\` and three octal digits, so
+/// that they cannot break the list. This turns them back into bytes.
+fn without_escapes(word: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < word.len() {
+        if word[at] == '\\' && at + 3 < word.len() && is_octal(word[at + 1]) && is_octal(word[at + 2]) && is_octal(word[at + 3]) {
+            let value = (word[at + 1] - '0').to_u64() * 64 + (word[at + 2] - '0').to_u64() * 8 + (word[at + 3] - '0').to_u64()
+            out.push((value % 256).to_u8())
+            at += 4
+        } else {
+            out.push(word[at])
+            at += 1
+        }
+    }
+    out
+}
+
+/// The mounts in the list, in its order. A line reads `<id> <parent> <device> <source> <path> ...`.
+fn mounts_in(list: [u8]) -> Vec<MountPoint> {
+    let found: Vec<MountPoint> = []
+    let word: Vec<u8> = []
+    let id = ""
+    let number: u64 = 0
+    for byte in list {
+        if byte == ' ' || byte == '\n' {
+            if number == 0 { id = as_text(word) }
+            if number == 4 { found.push(MountPoint { id: id.clone(), path: without_escapes(word) }) }
+            number = if byte == '\n' { 0 } else { number + 1 }
+            word = []
+        } else {
+            word.push(byte)
+        }
+    }
+    found
+}
+
+/// A name as one line of text. A Linux name is bytes: it may hold a line break, and it need not be
+/// UTF-8. Such bytes are written the way the kernel writes them in its list, `\012` for a line
+/// break. A backslash is written like that too, so two different names never give the same text.
+fn as_text(name: [u8]) -> str {
+    let readable = (try std.text.from_utf8_slice(name)).is_ok()
+    let out = std.bytes.Bytes.new()
+    for byte in name {
+        if byte < ' ' || byte == '\\' || byte == 127 || (byte > 127 && !readable) {
+            out.push_byte('\\')
+            out.push_byte('0' + byte / 64)
+            out.push_byte('0' + byte / 8 % 8)
+            out.push_byte('0' + byte % 8)
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    out.to_str() ?? "?"
+}
+
+test "the list gives each mount's number and place" {
+    let list = "29 1 0:25 / / rw - overlay overlay rw\n31 29 0:9 /sys /proc/sys ro - proc proc rw\n32 29 0:9 / /with\\040space\\134 rw shared:1 - tmpfs t rw\n"
+    let mounts = mounts_in(std.bytes.of_str(list))
+    assert mounts.len() == 3
+    assert mounts[0].id == "29" && as_text(mounts[0].path) == "/"
+    assert mounts[1].id == "31" && as_text(mounts[1].path) == "/proc/sys"
+    assert mounts[2].path == std.bytes.of_str("/with space\\")
+}
+
+test "a name that is not plain text is written so that it cannot be mistaken" {
+    assert as_text(std.bytes.of_str("/data/two\nlines")) == "/data/two\\012lines"
+    assert as_text(std.bytes.of_str("/data/two\\012lines")) == "/data/two\\134012lines"
+    assert as_text(std.bytes.of_str("/data/café")) == "/data/café"
+    let latin: Vec<u8> = [99, 233]
+    assert as_text(latin) == "c\\351"
+}

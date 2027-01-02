@@ -3,6 +3,7 @@
 
 # Build output
 /plaster-bin
+/plastermon-bin
 /build/
 /dist/
 

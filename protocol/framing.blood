@@ -1,0 +1,72 @@
+/// How one message is told from the next: each ends in one newline. Pure: bytes in, bytes out.
+namespace protocol.framing
+
+/// The most bytes one message may hold, not counting the newline that ends it. 1 MiB. Without a
+/// limit, the other side could fill this side's memory by never sending a newline.
+pub const MAX_MESSAGE: u64 = 1_048_576
+
+/// A message holds more than `MAX_MESSAGE` bytes.
+@derive(Copy, std.Eq, std.Show)
+pub struct TooLong {}
+
+/// A message holds a newline, so the other side would read it as two.
+@derive(Copy, std.Eq, std.Show)
+pub struct HasNewline {}
+
+/// The bytes to send for one message: the message, then a newline.
+pub fn frame(message: [u8]) -> std.bytes.Bytes fails { TooLong, HasNewline } {
+    if message.len() > MAX_MESSAGE { fail TooLong {} }
+    for byte in message {
+        if byte == '\n' { fail HasNewline {} }
+    }
+    let out = std.bytes.Bytes.with_capacity(message.len() + 1)
+    out.push_bytes(message)
+    out.push_byte('\n')
+    out
+}
+
+/// Turns bytes, arriving in pieces of any size, back into messages. After each `push`, call `next`
+/// until it gives `.None`, so that little is held in between.
+pub struct Reader {
+    /// Bytes that arrived. Those before `start` were already given back as messages.
+    priv held: std.bytes.Bytes,
+    priv start: u64,
+    /// Where the search for a newline goes on, so that no byte is looked at twice.
+    priv searched: u64,
+    priv broken: bool,
+}
+
+pub fn Reader.new() -> Reader {
+    Reader { held: std.bytes.Bytes.new(), start: 0, searched: 0, broken: false }
+}
+
+/// Adds bytes as they arrived.
+pub fn Reader.push(mut reader: Reader, piece: [u8]) {
+    if reader.broken { return }
+    reader.held.consume(reader.start)
+    reader.searched -= reader.start
+    reader.start = 0
+    reader.held.push_bytes(piece)
+}
+
+/// The next whole message, without its newline, or `.None` until more bytes arrive.
+///
+/// Messages before one that is too long are still given back. After `TooLong` the reader gives
+/// nothing but `TooLong`: the place where the next message starts is lost, so close the connection.
+pub fn Reader.next(mut reader: Reader) -> Option<std.bytes.Bytes> fails { TooLong } {
+    if reader.broken { fail TooLong {} }
+    while reader.searched < reader.held.len() && reader.held.byte(reader.searched) != '\n' {
+        reader.searched += 1
+    }
+    if reader.searched - reader.start > MAX_MESSAGE {
+        // The assignment drops what was held, so a broken reader keeps no memory.
+        reader = Reader { broken: true, ..Reader.new() }
+        fail TooLong {}
+    }
+    if reader.searched == reader.held.len() { return .None }
+    let message = std.bytes.Bytes.with_capacity(reader.searched - reader.start)
+    message.push_bytes(reader.held.view_range(reader.start, reader.searched))
+    reader.searched += 1
+    reader.start = reader.searched
+    .Some(message)
+}

@@ -18,8 +18,13 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`plastermon-sketch`](plastermon-sketch/) | The earlier pieces joined: a terminal screen fed by a service over a socket, with new questions arriving while it is open |
 | [`rule-patterns`](rule-patterns/) | Matches a rule against folders, kinds of file and ranges of network addresses, and counts how many questions patterns save |
 | [`container-in-blood`](container-in-blood/) | A whole container from Blood with no C: namespaces, its own root folder, a program started with arguments, and a report of the files it touched |
+| [`docker-recorder`](docker-recorder/) | A shell script that Docker calls instead of `runc`. It writes down every call and passes it on |
+| [`watch-layers`](watch-layers/) | Sets several file watches on one container whose root folder is stacked from layers, by hand and by Docker, and compares what each one is told |
+| [`watcher-left-behind`](watcher-left-behind/) | A script that Docker calls instead of `runc`. It leaves a process behind, as plaster will leave its watcher, and shows what becomes of it |
+| [`system-call-filter`](system-call-filter/) | Turns Docker's list of allowed system calls into a kernel filter, and shows an allowed call working and a refused one failing |
+| [`ask-systemd`](ask-systemd/) | Asks systemd for a cgroup with limits, puts a waiting process in it, and only then lets the program start |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), and the last to [the container report](../docs/reports/2026-12-container-in-blood.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), the next to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md), and the last to [the report on systemd](../docs/reports/2027-01-a-cgroup-from-systemd.md).
 
 ## Running them
 
@@ -38,7 +43,7 @@ blood test      # the test at the bottom of main.blood
 blood run       # build and run
 ```
 
-None of the examples changes the machine. Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
+`docker-recorder`, `watch-layers` and `watcher-left-behind` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md), [the second one's](watch-layers/README.md) and [the third one's](watcher-left-behind/README.md). None of the others does. `system-call-filter` changes only its own child, but run it there too: see [its README](system-call-filter/README.md). `ask-systemd` changes what systemd runs, and needs such a machine with systemd in it: see [its README](ask-systemd/README.md#running-it). Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
 
 The two programs in `watch-cost` are C, so they are built with the C compiler:
 
@@ -574,9 +579,216 @@ libc has no `pivot_root` function. Its `syscall` function reaches any kernel cal
 
 Read `run` and `become_the_app` top to bottom. The order is the lesson: start the watch, make new namespaces, fork, and then in the child make the mounts private, swap the root, set the hostname, and become the app.
 
+## The Docker recorder
+
+[`docker-recorder`](docker-recorder/) has no Blood in it. Read it to see what plaster's own commands will have to answer.
+
+When you type `docker run`, three programs work before your app starts. The Docker engine prepares a folder. A helper process, `containerd-shim-runc-v2`, is started to look after the container. The helper then runs the **runtime**, normally `runc`, several times: once to create the container, once to start it, and again to clean up. Each time it is an ordinary program with ordinary arguments:
+
+```
+runc --root <folder> --log <file> --log-format json create --bundle <folder> --pid-file <file> <container>
+```
+
+So a script can stand in its place. Docker is told where it is when the engine starts (`dockerd --add-runtime recorder=/run/recorder/recorder`), and is asked to use it with `docker run --runtime=recorder`.
+
+| To see | Look at |
+|---|---|
+| How a program finds out what it was given | The first lines of `recorder.sh`. Linux shows every process its own arguments, environment and open files under `/proc/<number>/`, and `$$` is the script's own number |
+| Why it must be quiet | Docker reads what a runtime prints. One stray line on standard error broke `docker top` while this was being written |
+| Why `create` and `exec` are passed straight on, while the others have their output copied | The app inherits what `create` and `exec` were given as input and output. Anything put in between would become part of the app's own output |
+| What Docker does when a runtime fails | The `fail-` and `linger` files in `try.sh` make the recorder misbehave on purpose |
+| What a real `config.json` looks like | `config-alpine-sh.json` |
+
+The lesson for plaster's Blood code: a runtime command is a short program that reads its arguments, does one thing, writes the files it was told to write, and exits with 0 or says why not. It says why in two places, the log file and standard error, because Docker reads the one for some commands and the other for others.
+
+## The watch on a layered root folder
+
+[`watch-layers`](watch-layers/) follows on from `container-in-blood`. That one watched a plain folder. Docker's containers do not have a plain folder.
+
+An image is a stack of **layers**, each one a folder. The kernel lays them over each other with an **overlay mount**, and the result looks like one folder. The layers below are only read. When the app changes a file, the kernel first copies it into a top layer that belongs to this container alone. That is called **copying up**. So one file the app sees may be one of several files on the disk, and the question is which of them a watch is told about.
+
+Read `main.blood` first. It is one watch, set where its arguments say. Then `trials.sh`, which starts several on the same container and prints what each was told. `watched-runc.sh` shows when each is set: it stands where the runtime stands, before and after `create`.
+
+### One watch, three widths
+
+```blood
+const WATCH_FOLDER: u32 = 1                        // FAN_MARK_ADD
+const WATCH_MOUNT: u32 = 17                        // FAN_MARK_ADD | FAN_MARK_MOUNT
+const WATCH_FILE_SYSTEM: u32 = 257                 // FAN_MARK_ADD | FAN_MARK_FILESYSTEM
+```
+
+A **file system** is the files themselves. A **mount** is one place where they can be reached. A container gets mounts of its own, so a watch on the host's mount hears nothing from it, while a watch on the file system does.
+
+### Reaching a container's mounts from outside
+
+`/proc/<number>/root` is the root folder of the process with that number, as that process sees it. `/proc/<number>/root/vol` goes through the container's own mounts to its `/vol`. The watch is set there without going in.
+
+There is a trap. If `/vol` is a link to `/run` in the image, the kernel follows it to the **host's** `/run`. `watch_container` shows the way round it: open each place once, with the container's root as the top and no link followed, check that it is the mount the kernel's list names, and then work with what is open.
+
+```blood
+const STAY_INSIDE: u64 = 0x10                      // RESOLVE_IN_ROOT: the given folder is "/"
+const FOLLOW_NO_LINK: u64 = 0x4                    // RESOLVE_NO_SYMLINKS
+```
+
+### A file name is not text
+
+Linux allows any byte in a name but `/` and zero. `mounts.blood` keeps names as `Vec<u8>`, a list of bytes, for as long as they are used, and turns them into text only to show them. `as_text` is pure, so its tests need no container.
+
+### A function can answer two things at once
+
+```blood
+fn as_the_app_sees_it(root: str, reported: str) -> (str, View) { ... }
+let (path, view) = as_the_app_sees_it(plan.root, reported)
+```
+
+Two values in brackets are a *tuple*. The function gives back both, and `let (path, view)` takes them apart.
+
+### Not every failure means the same
+
+```blood
+let got = Kernel.read_event(watch, mut event, EVENT_BYTES) catch {
+    std.os.Errno { code } => {
+        if code == std.os.EAGAIN { break }
+        ...
+```
+
+The pattern `std.os.Errno { code }` takes the error number out of the failure. `EAGAIN` only says "nothing waits now", so the loop ends. Anything else is a report the kernel could not give, and the program says so. A watcher that hides what it missed is worse than none.
+
+## The watcher left behind
+
+[`watcher-left-behind`](watcher-left-behind/) has no Blood in it either. It follows on from `docker-recorder`: the same place in Docker, another question.
+
+When a process ends, its children live on. The kernel gives them a new parent: process 1, or a nearer process that has asked for such **orphans**. Docker's helper process asks for them. That is how it gets hold of the container, whose first process is started by a runtime that exits at once. plaster's watcher will take the same road.
+
+Read `create` in `runtime.sh`, then `watcher.py` from top to bottom, then `delete`. Four ideas are worth taking into Blood:
+
+| Idea | Where |
+|---|---|
+| **A child gets every open file of its parent**, also those nobody meant to give it. An open output, or a forgotten socket, can make somebody else wait for ever | `KEEP`, in `watcher.py` |
+| **A pipe closes when its last writer is gone.** So a process that waits at the other end learns that `create` has failed, even if `create` was killed and could say nothing | `exec 8>` in `runtime.sh`, `told` in `watcher.py` |
+| **A process descriptor**, once open, stands for one process for good. A process number can be used again for another, even just before the descriptor is opened | `pidfd_open` |
+| **A lock is let go by the kernel** when its holder ends, however it ends, unless a child of it has a copy. So getting the lock proves that the holder is gone, but not getting it does not prove that the holder is alive | `lock`, and `flock` in `delete` |
+
+In Blood, the first of these is the one to watch: the compiler makes sure that a `linear` value is closed, but a descriptor that was inherited is no value in the program at all. It has to be closed by its number.
+
+## The system call filter
+
+[`system-call-filter`](system-call-filter/) asks the kernel to refuse a program every system call that is not on a list. An app uses only some of them. The others are ways into the kernel that it does not need, and that an attacker might.
+
+The filter is itself a small program, and the kernel runs it at every call. Its machine is tiny: it can load a number, compare it, jump forwards, and answer. So this example is a small compiler: a list of names goes in, and a list of instructions comes out.
+
+Read `setting.blood`, then `filter.blood` from `choose` to `build`, then `install` in `main.blood`.
+
+### Blocks that fit together
+
+```blood
+fn choose(compare: u16, value: u32, move yes: Vec<Instruction>, move no: Vec<Instruction>) -> Vec<Instruction> {
+```
+
+"If this holds do `yes`, else do `no`" takes two finished blocks and gives back a bigger one. `move` hands the lists over, so nothing is copied. Every block ends with an answer, so a block never runs into the next. That makes it safe to build the whole program from the inside out: `search` calls itself on each half of the list.
+
+### The same bytes as C
+
+```blood
+@repr(C) @derive(Copy, std.Eq)
+pub struct Instruction {
+    pub code: u16
+    pub if_true: u8
+    pub if_false: u8
+    pub value: u32
+}
+```
+
+`@repr(C)` lays a struct out as C does, so a `Vec<Instruction>` is exactly the list the kernel expects. Nothing has to be converted.
+
+### The address of a list
+
+The kernel wants a struct that *holds* the list's address. Blood passes lists to C, but has no way to ask for an address. The way round is a C function that answers the address it was given:
+
+```blood
+fn address_of(@ptr mut list: [filter.Instruction], byte: i32, count: u64) -> u64 = "memset"
+```
+
+Asked to set 0 bytes, `memset` changes nothing. From then on Blood does not know that the address is in use, and it may free a list after its last use. So `install` uses the list once more after the call, in `keep`, which does nothing. Here the caller holds the list as well, and the example also worked without that line. Blood's own guide recommends the habit, for the day when nobody else holds the list.
+
+### Words in a file as an enum
+
+```blood
+@std.Json(rename: "SCMP_CMP_EQ") Equal
+```
+
+The file's word becomes a value with a readable name. A word that is not in the list makes reading fail. `deny_unknown_fields: true` on a struct does the same for a field that is not listed. For a guard that is the right way round: skipping a condition would let more through than the setting says.
+
+### A number that does not fit is cut, in silence
+
+```blood
+if distance > 255 { return false }
+if one.if_true == place { one.if_true = distance.to_u8() }
+```
+
+Adding too much stops a Blood program. `to_u8` does not: it keeps the low 8 bits, and 300 becomes 44. Without the first line, a long jump landed in the wrong place, and the filter allowed what it should refuse. So look at every `to_u8`, `to_u16` and `to_u32`, and ask what happens when the number is too large.
+
+## Asking systemd
+
+`ask-systemd` starts a program in a cgroup that systemd made. systemd is another program, so this is a conversation over a socket, in a format called D-Bus. The example speaks just enough of it.
+
+**Read `dbus.blood` first.** It turns values into bytes and back, and never touches a socket. Then `make_scope` in `main.blood`, which is the one question the example is about.
+
+It works in this order:
+
+1. Start a child. It waits at a socket for one byte.
+2. Connect to systemd, and say who is calling.
+3. Ask for a *scope*: a cgroup around processes that somebody else started. The child's number is in the question, and so are the limits.
+4. The answer comes at once, and is only the name of a job. Wait until systemd says that this job has ended.
+5. Ask the kernel whether the child really is in the scope.
+6. Send the byte. Now the child becomes the program.
+
+### Bytes that may not all be there yet
+
+```blood
+pub fn take_message(mut inbox: std.bytes.Bytes) -> Option<Message> fails { Problem } {
+    if inbox.len() < FIXED_PART { return .None }
+```
+
+A socket gives bytes, not messages. Half a message may come, or two at once. So everything that arrives goes into `inbox`, and this function answers one of three things: a whole message, `.None` for "more must come first", or a failure for bytes that can never become a message.
+
+### A condition on what a function is given
+
+```blood
+fn size(n: u64) -> u32 requires n <= MOST { n.to_u32() }
+```
+
+`to_u32` [cuts a number that does not fit](#a-number-that-does-not-fit-is-cut-in-silence). `requires` stops the program first, and names the caller. It is for mistakes in our own code. A wrong number from outside is not such a mistake, so for that `take_message` uses `fail`.
+
+### Who is speaking
+
+```blood
+pub enum Speaker {
+    NotKnown
+    Address(str)
+    OnlyOne
+}
+```
+
+Every user of the machine can send a message over the system bus, also one that says "the job is done". The bus writes the sender's address into each message, and the sender cannot change it. So the example asks the bus once which address is systemd's, and takes an ended job from no other.
+
+Until the bus has answered, the address is `NotKnown`, and nobody is believed. On systemd's own socket nobody else can speak, and that is `OnlyOne`. An earlier version used an empty text for both. So it believed everybody until the address was known, and an ordinary user got in. With an enum, `match` asks what to do in each case, and none can be forgotten. Even now the last word is the kernel's: `is_inside` compares what it says about the child with the scope's folder.
+
+### Cleaning up on every way out
+
+```blood
+std.sys.Process.ignore_sigpipe()
+defer finish(move mine, pid)
+make_scope(mut options, place, pid)?
+```
+
+`defer` runs when the function is left, whether it succeeds or a `?` leaves it early. Here it closes the socket to the child. If the byte was never sent, the child sees the socket close and ends without starting the program. So no failure can leave a program running outside its limits.
+
+Blood helped with this: `mine` is a descriptor that must be used up, and the compiler refused the first version, in which a failing `fork` would have left it open.
+
 ## When Blood is upgraded
 
-The examples are the upgrade guide. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
+The examples are the upgrade guide, except `docker-recorder` and `watcher-left-behind`, which have no Blood in them. Each one pins its Blood version in `package.blood` (the `toolchain` line) and records its trials in its own `README.md`.
 
 For each example, on the new version:
 

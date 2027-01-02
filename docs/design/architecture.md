@@ -15,9 +15,9 @@ plaster             creates one container, and watches it      <- this project
 Linux kernel        does the isolating and the observing
 ```
 
-The engine calls plaster the same way it calls `runc`: it hands over a folder (the bundle) holding the unpacked image and a `config.json`, and runs commands such as `create`, `start`, `kill` and `delete`. See [decision 1](../decisions/0001-an-oci-runtime-under-docker.md).
+The engine calls plaster the same way it calls `runc`: it hands over a folder (the bundle) holding a `config.json`, which says how to run the container and where its root folder is, and runs the commands `create`, `start`, `kill` and `delete`. Docker keeps the unpacked image outside the bundle. All of this was recorded from a real engine: see [what Docker sends](../reports/2027-01-what-docker-sends.md). See [decision 1](../decisions/0001-an-oci-runtime-under-docker.md).
 
-One fact shapes the command line. Docker's engine does not call a runtime through the OCI specification alone. It calls it with `runc`'s own command-line flags. Other runtimes that plug into Docker accept the same flags, and plaster has to as well. Which flags are needed is to be confirmed in milestone 2 by recording what the engine actually sends.
+One fact shapes the command line. Docker's engine does not call a runtime through the OCI specification alone. It calls it with `runc`'s own command-line flags. Other runtimes that plug into Docker accept the same flags, and plaster has to as well. Which flags are needed has been recorded from a real engine: see [the Docker report](../reports/2027-01-what-docker-sends.md).
 
 ## The processes at run time
 
@@ -31,7 +31,7 @@ Three processes matter, and they live for different lengths of time.
 
 `create` and `start` are separate commands, so the container's first process has to pause between them. It waits on a named pipe that `start` opens, the same approach `runc` uses.
 
-The watcher has to outlive the command that launched it. The engine's helper process adopts orphaned processes, so a watcher left behind by `plaster create` stays alive under it. This is to be confirmed in milestone 3.
+The watcher has to outlive the command that launched it. The engine's helper process adopts orphaned processes, so a watcher left behind by `plaster create` stays alive under it. This was seen with a stand-in, under conditions: see [the watcher report](../reports/2027-01-a-watcher-under-docker.md).
 
 ## The parts
 
@@ -45,7 +45,7 @@ plaster is one Blood package, in a workspace, that builds one binary. Inside it,
 | `kernel` | Declares every kernel and C function plaster calls | Yes. The only part that uses FFI |
 | `launch` | The create and start sequence: namespaces, root folder, identity, then the app | Through `kernel` |
 | `cgroup` | Writes resource limits | Files only |
-| `watch` | The watcher process. It turns each path the kernel reports, which is the host's view, back into the path the app used, before any rule is matched | Through `kernel` |
+| `watch` | The watcher process. The kernel reports each path as the app's own. `watch` keeps the container's mounts open so that stays true, cuts ` (deleted)` off a path, and tells the app's opens from others'. It reads the list of mounts from the kernel (`/proc/<pid>/mountinfo`), never from `config.json`, and opens each without following links: an image could otherwise lead the watch to the host's own files | Through `kernel` |
 | `rules` | Reads the project's rules and the host's rules, and decides whether an action is covered ([decision 10](../decisions/0010-rules-live-in-the-project-and-on-the-host.md)). The files are TOML, and one that cannot be read stops the container from starting ([decision 11](../decisions/0011-the-rule-file-is-toml.md)). It also writes a host rule when plastermon sends an answer ([decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md)). Matching is pure code with no access to anything | Files only |
 | `record` | Writes what the watcher saw to a file, and exports it through OpenTelemetry | Files and network |
 | `serve` | Talks to plastermon over a local socket: the record, what is new, and questions waiting for an answer. It pushes a notice when something is new ([decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md)) | Socket only |
@@ -151,7 +151,8 @@ Nothing runs on a timer. The screen never touches the socket, so a slow or dead 
 | Transport | A Unix socket on the same machine, created for its owner only | Tried |
 | Who is connected | The kernel reports the user at the other end. plaster records who gave each answer | Reading it was tried. Refusing on it was not |
 | Direction | Both. plastermon sends requests and gets replies. plaster also sends notices that expect no reply | Tried. [Decision 12](../decisions/0012-plaster-pushes-and-plaster-writes.md) |
-| Message names | `pending.list`, `pending.answer`, `pending.changed` in the sketch | Not decided |
+| Message names | `pending.list`, `pending.answer`, `pending.changed` | Decided, and in the `protocol` package |
+| Changing a message | A field may be added. A field is never removed or renamed | Decided |
 
 The message shapes, the framing and the rule-file reader live in the shared package, so plaster and plastermon cannot drift apart.
 
@@ -200,34 +201,29 @@ Each row is a small program in [`examples/`](../../examples/README.md) that ran,
 
 ## Milestones
 
-Each milestone ends with something a person can run.
+The plan by version is in [the road map](../roadmap.md). It replaced the five milestones this section used to hold ([decision 14](../decisions/0014-road-map-by-version.md)). In short: 0.0.1 to 0.0.4 lead to 0.1.0, where Docker can call plaster; 0.2.0 is plaster observing and plastermon showing it; asking and rules come after.
 
-| Milestone | Ends with | Proves |
-|---|---|---|
-| 1. A container runs | `plaster run` starts a program in a bundle, isolated, and its behaviour matches `runc` on a checklist | Blood can do the kernel work |
-| 2. Docker can call it | `docker run --runtime=plaster hello-world` works | plaster fits where `runc` sits |
-| 3. Observe mode | A readable report of what a container did | Watching works, and which mechanism to keep |
-| 4. plastermon and rules | A person reviews what is new in plastermon, and plaster remembers and can refuse | The harness idea holds |
-| 5. Dry run | A container whose writes and network calls are simulated | The loop from the seeds is complete |
-
-Milestone 1 is written as issues. Later milestones are written when the one before them ends, because each depends on what the last one found.
+Each version ends with something a person can run.
 
 ## Open questions
 
 Answered since version 3:
 
 - `execve`'s argument list can be built in Blood. No C is needed.
-- The protocol's shape is known and has run. Only the message names are open.
+- The protocol's shape is known and has run, and its message names are decided.
 - A rule's keys and patterns are decided ([decision 13](../decisions/0013-rule-keys-and-patterns.md)).
+- The watcher survives under the engine's helper process. See [the watcher report](../reports/2027-01-a-watcher-under-docker.md).
 
 Still open:
 
-- Does the watcher survive under the engine's helper process as expected?
-- Do the two watching mechanisms behave the same on a real container, whose root folder Docker builds from layers, and on ARM?
+- When the watcher ends, the kernel allows everything. What does plaster do then: stop the container, or say the record is incomplete?
+- Where the file watch is set: the root folder's file system, every mount inside, or both, and what plaster says about volumes for an app that steps out of its mounts. See [the layers report](../reports/2027-01-watching-a-layered-root.md).
+- A rule that names a file can be avoided by giving the file another name. Rules by name stop mistakes, not an app that wants to get round them.
+- Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?
 - How a container is matched to its project's rules, and whether rules travel inside the image.
-- The names of the protocol's messages; what plastermon does when plaster goes away and comes back; more than one plastermon at once.
+- What plastermon does when plaster goes away and comes back; more than one plastermon at once.
 - Whether plaster refuses a connection to its socket from another user, or only records who it was.
 - Which TLS does plaster use to reach a remote collector?
 - How does plaster behave on ARM Linux, where Blood is less tested?

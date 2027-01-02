@@ -5,8 +5,11 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | Page | Covers |
 | --- | --- |
 | [`manifesto.md`](manifesto.md) | Why plaster exists, what it is and is not, what we believe, and the decisions still open |
+| [`roadmap.md`](roadmap.md) | The plan by version: what each version can do, what it ends with, the backlog, and the rules that go with it |
+| [`release.md`](release.md) | How a version is released: seven steps, and the owner approves each release before anything is merged into `main` |
 | [`working-agreement.md`](working-agreement.md) | Who does what, how risk is decided, and which machine does what |
 | [`orchestrator.md`](orchestrator.md) | How the Orchestrator carries out the rules: one pass, the briefs for builders and reviewers, and its first-run check |
+| [`lab.md`](lab.md) | The throwaway virtual machine: how to make it, prove it, use it, start `runc` or Docker in it, and what it cannot do |
 | [`glossary.md`](glossary.md) | The terms these docs use, each explained in one or two plain sentences |
 | [`../assets/brand/`](../assets/brand/README.md) | The logo and every file made from it: the mark, a small version for browser tabs, an app tile, an avatar and the share card, with the script that builds them |
 | [`design/system-overview.md`](design/system-overview.md) | One picture of the whole system, as a diagram in text with tables of the parts and connections. Agents read this one |
@@ -24,6 +27,13 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`reports/2026-12-rule-patterns.md`](reports/2026-12-rule-patterns.md) | Patterns in rules: one rule for a folder or an address range, how many questions that saves, and a proposal |
 | [`reports/2026-12-container-in-blood.md`](reports/2026-12-container-in-blood.md) | A whole container started and watched from Blood with no C, and what that means for milestone 1 |
 | [`reports/2026-12-first-trial-of-the-team.md`](reports/2026-12-first-trial-of-the-team.md) | What happened when the Orchestrator, builders and reviewers first worked on plaster: what worked, what Blood taught them, and what it means for planning |
+| [`reports/2027-01-what-docker-sends.md`](reports/2027-01-what-docker-sends.md) | What Docker really sends to a runtime: every command and setting, what its helper process expects, and a proposed list of tasks for 0.0.3 and 0.0.4 |
+| [`reports/2027-01-plaster-beside-runc.md`](reports/2027-01-plaster-beside-runc.md) | `plaster run` and `runc run` on the same bundles: what matches, every difference and whether it is a defect, the times, and the scripts to rerun it |
+| [`reports/2027-01-watching-a-layered-root.md`](reports/2027-01-watching-a-layered-root.md) | File watching on a root folder Docker builds from layers: where to set the watch, which path arrives, what the app sees when refused, what is missed, and how `PLASTER_RULES` reaches the runtime |
+| [`reports/2027-01-a-watcher-under-docker.md`](reports/2027-01-a-watcher-under-docker.md) | A process left behind by `create` under Docker's helper: who its parent is, how it learns of the end, what it must close, and how `delete` knows it is gone |
+| [`reports/2027-01-a-system-call-filter-from-blood.md`](reports/2027-01-a-system-call-filter-from-blood.md) | Docker's system call filter built and installed from Blood with no C library: how it compares with `runc`'s, when in `create` it goes on, and what has to be kept up to date |
+| [`reports/2027-01-a-cgroup-from-systemd.md`](reports/2027-01-a-cgroup-from-systemd.md) | Asking systemd for a container's cgroup from Blood: what `runc` sends, over which socket, what happens when it fails, and a lab machine with systemd in it |
+| [`reports/2027-01-plaster-on-arm.md`](reports/2027-01-plaster-on-arm.md) | The first run on ARM, on the owner's Mac: every check and `plaster run` pass, and how Blood was installed on a slow connection |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders

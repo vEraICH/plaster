@@ -10,7 +10,7 @@ plaster is what we call a band-aid in Thai. It is small, quick to apply, and it 
 
 This plaster is a container runtime that learns what your app needs, and asks before anything new happens. It is written in [Blood](https://blood-lang.org).
 
-> **Status: design stage.** plaster cannot start a container yet. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first lines of real code, which print a version and report what the kernel on a machine allows. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
+> **Status: design stage.** plaster can start one isolated program from a folder, and does nothing else for it yet: it does not watch, ask or work under Docker. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first real code. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
 
 ## Why
 
@@ -52,12 +52,18 @@ Over time the rules describe what the app needs. That is telemetry on day one, a
 
 ## Roadmap
 
-- [ ] **Milestone 1:** prove that Blood can make the Linux kernel calls plaster depends on.
-- [ ] A minimal OCI runtime that can start a container under Docker.
-- [ ] Observe mode: a readable report of what a container did.
-- [ ] plastermon, a separate program where a person reviews what is new and answers plaster, and rules.
+| Version | What it can do |
+|---|---|
+| 0.0.1 | plaster runs a container from a folder |
+| 0.0.2 | It works on ARM |
+| 0.0.3 | The commands Docker uses |
+| 0.0.4 | A real image starts |
+| 0.0.5 | A real image is held |
+| **0.1.0** | **Docker can call plaster** |
+| 0.2.0 | plaster observes, and plastermon shows it |
+| next | Asking and rules, then the rest |
 
-The roadmap will change as we learn what Blood can do.
+We are building 0.0.1. The full plan, and the rules that go with it, are in [the road map](docs/roadmap.md). It will change as we learn.
 
 ## Requirements
 
@@ -65,7 +71,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64 only. So far plaster has two commands, `--version` and `probe`. Install Blood once, naming the version:
+Building needs Blood 0.0.28 and Clang 16 or newer. It has been run on Linux x86-64, and once on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has three commands, `--version`, `probe` and `run`. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -80,9 +86,22 @@ blood check && blood lint && blood test
 blood build plaster.main -o ./plaster-bin
 ./plaster-bin --version
 ./plaster-bin probe
+blood build plastermon.main -o ./plastermon-bin
+./plastermon-bin --version
 ```
 
-Some tests make real kernel calls and need root. Those are tagged `root`:
+`run` starts the program in a bundle, which is a folder with a `config.json` and a root folder. It needs root and Linux 5.9 or newer. This builds a small test bundle and runs it:
+
+```sh
+sh tests/bundle/make.sh /tmp/b
+sudo ./plaster-bin run /tmp/b
+```
+
+A `config.json` that `runc spec` writes on a machine with cgroup version 2 is refused for now, because it asks for a `cgroup` namespace, which plaster cannot create yet. The sample in this repository, [`plaster/spec_samples/runc-default.json`](plaster/spec_samples/runc-default.json), asks for none, and runs.
+
+To stop the program, send a signal to plaster, or press Ctrl-C. plaster passes `TERM`, `INT`, `HUP`, `QUIT`, `USR1` and `USR2` on to the program, and waits for it to end. A program that does not catch the signal runs on, as it does under `runc`. When plaster itself is killed with `KILL`, the kernel ends the program too, with one exception: **a program that changed its user runs on**, and nothing watches it. Many servers change their user.
+
+Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:
 
 - `blood test --skip-tag root` leaves them out.
 - `blood test --tag root` runs only them.

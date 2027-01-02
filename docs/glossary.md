@@ -8,7 +8,7 @@ The last column links to the decision that defines the term or says how plaster 
 
 | Term | Meaning | See |
 | --- | --- | --- |
-| bundle | The folder a container engine hands to an OCI runtime. It holds the unpacked image and a `config.json` that says how to run it. | [Architecture](design/architecture.md) |
+| bundle | The folder a container engine hands to an OCI runtime. It holds a `config.json` that says how to run the container and where its root folder is. Docker keeps the unpacked image somewhere else and gives its full path. | [Architecture](design/architecture.md) |
 | cgroup | Short for control group: a Linux kernel feature that limits what a group of processes may use, such as memory and processor time. plaster puts each container in its own cgroup and writes the limits there. | [Architecture](design/architecture.md) |
 | collector | A program that receives telemetry and passes it on to other tools, such as Grafana. plaster sends to an OpenTelemetry collector only when a person has configured its address. | [Decision 6](decisions/0006-report-through-opentelemetry.md) |
 | container | An app running on Linux with its own view of the system, such as its own root folder and process list. It shares the host's kernel, so it is not a virtual machine. | [Container report](reports/2026-12-container-in-blood.md) |
