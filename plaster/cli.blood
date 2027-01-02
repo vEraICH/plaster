@@ -1,7 +1,7 @@
 /// Reads the command line and calls the right part of plaster.
 namespace plaster.cli
 
-const USAGE: str = "usage: plaster --version | probe | run <bundle>\nnot built yet: create | start | kill | delete | state | features, and the flags Docker gives before a command"
+const USAGE: str = "usage: plaster [--log <file>] [--log-format text|json] --version | probe | run <bundle>\nnot built yet: create | start | kill | delete | state | features, and the flags --root and --systemd-cgroup"
 
 /// Where plaster keeps what it remembers of its containers, unless `--root` names another folder.
 const DEFAULT_ROOT: str = "/run/plaster"
@@ -9,13 +9,9 @@ const DEFAULT_ROOT: str = "/run/plaster"
 /// The highest signal number Linux has.
 const LAST_SIGNAL: u8 = 64
 
-/// How lines are written to the file `--log` names.
-@derive(Copy, std.Eq)
-enum LogFormat { Text, Json }
-
 /// The flags that stand before the command, and count for every command.
 @derive(std.Eq)
-struct Globals { root: str, log: Option<str>, log_format: LogFormat, systemd_cgroup: bool }
+struct Globals { root: str, log: Option<str>, log_format: plaster.report.Format, systemd_cgroup: bool }
 
 /// The command, with its own flags. An id is any text that is not empty and does not begin with `-`:
 /// whether it is safe as the name of a folder is not checked here.
@@ -35,10 +31,6 @@ enum Command {
     NameOnly { name: str },
 }
 
-/// What a whole command line asks for.
-@derive(std.Eq)
-struct Line { globals: Globals, command: Command }
-
 /// Why a command line cannot be read. Words from it are quoted, so the text is safe to print.
 @derive(std.Eq)
 struct Wrong { reason: str }
@@ -50,19 +42,25 @@ priv enum Takes { Value, Nothing }
 /// The flags found in one place of the line, and where the first word after them is.
 priv struct Flags { found: Vec<(str, str)>, next: u64 }
 
+/// The flags of a line that gives none.
+priv fn no_globals() -> Globals { Globals { root: DEFAULT_ROOT, log: .None, log_format: .Text, systemd_cgroup: false } }
+
 /// Pure: text in, what it asks for out. What is not clear is refused and never guessed: a flag given
 /// twice, a flag after the id, and a value that begins with `-`, which may be a flag whose
-/// neighbour lost its value.
-fn parse(args: Vec<str>) -> Line fails { Wrong } {
-    let before = read_flags(args, 0, "", [("--root", .Value), ("--log", .Value), ("--log-format", .Value), ("--systemd-cgroup", .Nothing)])?
-    let globals = Globals {
-        root: value_of(before, "--root") ?? DEFAULT_ROOT,
-        log: value_of(before, "--log"),
-        log_format: log_format(value_of(before, "--log-format") ?? "text")?,
-        systemd_cgroup: value_of(before, "--systemd-cgroup").is_some(),
-    }
+/// neighbour lost its value. `globals` must be `no_globals()`. A line that is refused leaves the
+/// flags before the mistake in it, so that the mistake can go to the log file.
+fn parse(args: Vec<str>, mut globals: Globals) -> Command fails { Wrong } {
+    let before = Flags { found: [], next: 0 }
+    let flags = try read_flags(args, "", [("--root", .Value), ("--log", .Value), ("--log-format", .Value), ("--systemd-cgroup", .Nothing)], mut before)
+    globals.root = value_of(before, "--root") ?? DEFAULT_ROOT
+    globals.log = value_of(before, "--log")
+    globals.systemd_cgroup = value_of(before, "--systemd-cgroup").is_some()
+    let format = try log_format(value_of(before, "--log-format") ?? "text")
+    if format is .Ok(known) { globals.log_format = known }
+    flags?
+    let _ = format?
     let .Some(name) = args.get_cloned(before.next) else { fail Wrong { reason: "no command was given" } }
-    Line { globals, command: read_command(args, before.next + 1, name)? }
+    read_command(args, before.next + 1, name)?
 }
 
 /// Reads what follows the command `name`. Its first word is at `from`.
@@ -106,14 +104,15 @@ priv fn read_command(args: Vec<str>, from: u64, name: str) -> Command fails { Wr
             read_rest(args, from, name, [], [])?
             .Features
         },
-        "exec" | "ps" | "pause" | "resume" => .NameOnly { name: name.clone() },
+        "exec" | "ps" | "pause" | "resume" | "update" | "checkpoint" | "restore" => .NameOnly { name: name.clone() },
         _ => fail Wrong { reason: "unknown command ${quoted(name)}" },
     }
 }
 
 /// Reads the flags of `command`, and then exactly one word for each name in `wanted`.
 priv fn read_rest(args: Vec<str>, from: u64, command: str, known: Vec<(str, Takes)>, wanted: Vec<str>) -> (Flags, Vec<str>) fails { Wrong } {
-    let flags = read_flags(args, from, command, known)?
+    let flags = Flags { found: [], next: from }
+    read_flags(args, command, known, mut flags)?
     let words = args.slice(flags.next, args.len())
     for word in words {
         refuse_damaged(word)?
@@ -126,10 +125,9 @@ priv fn read_rest(args: Vec<str>, from: u64, command: str, known: Vec<(str, Take
     (flags, words)
 }
 
-/// Reads flags from `from` on, up to the first word that is not one. `command` is the command they
+/// Reads flags into `flags`, from its `next` on, up to the first word that is not one. `command` is the command they
 /// belong to, or empty for the flags before it. There, `--version` is a command and ends them.
-priv fn read_flags(args: Vec<str>, from: u64, command: str, known: Vec<(str, Takes)>) -> Flags fails { Wrong } {
-    let flags = Flags { found: [], next: from }
+priv fn read_flags(args: Vec<str>, command: str, known: Vec<(str, Takes)>, mut flags: Flags) fails { Wrong } {
     while flags.next < args.len() {
         let word = args[flags.next].clone()
         if !word.starts_with("-") || (command.is_empty() && word == "--version") { break }
@@ -157,7 +155,6 @@ priv fn read_flags(args: Vec<str>, from: u64, command: str, known: Vec<(str, Tak
         refuse_damaged(value)?
         flags.found.push((name, value))
     }
-    flags
 }
 
 /// Blood hands over a word that is not UTF-8 with U+FFFD in place of each bad byte. Such a path would
@@ -177,7 +174,7 @@ priv fn value_of(flags: Flags, wanted: str) -> Option<str> {
     .None
 }
 
-priv fn log_format(text: str) -> LogFormat fails { Wrong } {
+priv fn log_format(text: str) -> plaster.report.Format fails { Wrong } {
     match text {
         "text" => .Text,
         "json" => .Json,
@@ -200,20 +197,30 @@ priv fn quoted(text: str) -> str { std.text.escape_term_hazards(std.json.encode(
 /// would be ignored in silence.
 priv fn not_for_run(globals: Globals) -> Option<str> {
     if globals.systemd_cgroup { return .Some("--systemd-cgroup") }
-    if globals.log.is_some() { return .Some("--log") }
-    if globals.log_format != .Text { return .Some("--log-format") }
     if globals.root != DEFAULT_ROOT { return .Some("--root") }
     .None
 }
 
 /// Does what `args` asks and returns the exit status: 0 for success, 2 for a command line plaster
 /// cannot read, 125 for what is not built yet. What `run` exits with is in `plaster.launch.run`.
-pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let line = parse(args) catch { Wrong { reason } => {
-        std.sys.Stdio.eprintln("plaster: ${reason}\n${USAGE}")
-        return 2
-    } }
-    match line.command {
+/// Every failure is reported through `plaster.report`, in the log file too when `--log` was given.
+pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let globals = no_globals()
+    let command = try parse(args, mut globals)
+    let log = plaster.report.open(globals.log, globals.log_format)
+    defer plaster.report.close(log)
+    match command {
+        .Ok(known) => obey(known, globals, log)?,
+        .Err(Wrong { reason }) => {
+            plaster.report.failure(log, reason)
+            std.sys.Stdio.eprintln(USAGE)
+            2
+        },
+    }
+}
+
+priv fn obey(command: Command, globals: Globals, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    match command {
         .Version => {
             std.sys.Stdio.write_out("plaster ${plaster.VERSION}\n")?
             0
@@ -223,21 +230,21 @@ pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.
             0
         },
         .Run { bundle } => {
-            if not_for_run(line.globals) is .Some(flag) { return not_built("${flag} before run") }
-            plaster.launch.run(bundle)
+            if not_for_run(globals) is .Some(flag) { return not_built("${flag} before run", log) }
+            plaster.launch.run(bundle, log)
         },
-        .Create { .. } => not_built("create"),
-        .Start { .. } => not_built("start"),
-        .Kill { .. } => not_built("kill"),
-        .Delete { .. } => not_built("delete"),
-        .State { .. } => not_built("state"),
-        .Features => not_built("features"),
-        .NameOnly { name } => not_built(name),
+        .Create { .. } => not_built("create", log),
+        .Start { .. } => not_built("start", log),
+        .Kill { .. } => not_built("kill", log),
+        .Delete { .. } => not_built("delete", log),
+        .State { .. } => not_built("state", log),
+        .Features => not_built("features", log),
+        .NameOnly { name } => not_built(name, log),
     }
 }
 
-/// Says that `what` is not built yet, and answers the exit status for it.
-priv fn not_built(what: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("plaster: ${what} is not built yet")
+/// Reports that `what` is not built yet, and answers the exit status for it.
+priv fn not_built(what: str, log: plaster.report.Log) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    plaster.report.failure(log, "${what} is not built yet")
     125
 }

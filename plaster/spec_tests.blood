@@ -152,6 +152,8 @@ test "each setting that is not applied is named when the file asks for it, and o
         ("user", r#""umask":0"#, "process.user.umask"),
         // The program is to have no capabilities at all.
         ("process", r#""capabilities":{}"#, "process.capabilities"),
+        // The program is to be put in a class of its own.
+        ("linux", r#""intelRdt":{}"#, "linux.intelRdt"),
         // A value of the wrong type is not a reason to refuse the file, and not applied either.
         ("process", r#""terminal":"yes""#, "process.terminal"),
         ("linux", r#""maskedPaths":7"#, "linux.maskedPaths"),
@@ -181,6 +183,7 @@ test "each setting that is not applied is named when the file asks for it, and o
 }
 
 test "a setting that asks for nothing, or is in another place, is not named" {
+    for nothing in ["null", "false", "[]", "\"\""] { assert with_more("linux", "\"intelRdt\":${nothing}")?.not_applied.is_empty() }
     for name in ["terminal", "capabilities", "rlimits", "noNewPrivileges", "oomScoreAdj"] {
         assert with_more("process", "\"${name}\":null")?.not_applied.is_empty()
     }
@@ -192,8 +195,8 @@ test "a setting that asks for nothing, or is in another place, is not named" {
         }
     }
     assert with_more("root", r#""readonly":false"#)?.not_applied.is_empty()
-    // `capabilities` is the one empty object that asks for something, and only in `process`.
-    assert names(with_more("", r#""capabilities":{},"terminal":true,"x":{"process":{"terminal":true},"hooks":1}"#)?) == ["terminal", "x"]
+    // `capabilities` and `intelRdt` are the empty objects that ask for something, and only in their places.
+    assert names(with_more("", r#""capabilities":{},"intelRdt":{},"terminal":true,"x":{"process":{"terminal":true},"hooks":1}"#)?) == ["terminal", "x"]
     // `linux` may be `null`.
     assert parse(r#"{"ociVersion":"1.0.0","process":{"args":["a"],"cwd":"/","user":null},"root":{"path":"/r"},"linux":null}"#)?.not_applied.is_empty()
 }
@@ -263,6 +266,35 @@ test "at most 100 names are held, and the rest are counted" {
     let over = with_more("linux", more)?
     assert over.not_applied == full.not_applied
     assert over.more_not_applied == 2
+}
+
+test "what the specification names is named after any number of other names" {
+    let others = "\"n0\":1"
+    for i in 1..150 { others.push(",\"n${i}\":1") }
+    for setting in SPECIFIED {
+        let parts = setting.split(".")
+        let last = parts.pop()?
+        let inside = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+        let asked = "\"${last}\":true"
+        let spec = if inside == "mounts" {
+            with_more("", "${others},\"mounts\":[{\"destination\":\"/proc\",${asked}}]")?
+        } else if inside.is_empty() {
+            with_more("", "${others},${asked}")?
+        } else {
+            with_more(inside, "${others},${asked}")?
+        }
+        assert names(spec).len() == 101
+        assert names(spec)[100] == setting.replace(".", "/")
+        assert spec.more_not_applied == 50
+    }
+    // All of these together, and nothing is left out.
+    let all = with_more("", "${others},\"hooks\":[1],\"annotations\":{\"a\":\"b\"},\"process.terminal\":1,\"domainname\":\"d\"")?
+    assert names(all)[100..103].to_vec() == ["hooks", "annotations", "domainname"]
+    assert all.more_not_applied == 51
+    // Options are the file's own words, so only the first is sure of its place.
+    let options = with_more("", "${others},\"mounts\":[{\"destination\":\"/proc\",\"options\":[\"a\",\"b\",\"a\"]}]")?
+    assert names(options)[100..names(options).len()].to_vec() == ["mounts/options=a"]
+    assert options.more_not_applied == 51
 }
 
 test "every setting plaster reads is on the list, or is warned about" {

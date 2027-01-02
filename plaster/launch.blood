@@ -21,30 +21,29 @@ priv const LONGEST: u64 = 200
 priv const PASSED_ON: [i32; 6] = [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGUSR1, std.os.SIGUSR2, std.os.SIGTERM]
 
 /// Runs the program that `config.json` in the folder `bundle` names, and answers its exit status.
-/// Anything else is said on standard error, and the answer is 127 when the program is not found,
-/// 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
+/// Anything else is reported on standard error and in `log`, and the answer is 127 when the program is
+/// not found, 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
 /// signal ends the program, the answer is 128 plus the signal's number. When one of `PASSED_ON`
 /// arrives before the program has started, the answer is the same and the program never starts.
-/// Before that, everything in the file that plaster does not apply is named in warnings on standard error.
-pub fn run(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+/// Before that, everything in the file that plaster does not apply is named in warnings.
+pub fn run(bundle: str, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let spec = plaster.spec.load(bundle) catch {
-        std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),
-        plaster.spec.Error.Missing { field } => return stop(FAILED, "config.json has no ${field}"),
-        plaster.spec.Error.Malformed { reason } => return stop(FAILED, "config.json cannot be used: ${reason}"),
+        std.sys.IoError { kind, path } => return stop(log, FAILED, "cannot read ${path}: ${plaster.report.io_in_words(kind)}"),
+        plaster.spec.Error.Missing { field } => return stop(log, FAILED, "config.json has no ${field}"),
+        plaster.spec.Error.Malformed { reason } => return stop(log, FAILED, "config.json cannot be used: ${reason}"),
     }
-    if refusal(spec) is .Some(reason) { return stop(FAILED, reason) }
+    if refusal(spec) is .Some(reason) { return stop(log, FAILED, reason) }
     // Folded, because a `/` or a `/.` at the end would have the kernel look past a link. Only the last
     // part of the path counts: a link above it is fine, and so is one in `bundle`, which the file
     // does not choose.
     let root = std.path.join(bundle, std.path.normalize(spec.root.path))
     // One that cannot be looked at is left for the child, which says why.
     if (try std.sys.Fs.stat(root)) is .Ok(found) && found.kind == .Symlink {
-        return stop(FAILED, "config.json sets root.path to ${quoted(spec.root.path)}, which is a symbolic link. The root folder must be the folder itself")
+        return stop(log, FAILED, "config.json sets root.path to ${quoted(spec.root.path)}, which is a symbolic link. The root folder must be the folder itself")
     }
-    // A line that cannot be written, because standard error is closed or full, is dropped. The
-    // program still runs.
-    for line in warnings(spec) { std.sys.Stdio.eprintln(line) }
-    start(root, spec)
+    // One that cannot be written is dropped. The program still runs.
+    plaster.report.warnings(log, warnings(spec))
+    start(root, spec, log)
 }
 
 /// Pure: why plaster will not start what `spec` asks for, if it will not. Each of these would run
@@ -82,8 +81,8 @@ priv fn refusal(spec: plaster.spec.Spec) -> Option<str> {
 /// the mounts.
 priv fn warnings(spec: plaster.spec.Spec) -> Vec<str> {
     let lines: Vec<str> = []
-    for setting in spec.not_applied { lines.push("plaster: warning: config.json sets ${described(setting)}, which is not applied yet") }
-    if spec.more_not_applied > 0 { lines.push("plaster: warning: config.json sets ${spec.more_not_applied} more names, which are not applied yet") }
+    for setting in spec.not_applied { lines.push("config.json sets ${described(setting)}, which is not applied yet") }
+    if spec.more_not_applied > 0 { lines.push("config.json sets ${spec.more_not_applied} more names, which are not applied yet") }
     let places: Vec<str> = []
     let more: u64 = 0
     for place in spec.mounts {
@@ -96,7 +95,7 @@ priv fn warnings(spec: plaster.spec.Spec) -> Vec<str> {
         places.push(if place.is_empty() { "an entry with no destination" } else { shortened(place) })
     }
     if more > 0 { places.push("and ${more} more") }
-    if !places.is_empty() { lines.push("plaster: warning: config.json sets mounts, which is not applied yet for ${std.text.join(places, ", ")}") }
+    if !places.is_empty() { lines.push("config.json sets mounts, which is not applied yet for ${std.text.join(places, ", ")}") }
     lines
 }
 
@@ -176,7 +175,7 @@ priv struct Before {
 }
 
 /// Starts the program in a child process and waits for it.
-priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+priv fn start(root: str, spec: plaster.spec.Spec, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let watched = PASSED_ON.to_vec()
     watched.push(std.os.SIGCHLD)
     let doing = "read which mount namespace plaster is in"
@@ -198,30 +197,30 @@ priv fn start(root: str, spec: plaster.spec.Spec) -> u8 needs { plaster.kernel.K
         doing = "start a process"
         let child = plaster.kernel.Kernel.fork()?
         if child == 0 {
-            let code = become_the_app(root, spec, Before { mounts, number, blocked })
+            let code = in_the_child(root, spec, Before { mounts, number, blocked }, log)
             plaster.kernel.Kernel.exit(code)
             // Only a fake kernel gets here.
             return code
         }
         // If this fails plaster ends, and the kernel ends the program with it.
         doing = "wait for the program"
-        attend(child, watched)?
+        attend(child, watched, log)?
     } catch {
-        std.os.Errno { code } => stop(FAILED, "cannot ${doing}: ${error_name(std.os.Errno { code })}"),
-        std.sys.IoError { kind, path } => stop(FAILED, "cannot read ${path}: ${kind}"),
+        std.os.Errno { code } => stop(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => stop(log, FAILED, "cannot read ${path}: ${plaster.report.io_in_words(kind)}"),
     }
 }
 
 /// Waits for the program, which is the process `child`, and answers its exit status. Until it ends,
 /// every other signal of `watched` that arrives is passed on to it. All of them must be blocked.
-priv fn attend(child: i32, watched: Vec<i32>) -> u8 needs { plaster.kernel.Kernel, std.sys.Stdio } fails { std.os.Errno } {
+priv fn attend(child: i32, watched: Vec<i32>, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno } {
     loop {
         let signal = plaster.kernel.Kernel.next_signal(watched)?
         if signal != std.os.SIGCHLD {
             // The number is still the program's, also when it has just ended: the kernel gives it to
             // no other process before `ended` has said how it ended, and nothing is sent after that.
             try { plaster.kernel.Kernel.kill(child, signal)? } catch { error =>
-                std.sys.Stdio.eprintln("plaster: cannot pass the signal ${signal} on to the program: ${error_name(error)}")
+                plaster.report.failure(log, "cannot pass the signal ${signal} on to the program: ${plaster.report.in_words(error)}")
             }
             continue
         }
@@ -248,9 +247,22 @@ priv fn parent_number() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     fail std.sys.io_of(std.os.EINVAL, place)
 }
 
-/// Everything the child does. It returns only when the program was not started, and answers the
+/// Gives the child a log file of its own, and becomes the program. The path of the log file leads
+/// nowhere once the root folder is swapped, so the child opens it before that, and holds it until the
+/// program starts. Everything plaster was started with is closed first. So the log file gets a number
+/// with nothing open below it, and all that is above it can be closed at the end.
+priv fn in_the_child(root: str, spec: plaster.spec.Spec, before: Before, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if !plaster.report.is_open(log) { return become_the_app(root, spec, before, log) }
+    plaster.kernel.Kernel.close_from(3) catch { error => return stop(log, FAILED, "cannot close plaster's open files: ${plaster.report.in_words(error)}") }
+    let own = plaster.report.open_again(log)
+    let code = become_the_app(root, spec, before, own)
+    plaster.report.close(own)
+    code
+}
+
+/// Everything else the child does. It returns only when the program was not started, and answers the
 /// child's exit code.
-priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let flags: i32 = 0
     for entry in spec.namespaces { if entry.kind != .Pid { flags = flags | flag(entry.kind) } }
     let doing = "start a session for the program"
@@ -268,14 +280,14 @@ priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before) -> u8
         // nothing for a parent that has ended already, so that is looked at after it.
         doing = "have the kernel end the program when plaster ends"
         plaster.kernel.Kernel.end_with_parent()?
-        if parent_number()? != before.number { return stop(FAILED, "plaster has ended, so the program was not started") }
+        if parent_number()? != before.number { return stop(log, FAILED, "plaster has ended, so the program was not started") }
         doing = "create the namespaces"
         plaster.kernel.Kernel.unshare(flags)?
         // The kernel is asked again, because the steps below would take away the host's own root
         // folder if this were still the host's mount namespace.
         doing = "read which mount namespace the new process is in"
         if plaster.kernel.Kernel.mount_namespace()? == before.mounts {
-            return stop(FAILED, "the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted")
+            return stop(log, FAILED, "the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted")
         }
         // Before any other mount, or the changes below would reach the host.
         doing = "make the mounts private"
@@ -311,12 +323,12 @@ priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before) -> u8
         plaster.kernel.Kernel.unblock_signals(before.blocked)?
         // A descriptor left open here could be a way out of the container.
         doing = "close plaster's open files"
-        plaster.kernel.Kernel.close_from(3)?
+        plaster.kernel.Kernel.close_from(plaster.report.first_above(log))?
     } catch {
-        std.os.Errno { code } => return stop(FAILED, "cannot ${doing}: ${error_name(std.os.Errno { code })}"),
-        std.sys.IoError { kind, path } => return stop(FAILED, "cannot read ${path}: ${kind}"),
+        std.os.Errno { code } => return stop(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => return stop(log, FAILED, "cannot read ${path}: ${plaster.report.io_in_words(kind)}"),
     }
-    execute(spec.process.args, last_of_each(spec.process.env))
+    execute(spec.process.args, last_of_each(spec.process.env), log)
 }
 
 /// Pure: `env` with only the last entry for each name, in the file's order. Names that differ in
@@ -336,7 +348,7 @@ priv fn last_of_each(env: Vec<str>) -> Vec<str> {
 
 /// Tries each place the program may be, and becomes the first that runs. Like a shell, it goes on
 /// past a file it is not allowed to run, and remembers it.
-priv fn execute(args: Vec<str>, env: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Fs, std.sys.Stdio } {
+priv fn execute(args: Vec<str>, env: Vec<str>, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let refused = ""
     for place in places(args[0], env) {
         let error = match try plaster.kernel.Kernel.execve(place, args, env) {
@@ -353,12 +365,12 @@ priv fn execute(args: Vec<str>, env: Vec<str>) -> u8 needs { plaster.kernel.Kern
         } else if error.code == ENOEXEC {
             "it is not a program this machine can run"
         } else {
-            error_name(error)
+            plaster.report.in_words(error)
         }
         if refused.is_empty() { refused = "cannot run ${place}: ${reason}" }
         if error.code != std.os.EACCES { break }
     }
-    if refused.is_empty() { stop(NOT_FOUND, "program not found: ${args[0]}") } else { stop(CANNOT_RUN, refused) }
+    if refused.is_empty() { stop(log, NOT_FOUND, "program not found: ${args[0]}") } else { stop(log, CANNOT_RUN, refused) }
 }
 
 /// Pure: where to look for the program `name`, in order. A name with a `/` is a path, and the only
@@ -379,15 +391,8 @@ priv fn places(name: str, env: Vec<str>) -> Vec<str> {
     found
 }
 
-/// Says why plaster stops, and answers `code`. `reason` may hold text from the file, so what could
-/// change the terminal or start a new line is written as an escape.
-priv fn stop(code: u8, reason: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("plaster: ${std.text.escape_term_hazards(reason)}")
+/// Reports why plaster stops, and answers `code`.
+priv fn stop(log: plaster.report.Log, code: u8, reason: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    plaster.report.failure(log, reason)
     code
-}
-
-/// The error's C name, such as `EPERM`, or its number when Blood has no name for it.
-priv fn error_name(error: std.os.Errno) -> str {
-    let name = error.name()
-    if name.is_empty() { "error ${error.code}" } else { name }
 }

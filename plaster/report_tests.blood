@@ -1,0 +1,108 @@
+namespace plaster.report
+
+/// 2 January 2027, 03:04:05 UTC.
+priv const AT: std.time.Timestamp = std.time.Timestamp { ns: 1798859045000000000 }
+
+test "a line in JSON is one line, whatever the reason holds" {
+    assert line(.Json, .Error, "no", AT) == "{\"level\":\"error\",\"msg\":\"no\",\"time\":\"2027-01-02T03:04:05Z\"}\n"
+    let cases: Vec<(str, str)> = [
+        ("say \"no\"\nand \\ stop", r#"say \"no\"\\nand \\ stop"#),
+        ("\u{1b}[2K\u{0}\u{7f}\u{9b}\u{202e}\r\t", r"\\x1b[2K\\0\\x7f\\u{009b}\\u{202e}\\r\\t"),
+        ("งาน \u{fffd}", "งาน \u{fffd}"),
+        ("", ""),
+    ]
+    for (reason, shown) in cases {
+        assert line(.Json, .Warning, reason, AT) == "{\"level\":\"warning\",\"msg\":\"${shown}\",\"time\":\"2027-01-02T03:04:05Z\"}\n"
+        // Whoever reads it gets the text that is on standard error.
+        assert std.json.decode<Line>(line(.Json, .Error, reason, AT))?.msg == std.text.escape_term_hazards(reason)
+    }
+}
+
+test "a line in plain text is one line too" {
+    assert line(.Text, .Error, "say \"no\"\nand stop", AT) == "2027-01-02T03:04:05Z error: say \"no\"\\nand stop\n"
+    assert line(.Text, .Warning, "\u{1b}[2K", AT) == "2027-01-02T03:04:05Z warning: \\x1b[2K\n"
+}
+
+test "an error is the kernel's own words and then its C name" {
+    let cases: Vec<(i32, str)> = [
+        (std.os.EPERM, "operation not permitted (EPERM)"),
+        (std.os.ENOENT, "no such file or directory (ENOENT)"),
+        (std.os.EACCES, "permission denied (EACCES)"),
+        (std.os.EISDIR, "is a directory (EISDIR)"),
+        (std.os.ENOSPC, "no space left on device (ENOSPC)"),
+        // Blood has neither words nor a name for this one.
+        (4095, "error 4095"),
+    ]
+    for (code, words) in cases { assert in_words(std.os.Errno { code }) == words }
+    // A file's failure is put in the same words, for every kind Blood sorts them into.
+    for code in [std.os.ENOENT, std.os.EACCES, std.os.EPERM, std.os.EEXIST, std.os.ENOTDIR, std.os.EISDIR, std.os.ENOTEMPTY, std.os.EINVAL, std.os.ETIMEDOUT, std.os.EPIPE, std.os.EAGAIN, std.os.ENOSPC, 4095] {
+        assert io_in_words(std.sys.io_of(code, "/x").kind) == in_words(std.os.Errno { code })
+    }
+    assert io_in_words(.UnexpectedEof) == "unexpected end of file"
+}
+
+test "the log file is added to, and never rewritten" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("/l", "old\n")?
+        for reason in ["one", "two"] {
+            let log = open(.Some("/l"), .Text)
+            failure(log, reason)
+            close(log)
+        }
+        assert std.sys.Fs.read_text("/l")? == "old\n1970-01-01T00:00:00Z error: one\n1970-01-01T00:00:00Z error: two\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "plaster: one\nplaster: two\n"
+    }
+}
+
+test "a warning goes to the log file only, or to standard error when there is none" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let log = open(.Some("/l"), .Json)
+        warnings(log, ["a", "b"])
+        warnings(log, [])
+        close(log)
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Fs.read_text("/l")? == "{\"level\":\"warning\",\"msg\":\"a\",\"time\":\"1970-01-01T00:00:00Z\"}\n{\"level\":\"warning\",\"msg\":\"b\",\"time\":\"1970-01-01T00:00:00Z\"}\n"
+        let none = open(.None, .Json)
+        warnings(none, ["a", "b"])
+        close(none)
+        assert std.sys.Stdio.Capture.stderr_text()? == "plaster: warning: a\nplaster: warning: b\n"
+    }
+}
+
+test "a log file that cannot be opened is said once, and warnings do not reach the app's output" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/folder")?
+        let log = open(.Some("/folder"), .Json)
+        assert !is_open(log)
+        warnings(log, ["a"])
+        failure(log, "b")
+        close(log)
+        assert std.sys.Stdio.Capture.stderr_text()? == "plaster: cannot open the log file /folder: is a directory (EISDIR). Warnings are lost\nplaster: b\n"
+    }
+}
+
+@target(os: "linux")
+test "on a real disk: a full one is said after the reason, a link is followed, and only the owner may write" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let full = open(.Some("/dev/full"), .Json)
+        failure(full, "a")
+        close(full)
+        assert std.sys.Stdio.Capture.stderr_text()? == "plaster: a\nplaster: cannot write to the log file /dev/full: no space left on device (ENOSPC)\n"
+
+        let folder = std.r#test.TempDir.with_prefix("plaster")?.keep()
+        let path = "${folder}/l"
+        std.sys.Fs.symlink("real", path)?
+        let log = open(.Some(path), .Text)
+        failure(log, "a")
+        let again = open_again(log)
+        let above = (first_above(log), first_above(again))
+        close(again)
+        close(log)
+        // Both are above their own log file, and the second file has the higher number.
+        assert above.0 > 3 && above.1 > above.0
+        assert std.sys.Fs.read_text("${folder}/real")? == "1970-01-01T00:00:00Z error: a\n"
+        // No more than this, and less when the caller's `umask` says so.
+        assert std.sys.Fs.stat("${folder}/real")?.mode & 0o7777 & ~0o644 == 0
+        std.sys.Fs.remove_tree(folder)?
+    }
+}
