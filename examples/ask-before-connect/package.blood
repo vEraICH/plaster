@@ -2,7 +2,7 @@ Package {
     name: "askconnect"
     version: "0.1.0"
     entry: "askconnect.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["ioctl", "waitpid", "close", "ask_*"]
         common: Link { c_sources: ["shim.c"] }

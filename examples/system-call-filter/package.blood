@@ -2,7 +2,7 @@ Package {
     name: "syscallfilter"
     version: "0.1.0"
     entry: "syscallfilter.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["syscall", "prctl", "memset", "fork", "waitpid", "_exit", "execve"]
     }
