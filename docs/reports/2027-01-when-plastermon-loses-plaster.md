@@ -8,7 +8,7 @@ The sketch has one monitor and one service, and stops when either goes. What sho
 
 ## Short answer
 
-**plastermon stays open, says at once that it is not live, and finds plaster again by itself. Several can be open at once, and none of them can hold up plaster or another.**
+**plastermon stays open, says at once that it is not live, and finds plaster again by itself. Several can be open at once, and while plaster has room for them, none can hold up plaster or another.** Room has a limit, and what plaster does when it is full [is open](#when-plaster-is-full).
 
 It takes little, because of four things:
 
@@ -100,7 +100,13 @@ Two rules do this, and both are needed:
 - **No socket may block.** With sockets that wait, the monitor that never reads stopped the service for everybody.
 - **Say "something is new" once, until the monitor has asked.** And read no question while a reply still waits to be sent. Without the second rule, the service's memory grew with every question.
 
-So plaster need not hang up on a slow monitor, and need not decide how slow is too slow.
+So below the limit, plaster need not hang up on a slow monitor, and need not decide how slow is too slow.
+
+### When plaster is full
+
+**Monitors that are stuck keep everybody else out, for as long as they stay.** The reviewer stopped 16 monitors and started one more. After 13 seconds it still said `NOT LIVE. plaster is there but does not reply`, although plaster was well. It was live less than 1 ms after one of the 16 was killed. Those already connected are not held up. The one that waits is, and what it says is not the real reason.
+
+A real plaster needs a limit too. So at the limit it must either decide who has been silent for too long, or tell the new one that it is full. The example does neither. See question 6.
 
 **The question that never ends is the most that one monitor can cost.** The reviewer sent 1 MiB with no newline from each of 20 clients, and the service went from 2.4 MB to 22.8 MB. With a limit on the number of monitors there is a limit to that too. The limit also keeps the service from running out of open files: before it had one, the reviewer saw it use a whole processor, because the door woke it again and again and nobody could be let in.
 
@@ -118,6 +124,9 @@ The kernel lets go of a lock when its holder ends, also after `KILL`. So whoever
 
 - **The lock holds only while its file stays.** The reviewer removed `plaster.lock`, and a second service started. The first ran on, where no new monitor could reach it. So the folder must belong to plaster, and nothing may tidy it up.
 - **The monitor believes any socket in the folder.** The reviewer showed it one that belonged to another user, and it said `LIVE`. The real plastermon must ask the kernel who is at the other end, as plaster does.
+- **A `600` file that belongs to another user is accepted when the service runs as root.** The check looks at the permissions and not at the owner. This is the same need: the folder must belong to plaster.
+- **The refusal of a record file that others may use has no test.** Only the lock file's has one. The reviewer took the check on the record file out, and everything passed.
+- **After two changes of run, only the last one is named.** That the run before it may have an unread end is then no longer said.
 
 ## Two people, later, when plaster asks
 
@@ -187,6 +196,10 @@ The recommended answer is first.
 5. **Another run took the place of one that was not read to its end. What does plastermon do?**
    - *Recommended:* it says so, as the example does. It needs nothing new in the protocol.
    - It can also ask for the rest of the old run. That needs `run` in the question, and a plaster that answers for runs that have ended.
+6. **What does a real plaster do when it is full?** Neither was run.
+   - *Recommended:* when somebody waits, it hangs up on the one that has been silent longest, if that is longer than, say, 30 seconds. A monitor that works asks after every quiet time (question 2), so only one that is stuck is silent for so long. It loses nothing: when it goes on, it connects again and asks for what it missed. It needs no new message, but it needs a yes to question 2. If nobody has been silent for so long, the new one waits.
+   - It tells the new one that it is full, and closes the connection. That is honest, and it needs a new message. But stuck monitors still keep a person out until somebody stops them.
+   - It lets the new one wait, as the example does. Then the person is told that plaster does not reply, which is not true.
 
 ## The times on a busy machine
 
