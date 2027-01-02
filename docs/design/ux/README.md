@@ -7,6 +7,7 @@ The other pages in [`docs/design/`](../) say how plaster works. The pages here s
 | Page | What it is |
 |---|---|
 | [`morning-check.md`](morning-check.md) | The first user journey: a devops person asks whether a container did anything new last night. Six steps, and what she must see at each |
+| [`first-run.md`](first-run.md) | How plastermon treats a container plaster has not seen before: one thing to review, and five rules. Agreed as a sketch; waits for issue #165 |
 
 Pages are named `short-name.md`, like the rest of the docs. Who does what, and how work passes between the Designer and the architect, is in the [working agreement](../../working-agreement.md#the-designer-and-the-architect).
 
@@ -60,9 +61,15 @@ Decided by the owner on 2 January 2027: the Designer writes the specification an
 - **What is left behind.** When plastermon ends after painting in line, is what it showed still in the terminal's history, so that a person can select and copy it?
 - **A hard place.** The same, through a remote login, inside `tmux`, and when the window changes size.
 
+Not yet an issue:
+
+- **What "differs" means.** On a real app, across two deploys of it: how many things are new when a file counts by its own path, by its folder, or by a folder and everything under it? And the same for addresses. The answer sets where [the first run](first-run.md) draws the line.
+
 ### The direction, and what waits
 
 The owner's direction of 2 January 2027, not yet a decision page: **the terminal form follows what Claude Code is good at.** It paints in line. What happened is a feed that scrolls up into history, and what nobody has reviewed is a list that stays at the bottom. The drawing is [`assets/morning-check-in-line.pdf`](assets/morning-check-in-line.pdf). It becomes a decision, and then a design page, when issue #165 has reported.
+
+**Design is paused, by the owner, on 2 January 2027, until issue #165 has reported.** The design rests on what Blood can paint, and the owner does not want work that may be thrown away. Pieces that were next, and wait: the fuller view of one container, how the feed says plaster is not live, and one voice for the words.
 
 Ideas the owner named for later, and not on the road map: a question card like Claude Code's, for when plaster asks; setting a container's mode, manual or auto, from plastermon; and a command beside the screen that prints and ends, for scripts and agents.
 
