@@ -71,7 +71,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has four commands, `--version`, `probe`, `run` and `create`. It also reads the rest of the command line Docker uses (`start`, `kill`, `delete`, `state`, `features`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
+Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has five commands, `--version`, `probe`, `features`, `run` and `create`. It also reads the rest of the command line Docker uses (`start`, `kill`, `delete`, `state`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -86,6 +86,7 @@ blood check && blood lint && blood test
 blood build plaster.main -o ./plaster-bin
 ./plaster-bin --version
 ./plaster-bin probe
+./plaster-bin features
 blood build plastermon.main -o ./plastermon-bin
 ./plastermon-bin --version
 ```

@@ -1,0 +1,41 @@
+namespace plaster.features
+
+/// The value at `path` in the answer, as it is written there.
+priv fn at(path: Vec<str>) -> str fails { std.json.Bad, std.Malformed } {
+    let text: str = ANSWER
+    for name in path { text = std.text.from_utf8_slice(std.json.Cursor.new(text).field(name)?.raw()?)? }
+    text
+}
+
+test "the answer is one JSON object, as the JSON writer would lay it out" {
+    assert ANSWER == "${std.json.format_pretty(ANSWER)?}\n"
+}
+
+test "what plaster does not do is said, and not left out" {
+    // Left out would mean "not known". Each of these is warned about or refused when a file asks for it.
+    let no: Vec<Vec<str>> = [
+        ["cgroup", "v1"], ["cgroup", "v2"], ["cgroup", "systemd"], ["cgroup", "systemdUser"], ["cgroup", "rdma"],
+        ["seccomp", "enabled"], ["apparmor", "enabled"], ["selinux", "enabled"], ["intelRdt", "enabled"],
+        ["mountExtensions", "idmap", "enabled"], ["netDevices", "enabled"],
+    ]
+    for path in no {
+        let whole: Vec<str> = ["linux"]
+        for name in path { whole.push(name.clone()) }
+        assert at(whole)? == "false"
+    }
+    let none: Vec<Vec<str>> = [["hooks"], ["mountOptions"], ["linux", "capabilities"], ["linux", "memoryPolicy", "modes"], ["linux", "memoryPolicy", "flags"]]
+    for path in none { assert at(path)? == "[]" }
+}
+
+test "a file with the first and the last version in the answer is read" {
+    for name in ["ociVersionMin", "ociVersionMax"] {
+        let version = at([name.clone()])?
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/b")?
+            std.sys.write_text("/b/config.json", "{\"ociVersion\":${version},\"process\":{\"args\":[\"a\"],\"cwd\":\"/\"},\"root\":{\"path\":\"r\"}}")?
+            assert "\"${plaster.spec.load("/b")?.oci_version}\"" == version
+        }
+    }
+    assert at(["ociVersionMin"])? == "\"1.0.0\""
+    assert at(["ociVersionMax"])? == "\"1.3.0\""
+}

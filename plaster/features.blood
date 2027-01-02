@@ -1,0 +1,63 @@
+/// What `plaster features` answers: what plaster can do for a container, in the form the OCI runtime
+/// specification calls the "Features structure", version 1.3.0. Docker asks for it when its engine starts.
+namespace plaster.features
+
+/// The whole answer. It is the same on every machine, because it is about plaster and not about the
+/// kernel.
+///
+/// **In this form, a name that is left out means "not known", not "no".** So everything that
+/// version 1.3.0 says a runtime may support is here, with `false` or an empty list for what plaster does
+/// not do. Left out are the two lists of annotations, and what `seccomp` and `intelRdt` hold beside
+/// `enabled`, which says no to all of it. **A change that makes plaster do one of these changes it
+/// here.** A test compares `namespaces` with what `plaster.launch` creates.
+///
+/// plaster takes any `ociVersion`. These two are the first stable version and the one whose settings it
+/// knows by name.
+pub const ANSWER: str = r#"{
+  "ociVersionMin": "1.0.0",
+  "ociVersionMax": "1.3.0",
+  "hooks": [],
+  "mountOptions": [],
+  "linux": {
+    "namespaces": [
+      "ipc",
+      "mount",
+      "network",
+      "pid",
+      "uts"
+    ],
+    "capabilities": [],
+    "cgroup": {
+      "v1": false,
+      "v2": false,
+      "systemd": false,
+      "systemdUser": false,
+      "rdma": false
+    },
+    "seccomp": {
+      "enabled": false
+    },
+    "apparmor": {
+      "enabled": false
+    },
+    "selinux": {
+      "enabled": false
+    },
+    "intelRdt": {
+      "enabled": false
+    },
+    "memoryPolicy": {
+      "modes": [],
+      "flags": []
+    },
+    "mountExtensions": {
+      "idmap": {
+        "enabled": false
+      }
+    },
+    "netDevices": {
+      "enabled": false
+    }
+  }
+}
+"#
