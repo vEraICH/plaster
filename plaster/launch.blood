@@ -537,9 +537,8 @@ priv const PATIENCE: i32 = 10000
 priv const LONGEST_REASON: u64 = 4000
 
 /// Lets the first process of the container `id` go on, which `create` left waiting, and answers 0 once it
-/// has. It does not wait for the program to end. Any other answer comes with a report, as for `run`, and
-/// then the program was not started. When the process says why it could not become the program, that is
-/// the report, and its exit code the answer.
+/// has. It does not wait for the program to end. Any other answer comes with a report, as for `run`. When
+/// the process says why it could not become the program, that is the report, and its exit code the answer.
 ///
 /// The container is saved as `running` before the process is told. So a plaster killed in between leaves a
 /// process that waits and is called running, and never a program that runs and is called created.
