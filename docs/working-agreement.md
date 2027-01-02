@@ -70,6 +70,7 @@ Decided by the owner on 2 January 2027.
 - **The architect asks the Designer** for a design with an issue labelled `needs-designer`. It says what must be designed, and what limits it. The Designer lists that label at the start of every session.
 - **A pull request that changes what a person sees in plastermon** does not wait for the Designer when it builds what a design page says: its reviewer checks it against the page. It waits, with `needs-designer`, when there is no page for it or it differs from the page.
 - **The words plaster itself prints never wait.** The Designer reviews them afterwards, and asks for changes with an issue.
+- **Research a design depends on.** Decided by the owner on 2 January 2027: the Designer writes its specification and acceptance criteria, as an issue labelled `kind:research` and `needs-architect`. The architect reviews it, and sets its risk, environment and milestone. The Orchestrator marks it `ready` and assigns it, once neither `needs-architect` nor `needs-designer` is on it. The Designer keeps the list of such questions in [`docs/design/ux/README.md`](design/ux/README.md).
 - Neither gives the other a verdict. What the two cannot settle goes to the owner.
 
 ## Machines
