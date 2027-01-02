@@ -1,5 +1,5 @@
-/// Starts a bundle's program in its own namespaces, with the bundle's folder as its root, passes
-/// signals on to it, and waits for it to end.
+/// Starts a bundle's program in its own namespaces, with the bundle's folder as its root. `run` then
+/// passes signals on to it and waits for it to end. `create` leaves it waiting, and ends.
 namespace plaster.launch
 
 // What `plaster run` exits with when it is not the program's own exit status. `docker run` uses the
@@ -20,6 +20,20 @@ priv const LONGEST: u64 = 200
 /// The signals plaster passes on to the program while it waits. Each would otherwise end plaster.
 priv const PASSED_ON: [i32; 6] = [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGUSR1, std.os.SIGUSR2, std.os.SIGTERM]
 
+/// What a container's program may not do to the files it makes, whatever plaster's caller had: others
+/// than the owner cannot write in them. Docker starts plaster with 0, and `runc` sets this too.
+priv const UMASK: u32 = 0o022
+
+/// plaster has said why it stops, and `code` is what it answers.
+@derive(Copy)
+priv struct Stopped { code: u8 }
+
+/// What `config.json` asks for, and plaster will do.
+priv struct Asked { spec: plaster.spec.Spec, root: Root }
+
+/// The root folder, and which folder that was when plaster looked at it.
+priv struct Root { path: str, seen: Result<Option<std.sys.FileId>, std.sys.IoKind> }
+
 /// Runs the program that `config.json` in the folder `bundle` names, and answers its exit status.
 /// Anything else is reported on standard error and in `log`, and the answer is 127 when the program is
 /// not found, 126 when it is found and cannot be run, and 125 for every other refusal or failure. When a
@@ -27,23 +41,35 @@ priv const PASSED_ON: [i32; 6] = [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, 
 /// arrives before the program has started, the answer is the same and the program never starts.
 /// Before that, everything in the file that plaster does not apply is named in warnings.
 pub fn run(bundle: str, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let asked = ask(bundle, log) catch { Stopped { code } => return code }
+    start(asked, log)
+}
+
+/// Reads the bundle's `config.json`, refuses what plaster will not do, and warns of what it leaves out.
+/// Nothing is asked of the kernel yet.
+priv fn ask(bundle: str, log: plaster.report.Log) -> Asked needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
     let spec = plaster.spec.load(bundle) catch {
-        std.sys.IoError { kind, path } => return stop(log, FAILED, "cannot read ${path}: ${plaster.report.io_in_words(kind)}"),
-        plaster.spec.Error.Missing { field } => return stop(log, FAILED, "config.json has no ${field}"),
-        plaster.spec.Error.Malformed { reason } => return stop(log, FAILED, "config.json cannot be used: ${reason}"),
+        std.sys.IoError { kind, path } => fail stopped(log, FAILED, "cannot read ${path}: ${plaster.report.io_in_words(kind)}"),
+        plaster.spec.Error.Missing { field } => fail stopped(log, FAILED, "config.json has no ${field}"),
+        plaster.spec.Error.Malformed { reason } => fail stopped(log, FAILED, "config.json cannot be used: ${reason}"),
     }
-    if refusal(spec) is .Some(reason) { return stop(log, FAILED, reason) }
+    if refusal(spec) is .Some(reason) { fail stopped(log, FAILED, reason) }
     // Folded, because a `/` or a `/.` at the end would have the kernel look past a link. Only the last
     // part of the path counts: a link above it is fine, and so is one in `bundle`, which the file
     // does not choose.
-    let root = std.path.join(bundle, std.path.normalize(spec.root.path))
-    // One that cannot be looked at is left for the child, which says why.
-    if (try std.sys.Fs.stat(root)) is .Ok(found) && found.kind == .Symlink {
-        return stop(log, FAILED, "config.json sets root.path to ${quoted(spec.root.path)}, which is a symbolic link. The root folder must be the folder itself")
+    let path = std.path.join(bundle, std.path.normalize(spec.root.path))
+    let found = try std.sys.Fs.lstat(path)
+    if found is .Ok(at) && at.kind == .Symlink {
+        fail stopped(log, FAILED, "config.json sets root.path to ${quoted(spec.root.path)}, which is a symbolic link. The root folder must be the folder itself")
     }
     // One that cannot be written is dropped. The program still runs.
     plaster.report.warnings(log, warnings(spec))
-    start(root, spec, log)
+    let seen: Result<Option<std.sys.FileId>, std.sys.IoKind> = match found {
+        .Ok(at) => .Ok(at.file_id()),
+        // `run` leaves this for the child, which says why.
+        .Err(error) => .Err(error.kind),
+    }
+    Asked { spec, root: Root { path, seen } }
 }
 
 /// Pure: why plaster will not start what `spec` asks for, if it will not. Each of these would run
@@ -175,7 +201,7 @@ priv struct Before {
 }
 
 /// Starts the program in a child process and waits for it.
-priv fn start(root: str, spec: plaster.spec.Spec, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn start(asked: Asked, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let watched = PASSED_ON.to_vec()
     watched.push(std.os.SIGCHLD)
     let doing = "read which mount namespace plaster is in"
@@ -197,7 +223,7 @@ priv fn start(root: str, spec: plaster.spec.Spec, log: plaster.report.Log) -> u8
         doing = "start a process"
         let child = plaster.kernel.Kernel.fork()?
         if child == 0 {
-            let code = in_the_child(root, spec, Before { mounts, number, blocked }, log)
+            let code = in_the_child(asked, Before { mounts, number, blocked }, log)
             plaster.kernel.Kernel.exit(code)
             // Only a fake kernel gets here.
             return code
@@ -252,18 +278,49 @@ priv fn parent_number() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 /// program starts. Everything plaster was started with is closed first. So the log file gets a number
 /// with nothing open below it, and all that is above it can be closed at the end. It is opened from
 /// plaster, which still holds it. This `/proc` is the one `before.number` was read from.
-priv fn in_the_child(root: str, spec: plaster.spec.Spec, before: Before, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    if !plaster.report.is_open(log) { return become_the_app(root, spec, before, log) }
+priv fn in_the_child(asked: Asked, before: Before, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if !plaster.report.is_open(log) { return become_the_app(asked, before, log) }
     plaster.kernel.Kernel.close_from(3) catch { error => return stop(log, FAILED, "cannot close plaster's open files: ${plaster.report.in_words(error)}") }
     let own = plaster.report.open_held(log, before.number)
-    let code = become_the_app(root, spec, before, own)
+    let code = become_the_app(asked, before, own)
     plaster.report.close(own)
     code
 }
 
 /// Everything else the child does. It returns only when the program was not started, and answers the
 /// child's exit code.
-priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+priv fn become_the_app(asked: Asked, before: Before, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    set_up(asked, before, log) catch { Stopped { code } => return code }
+    // The kernel would drop these when they are unblocked, as it drops every signal that process 1
+    // does not catch, and the program would run on although it was told to end.
+    let doing = "take the signals that came before the program"
+    try {
+        let passed_on = before.blocked.filter { signal => signal != std.os.SIGCHLD }
+        if told_to_end(passed_on)? is .Some(signal) { return SIGNAL + signal }
+        doing = "unblock the signals plaster blocked"
+        plaster.kernel.Kernel.unblock_signals(before.blocked)?
+        // A descriptor left open here could be a way out of the container.
+        doing = "close plaster's open files"
+        plaster.kernel.Kernel.close_from(plaster.report.first_above(log))?
+    } catch { error => return stop(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(error)}") }
+    execute(asked.spec.process.args, last_of_each(asked.spec.process.env), log)
+}
+
+/// Takes those of `signals` that have arrived, up to the first that plaster's caller did not have it
+/// ignore, and answers that one. All of them must be blocked.
+priv fn told_to_end(signals: Vec<i32>) -> Option<u8> needs { plaster.kernel.Kernel } fails { std.os.Errno } {
+    while plaster.kernel.Kernel.kept_signal(signals)? is .Some(signal) {
+        if !plaster.kernel.Kernel.ignores_signal(signal)? { return .Some(signal.to_u8()) }
+    }
+    .None
+}
+
+/// Moves this process, which is plaster's child, into the container: its session, its user, its
+/// namespaces, its root folder and its working folder. Until the end of this, the kernel ends the
+/// process when plaster ends.
+priv fn set_up(asked: Asked, before: Before, log: plaster.report.Log) needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
+    let spec = asked.spec
+    let root = asked.root.path
     let flags: i32 = 0
     for entry in spec.namespaces { if entry.kind != .Pid { flags = flags | flag(entry.kind) } }
     let doing = "start a session for the program"
@@ -281,14 +338,14 @@ priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before, log: 
         // nothing for a parent that has ended already, so that is looked at after it.
         doing = "have the kernel end the program when plaster ends"
         plaster.kernel.Kernel.end_with_parent()?
-        if parent_number()? != before.number { return stop(log, FAILED, "plaster has ended, so the program was not started") }
+        if parent_number()? != before.number { fail stopped(log, FAILED, "plaster has ended, so the program was not started") }
         doing = "create the namespaces"
         plaster.kernel.Kernel.unshare(flags)?
         // The kernel is asked again, because the steps below would take away the host's own root
         // folder if this were still the host's mount namespace.
         doing = "read which mount namespace the new process is in"
         if plaster.kernel.Kernel.mount_namespace()? == before.mounts {
-            return stop(log, FAILED, "the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted")
+            fail stopped(log, FAILED, "the new process is still in the mount namespace plaster was started in. Going on would change the host's mounts, so nothing was mounted")
         }
         // Before any other mount, or the changes below would reach the host.
         doing = "make the mounts private"
@@ -298,6 +355,11 @@ priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before, log: 
         plaster.kernel.Kernel.mount(root, root, "none", plaster.kernel.MOUNT_FOLDER | plaster.kernel.MOUNT_AND_BELOW)?
         doing = "enter the root folder ${root}"
         plaster.kernel.Kernel.chdir(root)?
+        // Its name may lead elsewhere by now, and the kernel follows a link. From here on no name is
+        // used: this folder becomes the root, so it must be the one plaster looked at.
+        if asked.root.seen is .Ok(seen) && std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/cwd"))?.file_id() != seen {
+            fail stopped(log, FAILED, "another folder was put in the place of the root folder ${root} while plaster started")
+        }
         // The old root lands on top of the new one, and is then let go.
         doing = "swap the root folder"
         plaster.kernel.Kernel.pivot_root(".", ".")?
@@ -313,23 +375,236 @@ priv fn become_the_app(root: str, spec: plaster.spec.Spec, before: Before, log: 
         }
         doing = "enter process.cwd, ${spec.process.cwd}"
         plaster.kernel.Kernel.chdir(spec.process.cwd)?
-        // The kernel would drop these when they are unblocked, as it drops every signal that process 1
-        // does not catch, and the program would run on although it was told to end.
-        doing = "take the signals that came before the program"
-        let passed_on = before.blocked.filter { signal => signal != std.os.SIGCHLD }
-        while plaster.kernel.Kernel.kept_signal(passed_on)? is .Some(signal) {
-            if !plaster.kernel.Kernel.ignores_signal(signal)? { return SIGNAL + signal.to_u8() }
-        }
-        doing = "unblock the signals plaster blocked"
-        plaster.kernel.Kernel.unblock_signals(before.blocked)?
-        // A descriptor left open here could be a way out of the container.
-        doing = "close plaster's open files"
-        plaster.kernel.Kernel.close_from(plaster.report.first_above(log))?
     } catch {
-        std.os.Errno { code } => return stop(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(std.os.Errno { code })}"),
-        std.sys.IoError { kind, path } => return stop(log, FAILED, "cannot read ${path}: ${plaster.report.io_in_words(kind)}"),
+        std.os.Errno { code } => fail stopped(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => fail stopped(log, FAILED, "cannot read ${path}: ${plaster.report.io_in_words(kind)}"),
+        Stopped { code } => fail Stopped { code },
     }
+}
+
+/// What `create` is asked: the folder where containers are kept, the new one's id, its bundle, and the
+/// file that gets the number of its first process.
+pub struct Order { pub root: str, pub id: str, pub bundle: str, pub pid_file: str }
+
+/// What `create` has made so far, and takes away again when it fails.
+@derive(Copy)
+priv struct Made { child: Option<i32>, state: bool, pid_file: bool }
+
+/// Starts the first process of the container `order.id` in the bundle's namespaces and root folder, and leaves
+/// it waiting for `start`, one step before it becomes the program. Answers 0 once it waits, the
+/// container is saved as `created`, and its number is in `order.pid_file`. The process then lives on
+/// without plaster.
+///
+/// Otherwise the answer and the report are as for `run`, and nothing is left: no process, no folder and
+/// no pid file. A plaster that is ended with `KILL` cannot clean up. The kernel then ends the process,
+/// and the folder may stay, and the pid file too.
+pub fn create(order: Order, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let asked = ask(order.bundle, log) catch { Stopped { code } => return code }
+    if asked.root.seen is .Err(kind) {
+        return stop(log, FAILED, "cannot look at the root folder ${asked.root.path}: ${plaster.report.io_in_words(kind)}")
+    }
+    let made = Made { child: .None, state: false, pid_file: false }
+    make(order, asked, log, mut made) catch { Stopped { code } => {
+        take_away(order, made, log)
+        code
+    } }
+}
+
+/// Everything `create` does after it has read the bundle. Answers 0. When it fails, `made` says what
+/// there is to take away.
+priv fn make(order: Order, asked: Asked, log: plaster.report.Log, mut made: Made) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
+    let doing = "set the signal SIGCHLD back to its default"
+    try {
+        // As in `start`: with it ignored, nobody could wait for a child that failed.
+        plaster.kernel.Kernel.reset_signal(std.os.SIGCHLD)?
+        // From here on a signal to end does not end plaster half way. It is looked at once, when
+        // everything is made. `SIGPIPE` would come when the child has ended and plaster tells it
+        // something, and the failed call says the same.
+        doing = "block the signals that would end it half way"
+        let signals = PASSED_ON.to_vec()
+        signals.push(std.os.SIGPIPE)
+        let blocked = plaster.kernel.Kernel.block_signals(signals)?
+        // The next command may be run from another folder.
+        let bundle = if order.bundle.starts_with("/") { order.bundle.clone() } else { std.sys.Fs.resolve(order.bundle)? }
+        let container = plaster.state.Container { id: order.id.clone(), bundle, status: .Creating, process: .None }
+        plaster.state.add(order.root, container)?
+        made.state = true
+        let pipe = plaster.state.pipe_of(order.root, order.id)
+        doing = "make the named pipe ${pipe}"
+        plaster.kernel.Kernel.make_pipe(pipe)?
+        doing = "read which mount namespace plaster is in"
+        let mounts = plaster.kernel.Kernel.mount_namespace()?
+        let number = std.sys.Fs.read_link("/proc/self")?
+        doing = "create the process namespace"
+        plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)?
+        doing = "make a way to talk to the container's first process"
+        let (ours, theirs) = plaster.kernel.Kernel.socket_pair()?
+        doing = "start a process"
+        let child = plaster.kernel.Kernel.fork()?
+        if child == 0 {
+            let code = in_the_waiting_child(asked, Before { mounts, number, blocked }, pipe, theirs, log)
+            plaster.kernel.Kernel.exit(code)
+            // Only a fake kernel gets here.
+            return code
+        }
+        made.child = .Some(child)
+        // With this end closed here, only the child holds it, and plaster notices when the child ends.
+        doing = "close the child's end"
+        plaster.kernel.Kernel.close(theirs)?
+        // Before the child is done, so that no live process is ever unknown.
+        container.process = .Some(plaster.state.process_of(child)?)
+        plaster.state.save(order.root, container)?
+        doing = "wait for the container's first process"
+        if !plaster.kernel.Kernel.told(ours)? { fail Stopped { code: ended_early(child, log, mut made) } }
+        container.status = .Created
+        plaster.state.save(order.root, container)?
+        write_number(order.pid_file, child)?
+        made.pid_file = true
+        doing = "look for a signal"
+        if told_to_end(PASSED_ON.to_vec())? is .Some(signal) {
+            fail stopped(log, SIGNAL + signal, "plaster was told to end, by the signal ${signal}, so no container was created")
+        }
+        // Everything is written down. Only now may the child live on without plaster, and only when it
+        // has said that it does may plaster end.
+        doing = "let go of the container's first process"
+        plaster.kernel.Kernel.tell(ours)?
+        if !plaster.kernel.Kernel.told(ours)? { fail Stopped { code: ended_early(child, log, mut made) } }
+        // This waits until the child has closed its end.
+        let _ = plaster.kernel.Kernel.told(ours)?
+        0
+    } catch {
+        std.os.Errno { code } => fail stopped(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => fail stopped(log, FAILED, "cannot use ${path}: ${plaster.report.io_in_words(kind)}"),
+        Stopped { code } => fail Stopped { code },
+        error => fail stopped(log, FAILED, plaster.state.in_words(error)),
+    }
+}
+
+/// The answer for a child that ended before it waited. One that ended by itself has said why.
+priv fn ended_early(child: i32, log: plaster.report.Log, mut made: Made) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let ending = plaster.kernel.Kernel.waitpid(child) catch { error =>
+        return stop(log, FAILED, "cannot wait for the container's first process: ${plaster.report.in_words(error)}")
+    }
+    // Its number may be another process's from now on, so it must not be sent a signal.
+    made.child = .None
+    match ending {
+        .Exited { code } if code != 0 => code,
+        .Exited { .. } => stop(log, FAILED, "the container's first process ended before it waited for start"),
+        .Killed { signal } => stop(log, FAILED, "the container's first process was ended by the signal ${signal} before it waited for start"),
+    }
+}
+
+/// Writes the process's number to `path` as digits, with no line end. Whoever reads meanwhile gets the
+/// whole number or no file.
+priv fn write_number(path: str, number: i32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let draft = std.sys.AtomicFile.create(path, 0o644)?
+    std.sys.AtomicFile.write_all(draft, "${number}") catch { error => {
+        std.sys.AtomicFile.abort(move draft)
+        fail error
+    } }
+    std.sys.AtomicFile.commit(move draft)?
+}
+
+/// Takes away what `create` made. The reason it failed is reported already, and Docker reads the last
+/// failure, so what goes wrong here is only a warning. A process that cannot be ended stays known.
+priv fn take_away(order: Order, made: Made, log: plaster.report.Log) needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if made.pid_file {
+        std.sys.Fs.remove(order.pid_file) catch { std.sys.IoError { kind, .. } => plaster.report.warnings(log, ["cannot remove ${order.pid_file}: ${plaster.report.io_in_words(kind)}"]) }
+    }
+    if made.child is .Some(child) {
+        try {
+            plaster.kernel.Kernel.kill(child, std.sys.SIGKILL)?
+            let _ = plaster.kernel.Kernel.waitpid(child)?
+        } catch { error => {
+            plaster.report.warnings(log, ["cannot end the process ${child}: ${plaster.report.in_words(error)}. The container stays known"])
+            return
+        } }
+    }
+    if made.state {
+        plaster.state.remove(order.root, order.id) catch {
+            std.sys.IoError { kind, path } => plaster.report.warnings(log, ["cannot remove ${path}: ${plaster.report.io_in_words(kind)}"]),
+            error => plaster.report.warnings(log, [plaster.state.in_words(error)]),
+        }
+    }
+}
+
+/// The child of `create`: gets everything ready, waits for `start`, and becomes the program. It holds
+/// three descriptors of its own, `socket` to talk to plaster, the log file and the named pipe. Only the
+/// pipe is left while it waits, and the kernel closes that one as it becomes the program.
+priv fn in_the_waiting_child(asked: Asked, before: Before, pipe: str, socket: i32, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    plaster.kernel.Kernel.close_all_but(socket) catch { error => return stop(log, FAILED, "cannot close plaster's open files: ${plaster.report.in_words(error)}") }
+    let own = plaster.report.open_held(log, before.number)
+    let ready = try get_ready(asked, before, pipe, socket, own)
+    plaster.report.close(own)
+    // The log file is closed, so what goes wrong from here on is said on standard error only.
+    let none = plaster.report.open(.None, .Text)
+    defer plaster.report.close(none)
+    match ready {
+        .Ok(file) => wait_for_start(asked.spec, file, socket, none),
+        .Err(Stopped { code }) => code,
+    }
+}
+
+/// Everything that can go wrong before the child waits. Answers the named pipe, open.
+priv fn get_ready(asked: Asked, before: Before, pipe: str, socket: i32, log: plaster.report.Log) -> i32 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
+    // Its path leads nowhere once the root folder is swapped.
+    let file = plaster.kernel.Kernel.open_pipe(pipe) catch { error => fail stopped(log, FAILED, "cannot open the named pipe ${pipe}: ${plaster.report.in_words(error)}") }
+    set_up(asked, before, log)?
+    look_for(asked.spec.process.args[0], last_of_each(asked.spec.process.env), log)?
+    let doing = "let the program run on every processor"
+    try {
+        // What is left of plaster's caller. None of it is in `config.json`, so the program gets none.
+        plaster.kernel.Kernel.set_umask(UMASK)
+        plaster.kernel.Kernel.use_every_processor()?
+        doing = "make a session keyring for the program"
+        plaster.kernel.Kernel.new_keyring()?
+        doing = "set the signals back to their defaults"
+        plaster.kernel.Kernel.forget_signals()?
+        doing = "tell plaster that the program can start"
+        plaster.kernel.Kernel.tell(socket)?
+        // plaster now writes down that the container is created, and may still fail.
+        if !plaster.kernel.Kernel.told(socket)? { fail stopped(log, FAILED, "plaster has ended, so the program was not started") }
+        doing = "live on without plaster"
+        plaster.kernel.Kernel.outlive_parent()?
+    } catch {
+        std.os.Errno { code } => fail stopped(log, FAILED, "cannot ${doing}: ${plaster.report.in_words(std.os.Errno { code })}"),
+        Stopped { code } => fail Stopped { code },
+    }
+    file
+}
+
+/// Tells plaster that it may end, waits until something comes through the named pipe `file`, and
+/// becomes the program. It answers only when it could not, with the exit code.
+priv fn wait_for_start(spec: plaster.spec.Spec, file: i32, socket: i32, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    // The container is complete, so a plaster that was killed just now changes nothing.
+    plaster.kernel.Kernel.tell(socket) ?? ()
+    plaster.kernel.Kernel.close(socket) ?? ()
+    let started = plaster.kernel.Kernel.told(file) catch { error => return stop(log, FAILED, "cannot wait for start: ${plaster.report.in_words(error)}") }
+    // It cannot be false: this process holds the other end of the pipe as well.
+    if !started { return stop(log, FAILED, "the named pipe ended before start") }
     execute(spec.process.args, last_of_each(spec.process.env), log)
+}
+
+/// Looks in the root folder for the program `name`, as `execute` does later, without starting it. So a
+/// program that is not there is reported by `create`. What only the kernel can tell, such as a missing
+/// loader, is left for `start`.
+priv fn look_for(name: str, env: Vec<str>, log: plaster.report.Log) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
+    let refused = ""
+    for place in places(name, env) {
+        let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(place)) catch {
+            std.sys.IoError { kind: .NotFound | .NotDir, .. } => continue,
+            std.sys.IoError { kind, .. } => {
+                if refused.is_empty() { refused = "cannot run ${place}: ${plaster.report.io_in_words(kind)}" }
+                break
+            },
+        }
+        // Root may run a file when anyone may.
+        if found.kind == .File && found.mode & 0o111 != 0 { return }
+        if refused.is_empty() { refused = "cannot run ${place}: ${plaster.report.io_in_words(.Denied)}" }
+    }
+    // Docker looks for the kernel's words, and then never calls `start`.
+    if refused.is_empty() { fail stopped(log, NOT_FOUND, "program not found: ${name}: ${plaster.report.io_in_words(.NotFound)}") }
+    fail stopped(log, CANNOT_RUN, refused)
 }
 
 /// Pure: `env` with only the last entry for each name, in the file's order. Names that differ in
@@ -390,6 +665,11 @@ priv fn places(name: str, env: Vec<str>) -> Vec<str> {
         break
     }
     found
+}
+
+/// The same as `stop`, for a function that fails with it.
+priv fn stopped(log: plaster.report.Log, code: u8, reason: str) -> Stopped needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    Stopped { code: stop(log, code, reason) }
 }
 
 /// Reports why plaster stops, and answers `code`.

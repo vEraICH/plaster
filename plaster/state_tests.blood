@@ -586,3 +586,93 @@ test "text that is not plaster's own cannot change the terminal or start a line"
     }
     assert in_words(.NotThere { id: odd }) == r#"container "a\"\n\u001b[2J\u{202e}" does not exist"#
 }
+
+priv fn add_words(root: str, container: Container) -> str needs { std.sys.Fs } {
+    try { add(root, container)?; "no error" } catch { std.sys.IoError { kind, .. } => "the kernel said ${kind}", error => in_words(error) }
+}
+
+/// A file system in which another command adds the same container after this one has looked for it, and
+/// before its own file has a name.
+priv layer Racing: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        std.sys.Fs.write_os(to, std.bytes.of_str(FORMAT_1))?
+        std.sys.Fs.link_os(from, to)?
+    }
+    ..
+}
+
+test "a container is added only once, and the first one stays as it is" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = "${temp.path()}/root"
+        let new = web(.Creating, .None)
+        let no = "container \"web\" already exists"
+        provide { Racing } { assert add_words(root, new) == no }
+        assert load(root, "web")? == ended()
+        assert names("${root}/web")? == ["plaster.json"]
+        assert add_words(root, new) == no
+        assert load(root, "web")? == ended()
+        remove(root, "web")?
+        assert add_words(root, new) == "no error"
+        assert load(root, "web")? == new
+        assert names("${root}/web")? == ["plaster.json"]
+        assert rights("${root}/web/plaster.json")? == 0o600
+        // What a killed command left is in nobody's way, and another runtime's folder is refused.
+        std.sys.Fs.create_dir_mode("${root}/early", 0o700)?
+        leave_unfinished("${root}/early/plaster.json")?
+        assert add_words(root, Container { id: "early", ..ended() }) == "no error"
+        std.sys.Fs.create_dir_mode("${root}/other", 0o700)?
+        std.sys.write_text("${root}/other/state.json", "")?
+        assert add_words(root, Container { id: "other", ..ended() }).ends_with("it holds \"state.json\" and no plaster.json, so it is not plaster's")
+        for id in ["..", "a/b", ""] { assert add_words(root, Container { id: id.clone(), ..ended() }) == in_words(.BadId { id: id.clone() }) }
+    }
+}
+
+test "a container that cannot be added leaves nothing" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        provide { NoRoom } { assert add_words(temp.path(), ended()) == "the kernel said ${std.sys.IoKind.Other { code: std.os.ENOSPC }}" }
+        assert names(temp.path())?.is_empty()
+    }
+}
+
+@target(os: "linux")
+test "the named pipe is taken away with its container, and only a pipe is" {
+    provide { plaster.kernel.Kernel.Live, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        let pipe = pipe_of(root, "web")
+        assert pipe == "${root}/web/start.pipe"
+        save(root, ended())?
+        plaster.kernel.Kernel.make_pipe(pipe)?
+        assert load(root, "web")? == ended()
+        remove(root, "web")?
+        assert names(root)?.is_empty()
+        // A file with the pipe's name, and a pipe with another.
+        save(root, ended())?
+        std.sys.write_text(pipe, "")?
+        assert remove_words(root, "web").ends_with("it holds \"start.pipe\", which plaster did not make. Nothing was removed")
+        std.sys.Fs.remove(pipe)?
+        plaster.kernel.Kernel.make_pipe("${root}/web/other.pipe")?
+        assert remove_words(root, "web").ends_with("it holds \"other.pipe\", which plaster did not make. Nothing was removed")
+        assert names("${root}/web")? == ["other.pipe", "plaster.json"]
+    }
+}
+
+@target(os: "linux")
+test "what is remembered of a process is what it is known by later" {
+    provide { std.sys.Host } {
+        let number = own_number()?
+        let found = process_of(number)?
+        assert found.number == number
+        assert checked(web(.Created, .Some(found)))? == .Created
+        // Linux never gives a number this high.
+        assert (try process_of(std.i32.MAX)) is .Err(_)
+    }
+}
+
+/// `load`, for the tests of other parts. Nothing outside this part needs it yet.
+pub fn known(root: str, id: str) -> Container needs { std.sys.Fs } fails { std.sys.IoError, Error } { load(root, id)? }

@@ -13,10 +13,15 @@ pub enum Call {
     IgnoresSignal { signal: i32 },
     Kill { pid: i32, signal: i32 },
     EndWithParent,
+    OutliveParent,
     NewSession,
     LeaveGroups,
     SetGroup { gid: u32 },
     SetUser { uid: u32 },
+    ForgetSignals,
+    SetUmask { mask: u32 },
+    UseEveryProcessor,
+    NewKeyring,
     Fork,
     Execve { path: str, args: Vec<str>, env: Vec<str> },
     Waitpid { pid: i32 },
@@ -28,6 +33,13 @@ pub enum Call {
     PivotRoot { new_root: str, put_old: str },
     Chdir { path: str },
     CloseFrom { first: u32 },
+    CloseAllBut { kept: i32 },
+    Close { file: i32 },
+    MakePipe { path: str },
+    OpenPipe { path: str },
+    SocketPair,
+    Tell { file: i32 },
+    Told { file: i32 },
     Getpid,
     Geteuid,
 }
@@ -52,12 +64,14 @@ pub struct Answers {
     /// The signals plaster's caller had ignored, and had blocked.
     pub ignored: Vec<i32>,
     pub blocked: Vec<i32>,
+    /// What `told` answers, in order. After these it is true each time.
+    pub told: Vec<bool>,
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
     /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
     /// call, and works on those that set up a container: `unshare`, `mount_namespace`, `reset_signal`,
-    /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir` and `close_from`, and those for signals,
-    /// the session, groups and the user.
+    /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir`, `close_from` and `close_all_but`, those
+    /// for pipes and sockets, and those for signals, the session, groups, the user, processors and keys.
     pub refuse_at: Option<u64>,
 }
 
@@ -65,6 +79,10 @@ pub struct Answers {
 pub service Calls {
     fn made() -> Vec<Call>;
 }
+
+/// The numbers the fake gives to what it opens: the two joined descriptors, and the named pipe.
+pub const FAKE_PAIR: (i32, i32) = (20, 21)
+pub const FAKE_PIPE: i32 = 22
 
 /// A kernel that touches nothing: it records each call and gives back `answers`.
 pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
@@ -107,6 +125,19 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
     }
     fn end_with_parent() fails { std.os.Errno } {
         set_up(log, answers.refuse_at, .EndWithParent)?
+    }
+    fn outlive_parent() fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .OutliveParent)?
+    }
+    fn forget_signals() fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .ForgetSignals)?
+    }
+    fn set_umask(mask: u32) { record(log, .SetUmask { mask }) }
+    fn use_every_processor() fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .UseEveryProcessor)?
+    }
+    fn new_keyring() fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .NewKeyring)?
     }
     fn new_session() fails { std.os.Errno } {
         set_up(log, answers.refuse_at, .NewSession)?
@@ -156,6 +187,31 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
     fn close_from(first: u32) fails { std.os.Errno } {
         set_up(log, answers.refuse_at, .CloseFrom { first })?
     }
+    fn close_all_but(kept: i32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .CloseAllBut { kept })?
+    }
+    fn close(file: i32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Close { file })?
+    }
+    fn make_pipe(path: str) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .MakePipe { path: path.clone() })?
+    }
+    fn open_pipe(path: str) -> i32 fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .OpenPipe { path: path.clone() })?
+        FAKE_PIPE
+    }
+    fn socket_pair() -> (i32, i32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .SocketPair)?
+        FAKE_PAIR
+    }
+    fn tell(file: i32) fails { std.os.Errno } {
+        set_up(log, answers.refuse_at, .Tell { file })?
+    }
+    fn told(file: i32) -> bool fails { std.os.Errno } {
+        let before = made_before(log) { call => call is .Told { .. } }
+        set_up(log, answers.refuse_at, .Told { file })?
+        answers.told.get_cloned(before) ?? true
+    }
     fn getpid() -> i32 {
         record(log, .Getpid)
         1
@@ -195,7 +251,7 @@ priv fn set_up(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Optio
 
 /// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], geteuid: 0, refuse_at: .None }
+    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], told: [], geteuid: 0, refuse_at: .None }
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
@@ -266,6 +322,18 @@ test "the fake records every call in order" {
         Kernel.pivot_root(".", "old")?
         Kernel.chdir("/")?
         Kernel.close_from(3)?
+        Kernel.outlive_parent()?
+        Kernel.forget_signals()?
+        Kernel.set_umask(0o22)
+        Kernel.use_every_processor()?
+        Kernel.new_keyring()?
+        Kernel.close_all_but(4)?
+        Kernel.close(5)?
+        Kernel.make_pipe("/p")?
+        assert Kernel.open_pipe("/p")? == FAKE_PIPE
+        assert Kernel.socket_pair()? == FAKE_PAIR
+        Kernel.tell(6)?
+        assert Kernel.told(7)?
         assert Kernel.mount_namespace()? == "mnt:[1]"
         Kernel.exit(3)
         assert Calls.made() == [
@@ -294,6 +362,18 @@ test "the fake records every call in order" {
             .PivotRoot { new_root: ".", put_old: "old" },
             .Chdir { path: "/" },
             .CloseFrom { first: 3 },
+            .OutliveParent,
+            .ForgetSignals,
+            .SetUmask { mask: 0o22 },
+            .UseEveryProcessor,
+            .NewKeyring,
+            .CloseAllBut { kept: 4 },
+            .Close { file: 5 },
+            .MakePipe { path: "/p" },
+            .OpenPipe { path: "/p" },
+            .SocketPair,
+            .Tell { file: 6 },
+            .Told { file: 7 },
             .MountNamespace,
             .Exit { code: 3 },
         ]
@@ -330,6 +410,12 @@ test "the fake plays the signals it is told to" {
     }
 }
 
+test "the fake tells what it is told to, and then goes on telling" {
+    provide { Kernel.Fake(Answers { told: [true, false], ..allowing() }) } {
+        for answer in [true, false, true, true] { assert Kernel.told(3)? == answer }
+    }
+}
+
 test "a signal's bit is the one the kernel reads" {
     assert signal_set([]).words[0] == 0
     assert signal_set([1, 2, 15]).words[0] == 0x4003
@@ -339,6 +425,11 @@ test "a signal's bit is the one the kernel reads" {
 test "pivot_root has its own number on each processor" {
     assert pivot_root_number(std.os.CpuArch.X86_64) == 155
     assert pivot_root_number(std.os.CpuArch.Aarch64) == 41
+}
+
+test "keyctl has its own number on each processor" {
+    assert keyctl_number(std.os.CpuArch.X86_64) == 250
+    assert keyctl_number(std.os.CpuArch.Aarch64) == 219
 }
 
 test "a test that needs root is skipped without it, and says so" {
@@ -486,19 +577,59 @@ pub service Signals {
     fn set(number: i32, handler: u64) -> u64 fails { std.os.Errno };
     /// Makes `groups` the extra groups. This needs root.
     fn join_groups(groups: Vec<u32>) fails { std.os.Errno };
+    /// Lets this process run on the first processor only.
+    fn use_one_processor() fails { std.os.Errno };
+    /// The number of the session keyring this process has.
+    fn keyring() -> i64 fails { std.os.Errno };
+    /// Changes what a program inherits and plaster never sets, each to something unusual. This needs root.
+    fn be_unusual() fails { std.os.Errno };
     /// Does nothing for a hundredth of a second, so that a test can look again after it.
     fn rest();
 }
 
 /// The real kernel, and `Signals` with it.
-pub layer Kernel.LiveWithSignals = { Kernel.Live, Signals.ThroughLibc }
+pub layer Kernel.LiveWithSignals = { Kernel.Live, Settings, Signals.ThroughLibc }
 
-priv layer Signals.ThroughLibc: Signals needs { Libc } {
+/// More ways to call what `Libc` calls too, for settings that only a test changes.
+priv extern service Settings {
+    fn prctl(option: i32, ...a: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn call(number: i64, ...a: u64, b: u64, c: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn call_with_list(number: i64, ...a: u64, b: u64, @ptr list: [u64], d: u64) -> i64 fails { std.os.Errno } = "syscall"
+}
+
+priv layer Signals.ThroughLibc: Signals needs { Libc, Settings } {
     fn set(number: i32, handler: u64) -> u64 fails { std.os.Errno } {
         Libc.signal(number, handler)?.to_u64()
     }
     fn join_groups(groups: Vec<u32>) fails { std.os.Errno } {
         let _ = Libc.setgroups(groups.len(), .Some(groups))?
+    }
+    fn use_one_processor() fails { std.os.Errno } {
+        let first = Processors { words: [0; 128] }
+        first.words[0] = 1
+        let _ = Libc.sched_setaffinity(0, 1024, first)?
+    }
+    fn keyring() -> i64 fails { std.os.Errno } {
+        // `KEYCTL_GET_KEYRING_ID`, and the kernel's -3 for the session keyring.
+        Settings.call(keyctl_number(std.os.host_cpu()), 0, std.u64.MAX - 2, 0)?
+    }
+    fn be_unusual() fails { std.os.Errno } {
+        // `setpriority`, `ioprio_set`, `personality`, `sched_setscheduler` and `prlimit64`.
+        let numbers: [i64; 5] = match std.os.host_cpu() {
+            std.os.CpuArch.X86_64 => [141, 251, 135, 144, 302],
+            std.os.CpuArch.Aarch64 => [140, 30, 92, 119, 261],
+        }
+        let _ = Settings.call(numbers[0], 0, 0, 5)?
+        let _ = Settings.call(numbers[1], 1, 0, (2 << 13) | 7)?
+        // No random addresses.
+        let _ = Settings.call(numbers[2], 0x0040000, 0, 0)?
+        // `SCHED_BATCH`, and a priority of 0.
+        let _ = Settings.call_with_list(numbers[3], 0, 3, [0u64], 0)?
+        // The number of open files: 500, and 600 at most.
+        let _ = Settings.call_with_list(numbers[4], 0, 7, [500u64, 600], 0)?
+        // Timer slack, no huge pages, no `CAP_SYS_TIME`, `SECBIT_NO_SETUID_FIXUP`, no new privileges.
+        let changes: [(i32, u64); 5] = [(29, 77777), (41, 1), (24, 25), (28, 4), (38, 1)]
+        for (option, value) in changes { let _ = Settings.prctl(option, value, 0, 0, 0)? }
     }
     fn rest() {
         // No signal is in the list, so this only ends with its time.
@@ -708,5 +839,212 @@ test "the table C reads ends in a zero" {
         let table = c_table(["a", "b"])?
         assert table.len() == 3
         assert table[2] == 0
+    }
+}
+
+/// What `/proc/self/status` says after `name`.
+priv fn own_status(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/status")?).lines() {
+        if line.starts_with("${name}:") { return line[name.len() + 1..line.len()].trim() }
+    }
+    ""
+}
+
+/// Runs in a forked child. Each call under test takes back what the line before it did.
+priv fn forget_as_child() needs { Kernel, Signals, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let none = "0000000000000000"
+    for signal in [std.os.SIGHUP, std.os.SIGCHLD, 64] { let _ = Signals.set(signal, std.os.SIG_IGN)? }
+    let _ = Kernel.block_signals([std.os.SIGTERM, 64])?
+    assert own_status("SigIgn")? != none && own_status("SigBlk")? != none
+    Kernel.forget_signals()?
+    assert own_status("SigIgn")? == none && own_status("SigBlk")? == none
+
+    Kernel.set_umask(0)
+    assert own_status("Umask")? == "0000"
+    Kernel.set_umask(0o22)
+    assert own_status("Umask")? == "0022"
+
+    Kernel.use_every_processor()?
+    let all = own_status("Cpus_allowed_list")?
+    Signals.use_one_processor()?
+    assert own_status("Cpus_allowed_list")? == "0"
+    Kernel.use_every_processor()?
+    assert own_status("Cpus_allowed_list")? == all
+
+    let before = Signals.keyring()?
+    Kernel.new_keyring()?
+    assert Signals.keyring()? != before
+}
+
+@target(os: "linux")
+test "a process forgets its caller's signals, umask, processors and keyring" {
+    provide { Kernel.LiveWithSignals, std.sys.SystemFs } {
+        let child = Kernel.fork()?
+        if child == 0 {
+            forget_as_child()?
+            Kernel.exit(0)
+        }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+/// Runs in a forked child, which is left without `SIGPIPE`.
+priv fn talk_as_child() needs { Kernel, Signals } fails { std.os.Errno } {
+    let _ = Signals.set(std.os.SIGPIPE, std.os.SIG_IGN)?
+    let (one, other) = Kernel.socket_pair()?
+    // Each end hears the other, and not itself.
+    Kernel.tell(one)?
+    Kernel.tell(other)?
+    assert Kernel.told(one)? && Kernel.told(other)?
+    // What was told before the end closed is still heard, and then the end is.
+    Kernel.tell(other)?
+    Kernel.close(other)?
+    assert Kernel.told(one)? && !Kernel.told(one)?
+    assert try { Kernel.tell(one)? } == .Err(std.os.Errno { code: std.os.EPIPE })
+    assert try { Kernel.close(other)? } == .Err(std.os.Errno { code: std.os.EBADF })
+
+    // A child that ends closes its end too.
+    let (ours, theirs) = Kernel.socket_pair()?
+    let child = Kernel.fork()?
+    if child == 0 { Kernel.exit(0) }
+    Kernel.close(theirs)?
+    assert !Kernel.told(ours)?
+    let _ = Kernel.waitpid(child)?
+}
+
+@target(os: "linux")
+test "two joined descriptors carry a byte each way, and an end is noticed" {
+    provide { Kernel.LiveWithSignals } {
+        let child = Kernel.fork()?
+        if child == 0 {
+            talk_as_child()?
+            Kernel.exit(0)
+        }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+/// The kernel's error for a pipe that nobody has open to read. Blood has no name for it.
+pub const ENXIO: i32 = 6
+
+/// What `start` will do: opens the pipe at `path` for writing without waiting, and sends one byte.
+/// Fails with `ENXIO` when nobody waits on it.
+pub fn release(path: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let pipe = std.os.Libc.open(path, std.os.O_WRONLY | std.os.O_NONBLOCK, 0)?
+    let _ = std.os.Libc.write(pipe, [1u8])?
+    std.os.close(std.os.from_raw(pipe))?
+}
+
+@target(os: "linux")
+test "a process waits on a named pipe until a byte comes, and a dead one keeps nobody waiting" {
+    provide { Kernel.LiveWithSignals, std.os.Libc, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pipe")?
+        defer std.r#test.TempDir.close(move temp)?
+        let path = "${temp.path()}/p"
+        let nobody: Result<(), std.os.Errno> = .Err(std.os.Errno { code: ENXIO })
+        Kernel.make_pipe(path)?
+        assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600
+        assert try { Kernel.make_pipe(path)? } == .Err(std.os.Errno { code: std.os.EEXIST })
+        assert try { release(path)? } == nobody
+        for killed in [false, true] {
+            let child = Kernel.fork()?
+            if child == 0 { Kernel.exit(if Kernel.told(Kernel.open_pipe(path)?)? { 7 } else { 8 }) }
+            // The kernel names what the process waits in.
+            for _ in 0..1000 {
+                if std.sys.Fs.read_text("/proc/${child}/wchan")?.contains("pipe") { break }
+                Signals.rest()
+            }
+            assert Kernel.ended(child)? == .None
+            if killed { Kernel.kill(child, std.sys.SIGKILL)? } else { release(path)? }
+            assert Kernel.waitpid(child)? == if killed { .Killed { signal: 9 } } else { .Exited { code: 7 } }
+            assert try { release(path)? } == nobody
+        }
+        std.sys.Fs.symlink("p", "${temp.path()}/link")?
+        assert (try Kernel.open_pipe("${temp.path()}/link")) == .Err(std.os.Errno { code: std.os.ELOOP })
+    }
+}
+
+/// Runs in a forked child: closes all but one of three descriptors, for each of the three, and then
+/// becomes a program that lists those it got.
+priv fn keep_one_as_child() needs { Kernel, std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    for at in 0u64..3 {
+        Kernel.close_from(3)?
+        let files: [i32; 3] = [0; 3]
+        for i in 0u64..3 { files[i] = std.os.Libc.open("/dev/null", std.os.O_RDONLY, 0)? }
+        assert files == [3, 4, 5]
+        Kernel.close_all_but(files[at])?
+        for i in 0u64..3 { assert std.sys.Fs.exists("/proc/self/fd/${files[i]}")? == (i == at) }
+    }
+    for low in [-1i32, 0, 2] { assert try { Kernel.close_all_but(low)? } == .Err(std.os.Errno { code: std.os.EINVAL }) }
+    assert std.sys.Fs.exists("/proc/self/fd/2")?
+}
+
+@target(os: "linux")
+test "closing all but one descriptor keeps that one, and the first three" {
+    provide { Kernel.Live, std.os.Libc, std.sys.SystemFs } {
+        let child = Kernel.fork()?
+        if child == 0 {
+            keep_one_as_child()?
+            Kernel.exit(0)
+        }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+@target(os: "linux")
+test "no program gets the pipe or the joined descriptors" {
+    provide { Kernel.Live, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pipe")?
+        defer std.r#test.TempDir.close(move temp)?
+        let path = "${temp.path()}/p"
+        Kernel.make_pipe(path)?
+        let child = Kernel.fork()?
+        if child == 0 {
+            let (one, other) = Kernel.socket_pair()?
+            let pipe = Kernel.open_pipe(path)?
+            Kernel.execve("/bin/sh", ["sh", "-c", "for n in ${one} ${other} ${pipe}; do [ ! -e /proc/self/fd/$$n ] || exit 1; done"], ["PATH=/usr/bin:/bin"])?
+        }
+        assert Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}
+
+/// Runs in a forked child: starts a child of its own, which asks to end with its parent and may take
+/// that back, and ends before it. The child writes the file `mark` if it is still there half a second later.
+priv fn leave_as_child(outlive: bool, mark: str) needs { Kernel, Signals, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let (ours, theirs) = Kernel.socket_pair()?
+    let child = Kernel.fork()?
+    if child == 0 {
+        Kernel.end_with_parent()?
+        if outlive { Kernel.outlive_parent()? }
+        Kernel.tell(theirs)?
+        Kernel.close(ours)?
+        // False as soon as the parent is gone. The kernel closes its files before it ends this process.
+        let _ = Kernel.told(theirs)?
+        for _ in 0..50 { Signals.rest() }
+        std.sys.write_text(mark, "lived on")?
+        Kernel.exit(0)
+    }
+    assert Kernel.told(ours)?
+}
+
+@target(os: "linux")
+test "a process that takes it back lives on when its parent ends" {
+    provide { Kernel.LiveWithSignals, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("outlive")?
+        defer std.r#test.TempDir.close(move temp)?
+        for outlive in [false, true] {
+            let mark = "${temp.path()}/${outlive}"
+            let child = Kernel.fork()?
+            if child == 0 {
+                leave_as_child(outlive, mark)?
+                Kernel.exit(0)
+            }
+            assert Kernel.waitpid(child)? == .Exited { code: 0 }
+            for _ in 0..200 {
+                if std.sys.Fs.exists(mark)? { break }
+                Signals.rest()
+            }
+            assert std.sys.Fs.exists(mark)? == outlive
+        }
     }
 }

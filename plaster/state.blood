@@ -6,6 +6,9 @@ namespace plaster.state
 /// The file plaster keeps in a container's folder. A folder without it is not plaster's.
 priv const FILE_NAME: str = "plaster.json"
 
+/// The named pipe beside it, on which the container's first process waits for `start`.
+priv const PIPE_NAME: str = "start.pipe"
+
 /// The format this plaster writes, and the only one it reads. **A change that an older plaster must
 /// not miss gets a new number.** A field that it may miss does not: names it does not know are skipped.
 priv const FORMAT: u64 = 1
@@ -58,6 +61,8 @@ pub enum Status { Creating, Created, Running, Stopped }
 pub enum Error {
     /// The id could name a path, or nothing at all.
     BadId { id: str },
+    /// plaster has a container with this id already.
+    AlreadyThere { id: str },
     /// plaster has no container with this id.
     NotThere { id: str },
     /// Something is at `path`, and plaster does not trust it or cannot read it. It is never taken for
@@ -87,7 +92,26 @@ priv struct Seen {
 /// Writes down `container` in place of what was known of it. The folder is made when it is not there,
 /// and `root` too. Whoever reads meanwhile gets the old file or the new one, never a part. A folder
 /// with the same name that is not plaster's is refused.
-priv fn save(root: str, container: Container) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+pub fn save(root: str, container: Container) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    put(root, container, false)?
+}
+
+/// The same for a container that is not known yet. One that is known is left as it is, also when two
+/// commands add the same id at the same moment: one of them gets `AlreadyThere`.
+pub fn add(root: str, container: Container) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    put(root, container, true)?
+}
+
+/// The named pipe of the container `id`. Nothing makes it here. `remove` takes it away.
+pub fn pipe_of(root: str, id: str) -> str { std.path.join(std.path.join(root, id), PIPE_NAME) }
+
+/// What to remember of the process `number`, which must be there.
+pub fn process_of(number: i32) -> Process needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(now) = seen(number)? else { fail std.sys.io_of(std.os.ESRCH, "/proc/${number}/stat") }
+    Process { number, started: now.started, boot_id: boot_id()? }
+}
+
+priv fn put(root: str, container: Container, new: bool) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     check_id(container.id)?
     let folder = std.path.join(root, container.id)
     let file = std.path.join(folder, FILE_NAME)
@@ -109,7 +133,8 @@ priv fn save(root: str, container: Container) needs { std.sys.Fs } fails { std.s
             fail unusable(folder, "it holds ${quoted(name)} and no ${FILE_NAME}, so it is not plaster's")
         }
     }
-    write(file, text) catch {
+    write(file, text, new) catch {
+        std.sys.IoError { kind: .Exists, .. } if new => fail .AlreadyThere { id: container.id.clone() },
         error => {
             // An empty folder that stays behind does no harm, so only the first failure is told.
             if made { std.sys.Fs.remove(folder) catch { std.sys.IoError { .. } => fail error } }
@@ -146,9 +171,9 @@ priv fn list(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// Forgets the container `id`, and takes its folder away. It does not ask whether the container still
-/// runs. Only files that this part made are removed: when the folder holds anything else, nothing is.
+/// runs. Only files that plaster made are removed: when the folder holds anything else, nothing is.
 /// What is put there while this works stays, and then so does the folder.
-priv fn remove(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+pub fn remove(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     let folder = find(root, id)?
     if foreign(folder)? is .Some(name) {
         fail unusable(folder, "it holds ${quoted(name)}, which plaster did not make. Nothing was removed")
@@ -165,9 +190,10 @@ priv fn remove(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError,
 
 /// Pure: the error as a person reads it. Text that is not plaster's own is in quotes or escaped.
 /// Docker looks for the words `does not exist`.
-priv fn in_words(error: Error) -> str {
+pub fn in_words(error: Error) -> str {
     match error {
         .BadId { id } => "${quoted(id)} cannot be a container's id. It may have letters, digits, `_`, `-`, `.` and `+`, and at most ${LONGEST_ID} of them",
+        .AlreadyThere { id } => "container ${quoted(id)} already exists",
         .NotThere { id } => "container ${quoted(id)} does not exist",
         .Unusable { path, reason } => "${quoted(path)} cannot be used: ${std.text.escape_term_hazards(reason)}",
     }
@@ -240,23 +266,35 @@ priv fn foreign(folder: str) -> Option<str> needs { std.sys.Fs } fails { std.sys
     if found.invalid.is_empty() { .None } else { .Some("a name that is not text") }
 }
 
-/// Whether this part makes files with this name.
+/// Whether plaster makes files with this name. A named pipe is of no kind that Blood has a name for.
 priv fn is_own(entry: std.sys.DirEntry) -> bool {
-    entry.kind == .File && (entry.name == FILE_NAME || entry.name.starts_with(UNFINISHED))
+    match entry.kind {
+        .File => entry.name == FILE_NAME || entry.name.starts_with(UNFINISHED),
+        .Other => entry.name == PIPE_NAME,
+        _ => false,
+    }
 }
 
 /// Puts `text` in `file`: first in a new file beside it, which goes to the disk and then takes its name.
 /// When this fails, the new file is removed and the old one is as it was. Only when the disk fails after
-/// the new name is given does the new one stay.
-priv fn write(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let new = std.sys.AtomicFile.create(file, OWNER_FILE)?
-    std.sys.AtomicFile.write_all(new, text) catch {
+/// the new name is given does the new one stay. With `new`, a file that is there already is left as it is,
+/// and this fails with `Exists`.
+priv fn write(file: str, text: str, new: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let draft = std.sys.AtomicFile.create(file, OWNER_FILE)?
+    std.sys.AtomicFile.write_all(draft, text) catch {
         error => {
-            std.sys.AtomicFile.abort(move new)
+            std.sys.AtomicFile.abort(move draft)
             fail error
         },
     }
-    std.sys.AtomicFile.commit_durable(move new, .Stable)?
+    if new {
+        // A second name for the same file. Unlike a new name, it never takes the place of another file.
+        let linked = try std.sys.Fs.link_os(std.sys.AtomicFile.temp_path(draft), std.path.OsPath.from_str(file))
+        std.sys.AtomicFile.abort(move draft)
+        linked?
+        return
+    }
+    std.sys.AtomicFile.commit_durable(move draft, .Stable)?
 }
 
 /// Pure: the bytes of a `plaster.json` in, the container out. `id` is the name of its folder, and `path`

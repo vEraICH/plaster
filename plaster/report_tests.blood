@@ -106,3 +106,9 @@ test "on a real disk: a full one is said after the reason, a link is followed, a
         std.sys.Fs.remove_tree(folder)?
     }
 }
+
+/// The number of the log file's descriptor, for the tests of other parts. It must be open.
+pub fn number_of(log: Log) -> i32 {
+    assert log.file.is_some()
+    if log.file is .Some(fd) { fd.borrow().raw_fd() } else { -1 }
+}
