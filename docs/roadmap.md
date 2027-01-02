@@ -26,6 +26,12 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 3. A remote plastermon, the local web page, and an AI agent as a surface.
 4. A dry run: a container whose writes and network calls are simulated.
 
+Ideas the owner named on 2 January 2027, kept here so they are not lost. They have no version and no order:
+
+- A question card in plastermon, like Claude Code's, for when plaster asks. It belongs with asking and rules.
+- Setting a container's mode, manual or auto, from plastermon. It belongs with asking and rules too.
+- A command beside the screen that prints and ends, for scripts and agents.
+
 ## The rules that go with it
 
 - **0.1.0 is the first version that "works".** The owner's test: Docker can call it. If Docker cannot, nobody can use it.
