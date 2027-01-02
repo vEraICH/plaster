@@ -25,7 +25,7 @@ pub fn send(root: str, id: str, number: u8, all: bool, log: plaster.report.Log) 
         let container = plaster.state.load(root, id)?
         let .Some(process) = container.process else { return stop(log, unfinished(id)) }
         // Before anything is believed that `/proc` says, also that the container is gone.
-        if !shows_own_numbers()? {
+        if !plaster.state.proc_is_own()? {
             return stop(log, "/proc does not show the process namespace that plaster is in, so the process of the container ${quoted(id)} cannot be told from others. No signal was sent")
         }
         let opened = try plaster.kernel.Kernel.open_process(process.number)
@@ -79,18 +79,6 @@ pub fn send(root: str, id: str, number: u8, all: bool, log: plaster.report.Log) 
         std.sys.IoError { kind, path } => stop(log, "cannot use ${path}: ${plaster.report.io_in_words(kind)}"),
         error => stop(log, plaster.state.in_words(error)),
     }
-}
-
-/// Whether `/proc` shows the process namespace that plaster itself is in. The kernel finds a number in that one,
-/// and with the `/proc` of another the same number is another process there. The line `NSpid` has this process's
-/// number in the namespace of that `/proc`, and then in each one further in, up to its own. So one number alone
-/// means that the two are the same. This is so inside another container too, when that has a `/proc` of its own.
-priv fn shows_own_numbers() -> bool needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.sys.IoError } {
-    let own = "${plaster.kernel.Kernel.getpid()}"
-    for line in std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/status")?).lines() {
-        if line.starts_with("NSpid:") { return line["NSpid:".len()..line.len()].trim() == own }
-    }
-    false
 }
 
 priv fn close_opened(opened: Result<i32, std.os.Errno>) needs { plaster.kernel.Kernel } {

@@ -141,6 +141,21 @@ pub fn process_of(number: i32) -> Process needs { std.sys.Fs } fails { std.sys.I
     Process { number, started: now.started, boot_id: boot_id()? }
 }
 
+/// Whether `/proc` shows the process namespace that plaster itself is in. The kernel finds a process by its number
+/// in that one. With the `/proc` of another, the same number is another process there, and nothing that is read
+/// here about a process can be trusted. Nothing in this part asks for it yet: whoever needs it calls it first.
+///
+/// The line `NSpid` has plaster's number in the namespace of that `/proc`, and then in each one further in, up to
+/// plaster's own. So one number alone means that the two are the same. This is so inside another container too, when
+/// that has a `/proc` of its own. It fails when `/proc` does not show plaster at all.
+pub fn proc_is_own() -> bool needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.sys.IoError } {
+    let own = "${plaster.kernel.Kernel.getpid()}"
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/status")?).lines() {
+        if line.starts_with("NSpid:") { return line["NSpid:".len()..line.len()].trim() == own }
+    }
+    false
+}
+
 priv fn put(root: str, container: Container, new: bool) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     check_id(container.id)?
     let folder = std.path.join(root, container.id)
