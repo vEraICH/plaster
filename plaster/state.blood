@@ -38,11 +38,14 @@ pub struct Container {
 }
 
 /// A process, in a way that no later process with the same number can be taken for it.
-@derive(Copy, std.Eq, std.Show, std.Json)
+@derive(std.Eq, std.Show, std.Json)
 pub struct Process {
     pub number: i32,
     /// When it started, as the kernel counts it: in ticks since the machine started.
     pub started: u64,
+    /// The name the kernel gave to that run of the machine, as `boot_id` answers it. After a restart the
+    /// numbers and the ticks begin again, and this differs.
+    pub boot_id: str,
 }
 
 /// The names the OCI runtime specification gives.
@@ -144,13 +147,15 @@ priv fn list(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError
 
 /// Forgets the container `id`, and takes its folder away. It does not ask whether the container still
 /// runs. Only files that this part made are removed: when the folder holds anything else, nothing is.
+/// What is put there while this works stays, and then so does the folder.
 priv fn remove(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     let folder = find(root, id)?
     if foreign(folder)? is .Some(name) {
         fail unusable(folder, "it holds ${quoted(name)}, which plaster did not make. Nothing was removed")
     }
     for entry in std.sys.Fs.list(folder)? {
-        if entry.name != FILE_NAME { std.sys.Fs.remove(std.path.join(folder, entry.name))? }
+        // Looked at again: this may be something that was put there since.
+        if entry.name != FILE_NAME && is_own(entry) { std.sys.Fs.remove(std.path.join(folder, entry.name))? }
     }
     // Last of the files, so that a container half removed is still a container.
     std.sys.Fs.remove(std.path.join(folder, FILE_NAME))?
@@ -231,10 +236,13 @@ priv fn check_rights(folder: str) needs { std.sys.Fs } fails { std.sys.IoError, 
 /// The name of something in `folder` that this part did not make, if there is any.
 priv fn foreign(folder: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let found = std.sys.Fs.list_lossless(folder)?
-    for entry in found.entries {
-        if entry.kind != .File || !(entry.name == FILE_NAME || entry.name.starts_with(UNFINISHED)) { return .Some(entry.name.clone()) }
-    }
+    for entry in found.entries { if !is_own(entry) { return .Some(entry.name.clone()) } }
     if found.invalid.is_empty() { .None } else { .Some("a name that is not text") }
+}
+
+/// Whether this part makes files with this name.
+priv fn is_own(entry: std.sys.DirEntry) -> bool {
+    entry.kind == .File && (entry.name == FILE_NAME || entry.name.starts_with(UNFINISHED))
 }
 
 /// Puts `text` in `file`: first in a new file beside it, which goes to the disk and then takes its name.
@@ -262,7 +270,10 @@ priv fn parse(bytes: [u8], id: str, path: str) -> Container fails { Error } {
     if container.id != id { fail unusable(path, "it is about the container ${quoted(container.id)}") }
     if !container.bundle.starts_with("/") { fail unusable(path, "its bundle is ${quoted(container.bundle)}, which is not a full path") }
     match container.process {
-        .Some(process) => if process.number <= 0 { fail unusable(path, "its process has the number ${process.number}") },
+        .Some(process) => {
+            if process.number <= 0 { fail unusable(path, "its process has the number ${process.number}") }
+            if !is_boot_id(process.boot_id) { fail unusable(path, "its boot_id is ${quoted(process.boot_id)}, which the kernel never gives") }
+        },
         .None => if container.status != .Creating { fail unusable(path, "it has no process, and its status is not creating") },
     }
     container
@@ -274,8 +285,31 @@ priv fn unusable(path: str, reason: str) -> Error { .Unusable { path: path.clone
 /// it may have no process yet, and then there is nothing to ask.
 priv fn checked(container: Container) -> Status needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(process) = container.process else { return container.status }
+    // The machine was started again, and nothing lives through that.
+    if process.boot_id != boot_id()? { return .Stopped }
     let .Some(now) = seen(process.number)? else { return .Stopped }
     if now.ended || now.started != process.started { .Stopped } else { container.status }
+}
+
+/// The name of this run of the machine. The kernel makes a new one at each start. It fails when that
+/// cannot be read, because then nobody can tell whether a process is the one it was.
+priv fn boot_id() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let place = "/proc/sys/kernel/random/boot_id"
+    let id = std.text.from_utf8_lossy(std.sys.Fs.read(place)?).trim()
+    if !is_boot_id(id) { fail std.sys.io_of(std.os.EINVAL, place) }
+    id
+}
+
+/// Whether `text` is written as the kernel writes its `boot_id`: 32 digits of 0 to 9 and a to f, in
+/// groups of 8, 4, 4, 4 and 12 with a `-` between them.
+priv fn is_boot_id(text: str) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let fits = if i == 8 || i == 13 || i == 18 || i == 23 { b == '-' } else { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+        if !fits { return false }
+    }
+    true
 }
 
 /// What the kernel tells about the process `number`, or nothing when there is none.

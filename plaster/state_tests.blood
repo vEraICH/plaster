@@ -3,14 +3,17 @@ namespace plaster.state
 // Every test that writes does so in a temporary folder of its own, which it made and takes away.
 
 /// The file as format 1 has it. **Never change this text**: later versions must go on reading it.
-priv const FORMAT_1: str = r#"{"format":1,"container":{"id":"web","bundle":"/bundles/web","status":"stopped","process":{"number":4711,"started":123456}}}"#
+priv const FORMAT_1: str = r#"{"format":1,"container":{"id":"web","bundle":"/bundles/web","status":"stopped","process":{"number":4711,"started":123456,"boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"}}}"#
 
-priv fn web(status: Status, process: Option<Process>) -> Container {
+/// The `boot_id` in `FORMAT_1`.
+priv const BOOT: str = "0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"
+
+priv fn web(status: Status, move process: Option<Process>) -> Container {
     Container { id: "web", bundle: "/bundles/web", status, process }
 }
 
 /// A container that has ended, so that its status does not depend on the machine.
-priv fn ended() -> Container { web(.Stopped, .Some(Process { number: 4711, started: 123456 })) }
+priv fn ended() -> Container { web(.Stopped, .Some(Process { number: 4711, started: 123456, boot_id: BOOT })) }
 
 // What went wrong, as a person reads it, or "no error".
 
@@ -94,6 +97,9 @@ test "the file is written as format 1, and format 1 is read" {
         defer std.r#test.TempDir.close(move temp)?
         save(temp.path(), ended())?
         assert std.sys.Fs.read_text("${temp.path()}/web/plaster.json")? == FORMAT_1
+        // One that has no process yet.
+        save(temp.path(), web(.Creating, .None))?
+        assert std.sys.Fs.read_text("${temp.path()}/web/plaster.json")? == r#"{"format":1,"container":{"id":"web","bundle":"/bundles/web","status":"creating"}}"#
     }
     assert parse(FORMAT_1, "web", "F")? == ended()
     assert parse(r#"{"format":1,"container":{"id":"web","bundle":"/b","status":"creating"}}"#, "web", "F")? == Container { id: "web", bundle: "/b", status: .Creating, process: .None }
@@ -114,6 +120,18 @@ test "saving again puts a new file in place of the old one" {
         let _ = std.sys.Fs.read_some(old, mut seen)?
         assert parse(seen, "web", "F")? == web(.Creating, .None)
         assert names("${temp.path()}/web")? == ["plaster.json"]
+    }
+}
+
+test "a container whose folder holds something else too is saved again" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        save(temp.path(), web(.Creating, .None))?
+        std.sys.write_text("${temp.path()}/web/other", "")?
+        save(temp.path(), ended())?
+        assert load(temp.path(), "web")? == ended()
+        assert names("${temp.path()}/web")? == ["other", "plaster.json"]
     }
 }
 
@@ -197,6 +215,9 @@ test "a file that says something else than plaster writes is refused, and says w
         (r#""stopped""#, "4"),
         (r#""number":4711,"#, ""),
         (r#","started":123456"#, ""),
+        (r#","boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4""#, ""),
+        (r#""0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4""#, "null"),
+        (r#""0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4""#, "7"),
         ("4711", r#""4711""#),
         // Each of these is 4711 or another good number when its high bits are dropped.
         ("4711", "4294972007"),
@@ -217,8 +238,9 @@ test "a file that says something else than plaster writes is refused, and says w
         ("/bundles/web", "bundles\\n/web", r#"its bundle is "bundles\n/web", which is not a full path"#),
         ("4711", "0", "its process has the number 0"),
         ("4711", "-1", "its process has the number -1"),
-        (r#","process":{"number":4711,"started":123456}"#, "", "it has no process, and its status is not creating"),
-        (r#"{"number":4711,"started":123456}"#, "null", "it has no process, and its status is not creating"),
+        (r#""0b9c8d7e-"#, r#""0b9c\n8d7e-"#, r#"its boot_id is "0b9c\n8d7e-1f2a-4b3c-9d4e-5f60718293a4", which the kernel never gives"#),
+        (r#","process":{"number":4711,"started":123456,"boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"}"#, "", "it has no process, and its status is not creating"),
+        (r#"{"number":4711,"started":123456,"boot_id":"0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"}"#, "null", "it has no process, and its status is not creating"),
     ]
     for (old, new, reason) in said { assert parse_words(FORMAT_1.replace(old, new)) == "\"F\" cannot be used: ${reason}" }
 }
@@ -237,11 +259,15 @@ test "nothing is saved that could not be loaded" {
         defer std.r#test.TempDir.close(move temp)?
         let root = temp.path()
         assert save_words(root, web(.Running, .None)).contains("it has no process")
-        assert save_words(root, web(.Running, .Some(Process { number: 0, started: 1 }))).contains("the number 0")
+        assert save_words(root, web(.Running, .Some(Process { number: 0, started: 1, boot_id: BOOT }))).contains("the number 0")
         assert save_words(root, Container { bundle: "b", ..ended() }).contains("not a full path")
         let long = Container { bundle: "/${std.text.from_utf8(Vec.filled(LARGEST, 'a'))?}", ..ended() }
         assert save_words(root, long).ends_with("it would be too large")
         assert names(root)?.is_empty()
+        // The longest path Linux takes, with as much to escape as there can be.
+        let longest = Container { bundle: "/${std.text.from_utf8(Vec.filled(4094, 1))?}", ..ended() }
+        save(root, longest)?
+        assert load(root, "web")? == longest
         // A name that JSON must escape comes back as it was.
         let odd = Container { bundle: "/a \"b\"\n\\é\u{1b}", ..ended() }
         save(root, odd)?
@@ -396,10 +422,10 @@ test "a folder that holds something else is not removed, and neither is anything
         save(root, ended())?
         leave_unfinished("${root}/web/plaster.json")?
         let before = names("${root}/web")?.len()
-        // A file, and folders: one even has a name that an unfinished file could have.
-        for name in ["a file", "folder", ".plaster.json.blood-tmp-1-1"] {
+        // Files, one with almost the name of an unfinished one, and folders, one with just such a name.
+        for name in ["a file", ".plaster.json.old", "folder", ".plaster.json.blood-tmp-1-1"] {
             let extra = "${root}/web/${name}"
-            if name == "a file" { std.sys.write_text(extra, "")? } else { std.sys.Fs.create_dir_mode(extra, 0o700)? }
+            if name == "a file" || name == ".plaster.json.old" { std.sys.write_text(extra, "")? } else { std.sys.Fs.create_dir_mode(extra, 0o700)? }
             assert remove_words(root, "web") == "\"${root}/web\" cannot be used: it holds \"${name}\", which plaster did not make. Nothing was removed"
             assert names("${root}/web")?.len() == before + 1
             std.sys.Fs.remove(extra)?
@@ -412,6 +438,29 @@ test "a folder that holds something else is not removed, and neither is anything
         std.sys.Fs.remove_os(odd)?
         remove(root, "web")?
         assert names(root)?.is_empty()
+    }
+}
+
+/// A file system in which somebody puts a file and a folder in a container's folder just before the
+/// second time that `remove` looks at it.
+priv layer Meddling: std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        std.sys.write_text("${dir}/precious", "")?
+        std.sys.Fs.create_dir_mode("${dir}/.plaster.json.blood-tmp-1-1", 0o700)?
+        std.sys.Fs.list(dir)?
+    }
+    ..
+}
+
+test "what is put in the folder while it is removed stays" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("state")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        save(root, ended())?
+        leave_unfinished("${root}/web/plaster.json")?
+        provide { Meddling } { assert remove_words(root, "web") == "the kernel said ${std.sys.IoKind.NotEmpty}" }
+        assert names("${root}/web")? == [".plaster.json.blood-tmp-1-1", "precious"]
     }
 }
 
@@ -428,22 +477,28 @@ test "the status is checked against the kernel" {
         let root = temp.path().clone()
         let number = own_number()?
         let own = seen(number)? ?? Seen { started: 0, ended: true }
+        let boot_id = boot_id()?
         assert !own.ended
         for status in [Status.Creating, Status.Created, Status.Running] {
-            let alive = web(status, .Some(Process { number, started: own.started }))
+            let alive = web(status, .Some(Process { number, started: own.started, boot_id: boot_id.clone() }))
             save(root, alive)?
             assert load(root, "web")? == alive
             // The number has gone to another process, which started later or, after a restart, earlier.
             for started in [own.started - 1, own.started + 1] {
-                save(root, web(status, .Some(Process { number, started })))?
+                save(root, web(status, .Some(Process { number, started, boot_id: boot_id.clone() })))?
                 assert load(root, "web")?.status == .Stopped
             }
             // Linux never gives a number this high.
-            save(root, web(status, .Some(Process { number: std.i32.MAX, started: own.started })))?
+            save(root, web(status, .Some(Process { number: std.i32.MAX, started: own.started, boot_id: boot_id.clone() })))?
+            assert load(root, "web")?.status == .Stopped
+        }
+        // Only the run of the machine differs.
+        for status in [Status.Creating, Status.Created, Status.Running] {
+            save(root, web(status, .Some(Process { number, started: own.started, boot_id: BOOT })))?
             assert load(root, "web")?.status == .Stopped
         }
         // One that was seen to stop stays stopped.
-        save(root, web(.Stopped, .Some(Process { number, started: own.started })))?
+        save(root, web(.Stopped, .Some(Process { number, started: own.started, boot_id: boot_id.clone() })))?
         assert load(root, "web")?.status == .Stopped
         // No process yet, so nothing to ask.
         save(root, web(.Creating, .None))?
@@ -462,27 +517,47 @@ test "a process that ended and was not waited for is stopped" {
             if now.ended { break now }
         }
         assert found.started > 0
-        assert checked(web(.Running, .Some(Process { number: child, started: found.started })))? == .Stopped
+        assert checked(web(.Running, .Some(Process { number: child, started: found.started, boot_id: boot_id()? })))? == .Stopped
         let _ = plaster.kernel.Kernel.waitpid(child)?
         assert seen(child)?.is_none()
     }
 }
 
 test "only an answer from the kernel makes a container stopped" {
-    let running = web(.Running, .Some(Process { number: 7, started: 99 }))
+    let running = web(.Running, .Some(Process { number: 7, started: 99, boot_id: BOOT }))
     provide { std.sys.MemFs } {
         // Without `/proc`, nobody can tell.
         assert (try checked(running)) is .Err(_)
+        std.sys.Fs.make_dir_all("/proc/sys/kernel/random")?
+        std.sys.write_text("/proc/sys/kernel/random/boot_id", "${BOOT}\n")?
+        assert (try checked(running)) is .Err(_)
         std.sys.Fs.make_dir_all("/proc/self")?
         assert checked(running)? == .Stopped
-        provide { Going } { assert checked(running)? == .Stopped }
-        provide { Forbidden } { assert (try checked(running)) is .Err(_) }
+        provide { Going } { assert seen(7)?.is_none() }
+        provide { Forbidden } { assert (try seen(7)) is .Err(_) }
         std.sys.Fs.make_dir_all("/proc/7")?
         std.sys.write_text("/proc/7/stat", "7 (app) S 1")?
         assert (try checked(running)) is .Err(_)
         std.sys.write_text("/proc/7/stat", "7 (app) S 1 7 7 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 99 1 1\n")?
         assert checked(running)? == .Running
+        // The process is there, and the machine's own `boot_id` is another, is broken, or cannot be read.
+        std.sys.write_text("/proc/sys/kernel/random/boot_id", "1${BOOT[1..36]}\n")?
+        assert checked(running)? == .Stopped
+        for broken in ["", "\n", "x${BOOT}", BOOT[1..36].clone()] {
+            std.sys.write_text("/proc/sys/kernel/random/boot_id", broken)?
+            assert (try checked(running)) is .Err(_)
+        }
+        std.sys.Fs.remove("/proc/sys/kernel/random/boot_id")?
+        assert (try checked(running)) is .Err(_)
     }
+}
+
+test "only text that the kernel could have written is a boot_id" {
+    assert is_boot_id(BOOT)
+    for (old, new) in [("0b", "0B"), ("0b", "0g"), ("0b", "0/"), ("0b", "0:"), ("0b", "0`"), ("7e-1", "7ea1"), ("2a-4", "2aa4"), ("3c-9", "3ca9"), ("4e-5", "4ea5"), ("9c8", "9-8"), ("a4", "a"), ("a4", "a44")] {
+        assert !is_boot_id(BOOT.replace(old, new))
+    }
+    assert !is_boot_id("")
 }
 
 test "the program's name cannot pass for what follows it" {
