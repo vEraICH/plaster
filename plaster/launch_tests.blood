@@ -104,11 +104,12 @@ priv fn ran_logged(config: str, move answers: plaster.kernel.Answers) -> (Ran, s
         std.sys.Fs.make_dir_all("/bundle")?
         std.sys.write_text("/bundle/config.json", config)?
         std.sys.write_text("/log", "old\n")?
-        // plaster holds the log file as number 3. Its path is gone by the time the child looks.
         std.sys.Fs.make_dir_all("/proc/40/fd")?
-        std.sys.Fs.symlink("/log", "/proc/40/fd/3")?
         std.sys.Fs.symlink("/log", "/given")?
         let log = plaster.report.open(.Some("/given"), .Text)
+        // The fake's disk chooses the number plaster holds the log file as. Its path is gone by the time
+        // the child looks.
+        if log.file is .Some(fd) { std.sys.Fs.symlink("/log", "/proc/40/fd/${fd.borrow().raw_fd()}") ?? () }
         std.sys.Fs.remove("/given") ?? ()
         let code = run("/bundle", log)
         plaster.report.close(log)
@@ -122,10 +123,9 @@ test "with a log file, the child closes everything it was given before it does a
     let (result, log) = ran_logged(CONFIG, child())?
     let expected = set_up_calls()
     expected.insert(PARENTS, .CloseFrom { first: 3 })?
-    // The fake's disk gives the child's own log file number 4. That one stays open, to report a program
-    // that does not start.
-    assert expected.pop()? == .CloseFrom { first: 3 }
-    expected.push(.CloseFrom { first: 5 })
+    // The fake's disk numbers its files below 0, so all from 3 up is closed at the end too. On a real
+    // disk the child's own log file is above that, and stays open to report a program that does not
+    // start: the root test of the log file checks it.
     expected.push(attempt("/one/app"))
     expected.push(.Exit { code: 0 })
     assert result.calls == expected
