@@ -54,11 +54,17 @@ Later, when plaster asks:
 
 ### Research questions the Designer keeps
 
-Decided by the owner on 2 January 2027: the Designer writes the specification and the acceptance criteria for research that a design depends on, as issues labelled `kind:research`. The architect reviews them, and the Orchestrator assigns them. None is written as an issue yet. The list so far:
+Decided by the owner on 2 January 2027: the Designer writes the specification and the acceptance criteria for research that a design depends on, as issues labelled `kind:research`. The architect reviews them, and the Orchestrator assigns them. The list so far, all in issue #165:
 
 - **Painting in line.** Can plastermon draw in the terminal's normal flow, as Claude Code does, and repaint only its last lines when news arrives, with no flicker? The trials of Blood's `tui` package all took the whole screen. The owner wants the terminal form to work this way.
 - **What is left behind.** When plastermon ends after painting in line, is what it showed still in the terminal's history, so that a person can select and copy it?
 - **A hard place.** The same, through a remote login, inside `tmux`, and when the window changes size.
+
+### The direction, and what waits
+
+The owner's direction of 2 January 2027, not yet a decision page: **the terminal form follows what Claude Code is good at.** It paints in line. What happened is a feed that scrolls up into history, and what nobody has reviewed is a list that stays at the bottom. The drawing is [`assets/morning-check-in-line.pdf`](assets/morning-check-in-line.pdf). It becomes a decision, and then a design page, when issue #165 has reported.
+
+Ideas the owner named for later, and not on the road map: a question card like Claude Code's, for when plaster asks; setting a container's mode, manual or auto, from plastermon; and a command beside the screen that prints and ends, for scripts and agents.
 
 ### Limits to design within
 
