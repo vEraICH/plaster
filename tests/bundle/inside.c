@@ -9,11 +9,18 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <grp.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/personality.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -91,6 +98,43 @@ static void print_namespaces(void) {
     }
 }
 
+static void print_file(const char *name, const char *path) {
+    char text[256] = "?";
+    FILE *f = fopen(path, "r");
+    if (f && !fgets(text, sizeof text, f)) strcpy(text, "?");
+    text[strcspn(text, "\n")] = 0;
+    printf("%s: %s\n", name, text);
+    if (f) fclose(f);
+}
+
+/* What a program has from whoever started it, and can only ask for. */
+static void print_inherited(void) {
+    cpu_set_t set;
+    struct rlimit files;
+    mode_t mask = umask(0);
+    umask(mask);
+    CPU_ZERO(&set);
+    sched_getaffinity(0, sizeof set, &set);
+    getrlimit(RLIMIT_NOFILE, &files);
+    printf("umask: %03o\nprocessors: %d\n", mask, CPU_COUNT(&set));
+    printf("session keyring: %ld\n", syscall(SYS_keyctl, 0 /* its number */, -3, 0));
+    int terminal = open("/dev/tty", O_RDWR);
+    printf("terminal: %s\n", terminal < 0 ? "none" : "yes");
+    if (terminal >= 0) close(terminal);
+    printf("nice: %d\npolicy: %d\n", getpriority(PRIO_PROCESS, 0), sched_getscheduler(0));
+    printf("disk priority: %ld\n", syscall(SYS_ioprio_get, 1, 0));
+    printf("open files: %ld %ld\n", (long)files.rlim_cur, (long)files.rlim_max);
+    printf("may set the time: %d\n", prctl(PR_CAPBSET_READ, 25));
+    printf("secure bits: %d\n", prctl(PR_GET_SECUREBITS));
+    printf("no new privileges: %d\n", prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
+    printf("personality: %x\n", personality(0xffffffff));
+    printf("timer slack: %d\n", prctl(PR_GET_TIMERSLACK));
+    printf("huge pages off: %d\n", prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0));
+    print_file("memory score", "/proc/self/oom_score_adj");
+    print_file("core filter", "/proc/self/coredump_filter");
+    print_file("login user", "/proc/self/loginuid");
+}
+
 /* Blocks the signals and takes them one by one, so that none is lost. It gives up after a minute, so
    that a test that goes wrong leaves nothing running. */
 static int catch_signals(int code) {
@@ -134,6 +178,7 @@ int main(int argc, char **argv) {
     print_identity();
     print_mounts();
     print_namespaces();
+    print_inherited();
     fflush(stdout);
     if (crash) {
         /* Both are volatile, or the compiler may leave the write out. */

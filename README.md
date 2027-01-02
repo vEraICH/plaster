@@ -10,7 +10,7 @@ plaster is what we call a band-aid in Thai. It is small, quick to apply, and it 
 
 This plaster is a container runtime that learns what your app needs, and asks before anything new happens. It is written in [Blood](https://blood-lang.org).
 
-> **Status: design stage.** plaster can start one isolated program from a folder, and does nothing else for it yet: it does not watch, ask or work under Docker. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first real code. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
+> **Status: design stage.** plaster can start one isolated program from a folder, or leave it waiting to be started, and does nothing else for it yet: it does not watch, ask or work under Docker. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first real code. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
 
 ## Why
 
@@ -71,7 +71,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has three commands, `--version`, `probe` and `run`. It also reads the command line Docker uses (`create`, `start`, `kill`, `delete`, `state`, `features`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
+Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has four commands, `--version`, `probe`, `run` and `create`. It also reads the rest of the command line Docker uses (`start`, `kill`, `delete`, `state`, `features`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -100,6 +100,23 @@ sudo ./plaster-bin run /tmp/b
 A `config.json` that `runc spec` writes on a machine with cgroup version 2 is refused for now, because it asks for a `cgroup` namespace, which plaster cannot create yet. The sample in this repository, [`plaster/spec_samples/runc-default.json`](plaster/spec_samples/runc-default.json), asks for none, and runs.
 
 To stop the program, send a signal to plaster, or press Ctrl-C. plaster passes `TERM`, `INT`, `HUP`, `QUIT`, `USR1` and `USR2` on to the program, and waits for it to end. A program that does not catch the signal runs on, as it does under `runc`. When plaster itself is killed with `KILL`, the kernel ends the program too, with one exception: **a program that changed its user runs on**, and nothing watches it. Many servers change their user.
+
+`create` is the first half of what Docker asks for. It sets up the container, leaves its first process waiting, one step before it becomes the program, and ends. `start` will let it go on, and is not built yet:
+
+```sh
+sudo ./plaster-bin --root /run/plaster create --bundle /tmp/b --pid-file /tmp/b/init.pid c1
+ps -p "$(cat /tmp/b/init.pid)"
+```
+
+Until `delete` is built, this takes the container away again: `sudo kill -9 "$(cat /tmp/b/init.pid)"`, then `sudo rm -r /run/plaster/c1`.
+
+Known limits of `create`:
+
+- **Docker must use its `cgroupfs` driver.** plaster refuses `--systemd-cgroup`, which Docker sends on most servers. Put `"exec-opts": ["native.cgroupdriver=cgroupfs"]` in `/etc/docker/daemon.json` and restart Docker ([decision 16](docs/decisions/0016-what-0-1-0-holds-and-what-it-says-it-does-not.md)).
+- **`--no-pivot` is refused.** Without `pivot_root`, the host's files are harder to keep out of the container. Docker sends this flag when `DOCKER_RAMDISK` is set for its engine, as minikube does.
+- **No terminal yet.** `--console-socket` is refused.
+- **A `create` that is killed with `KILL` cannot clean up.** The kernel ends the container's process, but the container's folder under `--root` may stay, and the pid file too. A new `create` with the same id is then refused until that folder is removed.
+- **One reason can be missing from the log file.** If plaster is killed after it starts the container's process and before that process has opened the log file, the process says "plaster has ended" on standard error only. No program is started. This is so for `run` too.
 
 Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:
 

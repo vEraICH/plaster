@@ -36,6 +36,8 @@ pub service Kernel {
     /// parent has ended already. The kernel forgets this when the process changes its user or group,
     /// or becomes a program that does.
     fn end_with_parent() fails { std.os.Errno };
+    /// Takes `end_with_parent` back.
+    fn outlive_parent() fails { std.os.Errno };
     /// Starts a session with this process alone in it, and a group of processes of the same number.
     /// It has no terminal.
     fn new_session() fails { std.os.Errno };
@@ -44,6 +46,16 @@ pub service Kernel {
     fn set_group(gid: u32) fails { std.os.Errno };
     /// After this, a process that is no longer root cannot change its groups.
     fn set_user(uid: u32) fails { std.os.Errno };
+    /// Makes every signal do what it does by default, and blocks none. `KILL` and `STOP` always do the
+    /// same, and libc keeps two or three numbers from 32 on for itself: those stay as they are.
+    fn forget_signals() fails { std.os.Errno };
+    /// Sets the rights that new files and folders never get.
+    fn set_umask(mask: u32);
+    /// Lets this process run on every processor its cgroup allows.
+    fn use_every_processor() fails { std.os.Errno };
+    /// Leaves the session keyring this process was started with, for a new and empty one. A kernel that
+    /// has no keyrings is fine.
+    fn new_keyring() fails { std.os.Errno };
     /// Splits this process in two. Answers 0 in the child, and the child's number in the parent.
     fn fork() -> i32 fails { std.os.Errno };
     /// Replaces this process with the program at `path`. `args` starts with the program's own name,
@@ -71,6 +83,24 @@ pub service Kernel {
     fn chdir(path: str) fails { std.os.Errno };
     /// Closes every file descriptor numbered `first` or higher. Needs Linux 5.9 or newer.
     fn close_from(first: u32) fails { std.os.Errno };
+    /// The same from 3 up, but for the descriptor `kept`, which must be 3 or higher.
+    fn close_all_but(kept: i32) fails { std.os.Errno };
+    fn close(file: i32) fails { std.os.Errno };
+    /// Makes a named pipe at `path`, for its owner only. Fails with `EEXIST` when anything is there.
+    fn make_pipe(path: str) fails { std.os.Errno };
+    /// Opens the named pipe at `path` for both reading and writing, so that this does not wait, and a
+    /// later `told` waits also while nobody else has the pipe open. A link is not followed. The kernel
+    /// closes it when this process becomes a program.
+    fn open_pipe(path: str) -> i32 fails { std.os.Errno };
+    /// Two descriptors joined to each other: what is told to one is heard on the other. The kernel closes
+    /// them when this process becomes a program.
+    fn socket_pair() -> (i32, i32) fails { std.os.Errno };
+    /// Sends one byte to whoever holds the other end of `file`. When nobody does, it fails with `EPIPE`,
+    /// and the kernel sends this process `SIGPIPE`.
+    fn tell(file: i32) fails { std.os.Errno };
+    /// Waits for one byte from `file`, and takes it. Answers false when none can come any more, because
+    /// nobody holds the other end.
+    fn told(file: i32) -> bool fails { std.os.Errno };
     fn getpid() -> i32;
     /// The user this process acts as. 0 is root.
     fn geteuid() -> u32;
@@ -109,6 +139,21 @@ priv const DO_NOT_WAIT: i32 = 1
 
 /// `PR_SET_PDEATHSIG`, for `prctl`.
 priv const SIGNAL_AT_PARENT_END: i32 = 1
+
+/// `KEYCTL_JOIN_SESSION_KEYRING`, for `keyctl`.
+priv const JOIN_KEYRING: u64 = 1
+
+/// The rights of a named pipe: its owner may read and write.
+priv const OWNER_ONLY: u32 = 0o600
+
+/// C's `cpu_set_t`, with room for 8192 processors. That is the most Linux can be built for.
+@repr(C)
+priv struct Processors { words: [u64; 128] }
+
+/// The two numbers `socketpair` fills in.
+@repr(C)
+@derive(Copy)
+priv struct Pair { one: i32, other: i32 }
 
 /// C's `sigset_t`. Signal `n` is bit `n - 1` of the first word, and the kernel reads only that word.
 @repr(C)
@@ -149,6 +194,15 @@ priv extern service Libc {
     fn pivot_root(number: i64, ...new_root: std.ffi.CStr, put_old: std.ffi.CStr) -> i64 fails { std.os.Errno } = "syscall"
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir"
     fn close_range(number: i64, ...first: u32, last: u32, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    fn close(file: i32) -> i32 fails { std.os.Errno } = "close"
+    fn mkfifo(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "mkfifo"
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open"
+    fn socketpair(family: i32, kind: i32, protocol: i32, mut pair: Pair) -> i32 fails { std.os.Errno } = "socketpair"
+    fn read(file: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn write(file: i32, bytes: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn umask(mask: u32) -> u32 = "umask"
+    fn sched_setaffinity(pid: i32, size: u64, processors: Processors) -> i32 fails { std.os.Errno } = "sched_setaffinity"
+    fn keyctl(number: i64, ...operation: u64, name: u64) -> i64 fails { std.os.Errno } = "syscall"
     fn getpid() -> i32 = "getpid"
     fn geteuid() -> u32 = "geteuid"
 }
@@ -198,6 +252,28 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     }
     fn end_with_parent() fails { std.os.Errno } {
         let _ = Libc.prctl(SIGNAL_AT_PARENT_END, std.sys.SIGKILL.to_u64())?
+    }
+    fn outlive_parent() fails { std.os.Errno } {
+        let _ = Libc.prctl(SIGNAL_AT_PARENT_END, 0)?
+    }
+    fn forget_signals() fails { std.os.Errno } {
+        for signal in 1i32..=64 {
+            // `EINVAL` is the answer for those that cannot be set.
+            if (try Libc.signal(signal, std.os.SIG_DFL)) is .Err(error) && error.code != std.os.EINVAL { fail error }
+        }
+        let before = SignalSet { words: [0; 16] }
+        let _ = Libc.sigprocmask(std.sys.SIG_SETMASK, signal_set([]), mut before)?
+    }
+    fn set_umask(mask: u32) {
+        let _ = Libc.umask(mask)
+    }
+    fn use_every_processor() fails { std.os.Errno } {
+        // The kernel leaves out those that are not there or not allowed.
+        let _ = Libc.sched_setaffinity(0, 1024, Processors { words: [std.u64.MAX; 128] })?
+    }
+    fn new_keyring() fails { std.os.Errno } {
+        // A name of 0 means a new one that nobody else can join.
+        if (try Libc.keyctl(keyctl_number(std.os.host_cpu()), JOIN_KEYRING, 0)) is .Err(error) && error.code != std.os.ENOSYS { fail error }
     }
     fn new_session() fails { std.os.Errno } {
         let _ = Libc.setsid()?
@@ -260,6 +336,39 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     fn close_from(first: u32) fails { std.os.Errno } {
         let _ = Libc.close_range(CLOSE_RANGE, first, std.u32.MAX, 0)?
     }
+    fn close_all_but(kept: i32) fails { std.os.Errno } {
+        if kept < 3 { fail std.os.Errno { code: std.os.EINVAL } }
+        let number = kept.to_u32()
+        // The kernel refuses a range that ends before it starts.
+        if number > 3 { let _ = Libc.close_range(CLOSE_RANGE, 3, number - 1, 0)? }
+        let _ = Libc.close_range(CLOSE_RANGE, number + 1, std.u32.MAX, 0)?
+    }
+    fn close(file: i32) fails { std.os.Errno } {
+        let _ = Libc.close(file)?
+    }
+    fn make_pipe(path: str) fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            let _ = Libc.mkfifo(c_text(path)?, OWNER_ONLY)?
+        }
+    }
+    fn open_pipe(path: str) -> i32 fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            Libc.open(c_text(path)?, std.os.O_RDWR | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+        }
+    }
+    fn socket_pair() -> (i32, i32) fails { std.os.Errno } {
+        let pair = Pair { one: -1, other: -1 }
+        let _ = Libc.socketpair(std.os.AF_UNIX, std.os.SOCK_STREAM | std.os.SOCK_CLOEXEC, 0, mut pair)?
+        (pair.one, pair.other)
+    }
+    fn tell(file: i32) fails { std.os.Errno } {
+        let _ = Libc.write(file, [1u8])?
+    }
+    fn told(file: i32) -> bool fails { std.os.Errno } {
+        let byte: [u8; 1] = [0]
+        // It answers how many bytes came, which is 0 or 1.
+        until_not_interrupted() { try { Libc.read(file, mut byte)?.to_i32() } }? == 1
+    }
     fn getpid() -> i32 {
         Libc.getpid()
     }
@@ -273,6 +382,14 @@ priv fn pivot_root_number(cpu: std.os.CpuArch) -> i64 {
     match cpu {
         std.os.CpuArch.X86_64 => 155,
         std.os.CpuArch.Aarch64 => 41,
+    }
+}
+
+/// The number of `keyctl`, which has no name in libc and differs by processor.
+priv fn keyctl_number(cpu: std.os.CpuArch) -> i64 {
+    match cpu {
+        std.os.CpuArch.X86_64 => 250,
+        std.os.CpuArch.Aarch64 => 219,
     }
 }
 

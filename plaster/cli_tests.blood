@@ -36,8 +36,10 @@ priv fn docker_asks(rest: Vec<str>, command: Command) fails { Wrong } {
 priv fn refusal(args: Vec<str>) -> str { try { read(args)?; "" } catch { Wrong { reason } => reason } }
 
 test "each line Docker was recorded sending is read" {
-    docker_asks(["create", "--bundle", BUNDLE, "--pid-file", PID_FILE, ID], .Create { bundle: BUNDLE, pid_file: PID_FILE, console_socket: .None, id: ID })?
-    docker_asks(["create", "--bundle", BUNDLE, "--pid-file", PID_FILE, "--console-socket", "/tmp/pty1234/pty.sock", ID], .Create { bundle: BUNDLE, pid_file: PID_FILE, console_socket: .Some("/tmp/pty1234/pty.sock"), id: ID })?
+    docker_asks(["create", "--bundle", BUNDLE, "--pid-file", PID_FILE, ID], .Create { bundle: BUNDLE, pid_file: PID_FILE, console_socket: .None, no_pivot: false, id: ID })?
+    docker_asks(["create", "--bundle", BUNDLE, "--pid-file", PID_FILE, "--console-socket", "/tmp/pty1234/pty.sock", ID], .Create { bundle: BUNDLE, pid_file: PID_FILE, console_socket: .Some("/tmp/pty1234/pty.sock"), no_pivot: false, id: ID })?
+    // Sent when `DOCKER_RAMDISK` is set for the engine.
+    docker_asks(["create", "--bundle", BUNDLE, "--pid-file", PID_FILE, "--no-pivot", ID], .Create { bundle: BUNDLE, pid_file: PID_FILE, console_socket: .None, no_pivot: true, id: ID })?
     docker_asks(["start", ID], .Start { id: ID })?
     docker_asks(["delete", ID], .Delete { force: false, id: ID })?
     docker_asks(["delete", "--force", ID], .Delete { force: true, id: ID })?
@@ -68,7 +70,7 @@ test "flags are read in any order, and with their value after = or as the next w
     assert read(["--systemd-cgroup", "--log-format=json", "--log", "/l=1", "--root=/r", "features"])?.globals == globals
     assert read(["--log=/l=1", "--root", "/r", "--systemd-cgroup", "--log-format", "json", "--version"])?.globals == globals
     assert read(["--log-format", "text", "features"])?.globals.log_format == .Text
-    assert read(["create", "--console-socket=/s", "--pid-file=/p", "--bundle=/b", "a"])?.command == .Create { bundle: "/b", pid_file: "/p", console_socket: .Some("/s"), id: "a" }
+    assert read(["create", "--console-socket=/s", "--pid-file=/p", "--bundle=/b", "a"])?.command == .Create { bundle: "/b", pid_file: "/p", console_socket: .Some("/s"), no_pivot: false, id: "a" }
 }
 
 test "a signal is a plain number from 1 to 64" {
@@ -99,7 +101,8 @@ test "a line that is not clear is refused, and the reason names the word" {
         (["-", "probe"], "unknown flag \"-\" before the command"),
         (["--version=1"], "unknown flag \"--version\" before the command"),
         (["delete", "--root", "/r", "a"], "unknown flag \"--root\" after delete"),
-        (["create", "--no-pivot", "a"], "unknown flag \"--no-pivot\" after create"),
+        (["create", "--no-pivot=1", "a"], "--no-pivot takes no value"),
+        (["create", "--preserve-fds", "1", "a"], "unknown flag \"--preserve-fds\" after create"),
         (["kill", "--force", "a", "9"], "unknown flag \"--force\" after kill"),
         (["delete", "--version", "a"], "unknown flag \"--version\" after delete"),
         (["start", "--", "-a"], "unknown flag \"--\" after start"),
@@ -158,14 +161,14 @@ test "a line plaster cannot read exits 2, and says why on standard error" {
         provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
             assert run(args) == 2
             assert std.sys.Stdio.Capture.stdout_text()? == ""
-            assert std.sys.Stdio.Capture.stderr_text()? == "plaster: ${reason}\nusage: plaster [--log <file>] [--log-format text|json] --version | probe | run <bundle>\nnot built yet: create | start | kill | delete | state | features, and the flags --root and --systemd-cgroup\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == "plaster: ${reason}\n${USAGE}\n"
         }
     }
 }
 
 test "what is not built yet exits 125 and says so by name" {
     let cases: Vec<(Vec<str>, str)> = [
-        (["create", "--bundle", "/b", "--pid-file", "/p", "a"], "create"),
+        (["create", "--bundle", "/b", "--pid-file", "/p", "--console-socket", "/s", "a"], "create --console-socket"),
         (["start", "a"], "start"),
         (["kill", "a", "9"], "kill"),
         (["delete", "a"], "delete"),
@@ -187,6 +190,38 @@ test "what is not built yet exits 125 and says so by name" {
             assert std.sys.Stdio.Capture.stdout_text()? == ""
             assert std.sys.Stdio.Capture.stderr_text()? == "plaster: ${what} is not built yet\n"
         }
+    }
+}
+
+test "create refuses by name what it will not do, and makes nothing" {
+    let socket: Vec<str> = ["--console-socket", "/s"]
+    let cases: Vec<(Vec<str>, Vec<str>, str)> = [
+        (["--systemd-cgroup"], [], NO_SYSTEMD),
+        (["--systemd-cgroup"], socket.clone(), NO_SYSTEMD),
+        ([], ["--no-pivot"], NO_PIVOT),
+        ([], socket, "create --console-socket is not built yet"),
+    ]
+    for (before, after, reason) in cases {
+        provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+            let args: Vec<str> = ["--root", "/r"]
+            for word in before { args.push(word.clone()) }
+            for word in ["create", "--bundle", "/b", "--pid-file", "/p"] { args.push(word.clone()) }
+            for word in after { args.push(word.clone()) }
+            args.push("a")
+            assert run(args) == 125
+            assert std.sys.Stdio.Capture.stdout_text()? == ""
+            assert std.sys.Stdio.Capture.stderr_text()? == "plaster: ${reason}\n"
+            assert plaster.kernel.Calls.made().is_empty()
+            assert !std.sys.Fs.exists("/r")?
+        }
+    }
+    assert NO_SYSTEMD.contains("native.cgroupdriver=cgroupfs")
+}
+
+test "create passes what it was given to launch" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["create", "--bundle", "/nowhere", "--pid-file", "/p", "a"]) == 125
+        assert std.sys.Stdio.Capture.stderr_text()? == "plaster: cannot read /nowhere/config.json: no such file or directory (ENOENT)\n"
     }
 }
 
