@@ -250,11 +250,12 @@ priv fn parent_number() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 /// Gives the child a log file of its own, and becomes the program. The path of the log file leads
 /// nowhere once the root folder is swapped, so the child opens it before that, and holds it until the
 /// program starts. Everything plaster was started with is closed first. So the log file gets a number
-/// with nothing open below it, and all that is above it can be closed at the end.
+/// with nothing open below it, and all that is above it can be closed at the end. It is opened from
+/// plaster, which still holds it. This `/proc` is the one `before.number` was read from.
 priv fn in_the_child(root: str, spec: plaster.spec.Spec, before: Before, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if !plaster.report.is_open(log) { return become_the_app(root, spec, before, log) }
     plaster.kernel.Kernel.close_from(3) catch { error => return stop(log, FAILED, "cannot close plaster's open files: ${plaster.report.in_words(error)}") }
-    let own = plaster.report.open_again(log)
+    let own = plaster.report.open_held(log, before.number)
     let code = become_the_app(root, spec, before, own)
     plaster.report.close(own)
     code

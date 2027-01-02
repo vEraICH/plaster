@@ -5,6 +5,6 @@ namespace plaster
 /// manifest, so a test compares the two.
 pub const VERSION: str = "0.0.1"
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    provide { plaster.kernel.Kernel.Live } { plaster.cli.run(std.os.args())? }
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { plaster.kernel.Kernel.Live } { plaster.cli.run(std.os.args()) }
 }

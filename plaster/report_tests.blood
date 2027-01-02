@@ -94,7 +94,7 @@ test "on a real disk: a full one is said after the reason, a link is followed, a
         std.sys.Fs.symlink("real", path)?
         let log = open(.Some(path), .Text)
         failure(log, "a")
-        let again = open_again(log)
+        let again = open_held(log, "self")
         let above = (first_above(log), first_above(again))
         close(again)
         close(log)

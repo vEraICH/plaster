@@ -146,7 +146,7 @@ test "a line that is not clear is refused, and the reason names the word" {
 
 test "--version prints the name and version on standard output" {
     provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
-        assert run(["--version"])? == 0
+        assert run(["--version"]) == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "plaster ${plaster.VERSION}\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
@@ -156,7 +156,7 @@ test "a line plaster cannot read exits 2, and says why on standard error" {
     let cases: Vec<(Vec<str>, str)> = [([], "no command was given"), (["--help"], "unknown flag \"--help\" before the command"), (["a\u{1b}[2J\n\"b"], "unknown command \"a\\u001b[2J\\n\\\"b\"")]
     for (args, reason) in cases {
         provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
-            assert run(args)? == 2
+            assert run(args) == 2
             assert std.sys.Stdio.Capture.stdout_text()? == ""
             assert std.sys.Stdio.Capture.stderr_text()? == "plaster: ${reason}\nusage: plaster [--log <file>] [--log-format text|json] --version | probe | run <bundle>\nnot built yet: create | start | kill | delete | state | features, and the flags --root and --systemd-cgroup\n"
         }
@@ -183,7 +183,7 @@ test "what is not built yet exits 125 and says so by name" {
     ]
     for (args, what) in cases {
         provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
-            assert run(args)? == 125
+            assert run(args) == 125
             assert std.sys.Stdio.Capture.stdout_text()? == ""
             assert std.sys.Stdio.Capture.stderr_text()? == "plaster: ${what} is not built yet\n"
         }
@@ -193,7 +193,7 @@ test "what is not built yet exits 125 and says so by name" {
 test "probe exits 0 when the kernel refuses every namespace" {
     let answers = plaster.kernel.Answers { waitpid: .Ok(.Exited { code: 1 }), ..plaster.kernel.allowing() }
     provide { plaster.kernel.Kernel.Fake(answers), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
-        assert run(["probe"])? == 0
+        assert run(["probe"]) == 0
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\nnew user namespace: refused (EPERM)\n")
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
@@ -203,14 +203,14 @@ test "probe exits 0 when it cannot wait for the processes it started" {
     // 10 is `ECHILD`: no child to wait for.
     let answers = plaster.kernel.Answers { waitpid: .Err(std.os.Errno { code: 10 }), ..plaster.kernel.allowing() }
     provide { plaster.kernel.Kernel.Fake(answers), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
-        assert run(["probe"])? == 0
+        assert run(["probe"]) == 0
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
 }
 
 test "run passes the bundle to launch, and answers what it answers" {
     provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
-        assert run(["run", "/nowhere"])? == 125
+        assert run(["run", "/nowhere"]) == 125
         assert std.sys.Stdio.Capture.stderr_text()?.starts_with("plaster: cannot read /nowhere/config.json: ")
     }
 }
@@ -220,7 +220,7 @@ test "run passes the bundle to launch, and answers what it answers" {
 priv fn logged(args: Vec<str>) -> (u8, str, str) fails { std.sys.IoError, std.Malformed } {
     provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         std.sys.Fs.make_dir_all("/logs")?
-        let code = run(args)?
+        let code = run(args)
         (code, std.sys.Stdio.Capture.stderr_text()?, std.sys.Fs.read_text("/logs/l")?)
     }
 }
@@ -265,6 +265,15 @@ test "the log file is created when there is nothing to say" {
     for command in ["--version", "probe"] { assert logged(["--log", "/logs/l", "--log-format", "json", command.clone()])? == (0, "", "") }
 }
 
+test "an answer that cannot be printed is a failure like any other" {
+    for command in ["--version", "probe"] {
+        provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Full } {
+            assert run(["--log", "/l", command.clone()]) == 1
+            assert std.sys.Fs.read_text("/l")? == "1970-01-01T00:00:00Z error: cannot print the answer: no space left on device (ENOSPC)\n"
+        }
+    }
+}
+
 test "a log file that cannot be opened changes no exit status and hides no reason" {
     let wrong = "plaster: cannot open the log file /missing/l: no such file or directory (ENOENT). Warnings are lost\n"
     let cases: Vec<(Vec<str>, u8, str)> = [
@@ -276,7 +285,7 @@ test "a log file that cannot be opened changes no exit status and hides no reaso
         let args: Vec<str> = ["--log", "/missing/l"]
         for word in rest { args.push(word.clone()) }
         provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
-            assert run(args)? == code
+            assert run(args) == code
             assert std.sys.Stdio.Capture.stderr_text()? == "${wrong}${said}"
         }
     }

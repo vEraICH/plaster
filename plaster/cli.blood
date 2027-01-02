@@ -202,15 +202,18 @@ priv fn not_for_run(globals: Globals) -> Option<str> {
 }
 
 /// Does what `args` asks and returns the exit status: 0 for success, 2 for a command line plaster
-/// cannot read, 125 for what is not built yet. What `run` exits with is in `plaster.launch.run`.
+/// cannot read, 125 for what is not built yet, 1 for an answer that cannot be printed. What `run` exits with is in `plaster.launch.run`.
 /// Every failure is reported through `plaster.report`, in the log file too when `--log` was given.
-pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let globals = no_globals()
     let command = try parse(args, mut globals)
     let log = plaster.report.open(globals.log, globals.log_format)
     defer plaster.report.close(log)
     match command {
-        .Ok(known) => obey(known, globals, log)?,
+        .Ok(known) => obey(known, globals, log) catch { std.sys.IoError { kind, .. } => {
+            plaster.report.failure(log, "cannot print the answer: ${plaster.report.io_in_words(kind)}")
+            1
+        } },
         .Err(Wrong { reason }) => {
             plaster.report.failure(log, reason)
             std.sys.Stdio.eprintln(USAGE)

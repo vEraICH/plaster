@@ -29,17 +29,26 @@ priv struct Line { level: Level, msg: str, time: str }
 /// It never fails. plaster goes on without a log file it cannot open, and says so on standard error,
 /// because a full disk must not keep anyone from stopping a container.
 pub fn open(path: Option<str>, format: Format) -> Log needs { std.sys.Fs, std.sys.Stdio } {
-    let file: Option<std.os.Fd> = if path is .Some(place) {
-        try { .Some(std.sys.Fs.open(place, .Append)?) } catch { std.sys.IoError { kind, .. } => {
-            say("cannot open the log file ${place}: ${io_in_words(kind)}. Warnings are lost")
-            .None
-        } }
-    } else { .None }
+    let file: Option<std.os.Fd> = if path is .Some(name) { open_file(name, name) } else { .None }
     Log { path: path.clone(), format, file }
 }
 
-/// Opens the same log file once more.
-pub fn open_again(log: Log) -> Log needs { std.sys.Fs, std.sys.Stdio } { open(log.path, log.format) }
+/// Opens once more the log file that the process `number` holds as `log`. `number` is as `/proc` shows
+/// it. The path is not used again: one such as `/dev/fd/5` means another file in each process.
+pub fn open_held(log: Log, number: str) -> Log needs { std.sys.Fs, std.sys.Stdio } {
+    let file: Option<std.os.Fd> = if log.file is .Some(fd) {
+        open_file("/proc/${number}/fd/${fd.borrow().raw_fd()}", log.path ?? "")
+    } else { .None }
+    Log { path: log.path.clone(), format: log.format, file }
+}
+
+/// Opens the log file at `place`, or says that the one the person knows as `name` cannot be opened.
+priv fn open_file(place: str, name: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Stdio } {
+    try { .Some(std.sys.Fs.open(place, .Append)?) } catch { std.sys.IoError { kind, .. } => {
+        say("cannot open the log file ${name}: ${io_in_words(kind)}. Warnings are lost")
+        .None
+    } }
+}
 
 pub fn close(move log: Log) needs { std.sys.Fs } {
     let Log { file, .. } = log

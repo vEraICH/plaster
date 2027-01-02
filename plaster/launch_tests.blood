@@ -104,7 +104,12 @@ priv fn ran_logged(config: str, move answers: plaster.kernel.Answers) -> (Ran, s
         std.sys.Fs.make_dir_all("/bundle")?
         std.sys.write_text("/bundle/config.json", config)?
         std.sys.write_text("/log", "old\n")?
-        let log = plaster.report.open(.Some("/log"), .Text)
+        // plaster holds the log file as number 3. Its path is gone by the time the child looks.
+        std.sys.Fs.make_dir_all("/proc/40/fd")?
+        std.sys.Fs.symlink("/log", "/proc/40/fd/3")?
+        std.sys.Fs.symlink("/log", "/given")?
+        let log = plaster.report.open(.Some("/given"), .Text)
+        std.sys.Fs.remove("/given") ?? ()
         let code = run("/bundle", log)
         plaster.report.close(log)
         let text = std.sys.Fs.read_text("/log")?
@@ -756,9 +761,18 @@ priv fn make_bundle() -> str needs { plaster.kernel.Kernel, std.sys.Env, std.sys
     bundle
 }
 
-/// Runs the bundle, with `log.json` in it as the log file when the test has made one.
+/// Runs the bundle, with `log.json` in it as the log file when the test has made one. When the test has
+/// made `by-number` too, plaster is given that file already open, and a path that only names its number.
 priv fn run_logged(bundle: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let path = "${bundle}/log.json"
+    if std.sys.Fs.exists("${bundle}/by-number") ?? false {
+        let given = std.sys.Fs.open(path, .Append) catch { std.sys.IoError { .. } => return 254 }
+        let log = plaster.report.open(.Some("/proc/self/fd/${given.borrow().raw_fd()}"), .Json)
+        let code = run(bundle, log)
+        plaster.report.close(log)
+        std.sys.Fs.close_quiet(given)
+        return code
+    }
     let log = plaster.report.open(if std.sys.Fs.exists(path) ?? false { .Some(path) } else { .None }, .Json)
     defer plaster.report.close(log)
     run(bundle, log)
@@ -990,20 +1004,23 @@ test "the log file gets what the child says, and the program does not get the lo
     provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
         if plaster.kernel.skipped_without_root("the log file gets what the child says, and the program does not get the log file")? { return }
         let bundle = make_bundle()?
-        std.sys.write_text("${bundle}/log.json", "old\n")?
-        // These are said after the root folder was swapped, and the first after every file was closed.
-        assert run_changed(bundle, [(ARGS, r#""args": ["/missing"]"#)])? == 127
-        assert run_changed(bundle, [(r#""cwd": "/bin""#, r#""cwd": "/missing""#)])? == 125
-        let lines = std.sys.Fs.read_text("${bundle}/log.json")?.lines()
-        assert lines.len() == 3
-        assert lines[0] == "old"
-        assert lines[1].starts_with(r#"{"level":"error","msg":"program not found: /missing","time":"2"#)
-        assert lines[2].starts_with(r#"{"level":"error","msg":"cannot enter process.cwd, /missing: no such file or directory (ENOENT)","time":"2"#)
+        for by_number in [false, true] {
+            if by_number { std.sys.write_text("${bundle}/by-number", "")? }
+            std.sys.write_text("${bundle}/log.json", "old\n")?
+            // These are said after the root folder was swapped, and the first after every file was closed.
+            assert run_changed(bundle, [(ARGS, r#""args": ["/missing"]"#)])? == 127
+            assert run_changed(bundle, [(r#""cwd": "/bin""#, r#""cwd": "/missing""#)])? == 125
+            let lines = std.sys.Fs.read_text("${bundle}/log.json")?.lines()
+            assert lines.len() == 3
+            assert lines[0] == "old"
+            assert lines[1].starts_with(r#"{"level":"error","msg":"program not found: /missing","time":"2"#)
+            assert lines[2].starts_with(r#"{"level":"error","msg":"cannot enter process.cwd, /missing: no such file or directory (ENOENT)","time":"2"#)
 
-        assert run_changed(bundle, [reporting("")])? == 0
-        let report = std.sys.Fs.read_text("${bundle}/rootfs/report")?.lines()
-        assert report.contains("descriptors: 0 1 2")
-        assert std.sys.Fs.read_text("${bundle}/log.json")?.lines().len() == 3
+            assert run_changed(bundle, [reporting("")])? == 0
+            let report = std.sys.Fs.read_text("${bundle}/rootfs/report")?.lines()
+            assert report.contains("descriptors: 0 1 2")
+            assert std.sys.Fs.read_text("${bundle}/log.json")?.lines().len() == 3
+        }
         std.sys.Fs.remove_tree(bundle)?
     }
 }
