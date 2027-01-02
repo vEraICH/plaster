@@ -1,0 +1,37 @@
+namespace networkfilter.filter
+
+/// Runs a program as the kernel would, for the tests.
+fn answer(program: [Instruction], processor: u32, number: u32) -> u32 {
+    let register: u32 = 0
+    let at: u64 = 0
+    loop {
+        let one = program[at]
+        at += 1
+        match one.code {
+            0x20 => { register = if one.value == AT_NUMBER { number } else { processor } },
+            0x15 => { at += (if register == one.value { one.if_true } else { one.if_false }).to_u64() },
+            _ => return one.value,
+        }
+    }
+}
+
+test "only connect is asked about, and in every kind of call" {
+    let program = build(doors(std.os.CpuArch.X86_64))
+    for number in 0u32..600 {
+        assert answer(program, 0xc000003e, number) == (if number == 42 { ASK } else { ALLOW })
+        assert answer(program, 0xc000003e, 0x40000000 + number) == (if number == 42 { ASK } else { ALLOW })
+        assert answer(program, 0x40000003, number) == (if number == 362 { ASK } else { ALLOW })
+    }
+}
+
+test "on ARM it has another number" {
+    let program = build(doors(std.os.CpuArch.Aarch64))
+    assert answer(program, 0xc00000b7, 203) == ASK
+    assert answer(program, 0x40000028, 283) == ASK
+    assert answer(program, 0xc00000b7, 42) == ALLOW
+    assert answer(program, 0xc00000b7, 283) == ALLOW
+}
+
+test "an instruction has the size the kernel expects" {
+    assert std.mem.size_of<Instruction>() == 8
+}

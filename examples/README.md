@@ -25,8 +25,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`ask-systemd`](ask-systemd/) | Asks systemd for a cgroup with limits, puts a waiting process in it, and only then lets the program start |
 | [`device-filter`](device-filter/) | Turns Docker's list of allowed devices into a small program for the kernel, attaches it to a cgroup, and shows one device allowed and one refused |
 | [`lose-and-find-again`](lose-and-find-again/) | A service that is killed and comes back, and two monitors at once that say when they are not live and find it again |
+| [`network-filter`](network-filter/) | Puts a filter on a child so that the kernel asks before it connects to the network. The same as `ask-before-connect`, with no C file |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), the next to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md), the next to [the report on systemd](../docs/reports/2027-01-a-cgroup-from-systemd.md), the next to [the device filter report](../docs/reports/2027-01-a-device-filter-from-blood.md), and the last to [the report on losing plaster](../docs/reports/2027-01-when-plastermon-loses-plaster.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), the next to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md), the next to [the report on systemd](../docs/reports/2027-01-a-cgroup-from-systemd.md), the next to [the device filter report](../docs/reports/2027-01-a-device-filter-from-blood.md), the next to [the report on losing plaster](../docs/reports/2027-01-when-plastermon-loses-plaster.md), and the last to [the network filter report](../docs/reports/2027-01-a-network-filter-from-blood.md).
 
 ## Running them
 
@@ -45,7 +46,7 @@ blood test      # the test at the bottom of main.blood
 blood run       # build and run
 ```
 
-`docker-recorder`, `watch-layers` and `watcher-left-behind` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md), [the second one's](watch-layers/README.md) and [the third one's](watcher-left-behind/README.md). None of the others does. `system-call-filter` changes only its own child, but run it there too: see [its README](system-call-filter/README.md). `device-filter` changes only a cgroup of its own, and its trials much more, so run it there as well: see [its README](device-filter/README.md#running-it). `ask-systemd` changes what systemd runs, and needs such a machine with systemd in it: see [its README](ask-systemd/README.md#running-it). Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
+`docker-recorder`, `watch-layers` and `watcher-left-behind` change the machine, and must be run on one you can throw away: see [the first one's README](docker-recorder/README.md), [the second one's](watch-layers/README.md) and [the third one's](watcher-left-behind/README.md). None of the others does. `system-call-filter` changes only its own child, but run it there too: see [its README](system-call-filter/README.md). `device-filter` changes only a cgroup of its own, and its trials much more, so run it there as well: see [its README](device-filter/README.md#running-it). `network-filter` changes only its own child, but its trials change a setting of the machine, so run it there too: see [its README](network-filter/README.md#running-it). `ask-systemd` changes what systemd runs, and needs such a machine with systemd in it: see [its README](ask-systemd/README.md#running-it). Namespaces created by a process disappear when it exits, and the hostname is changed only inside the child's own namespace. `ask-before-open` and `open_cost` mount a small temporary file system under `/tmp` and remove it before they exit.
 
 The two programs in `watch-cost` are C, so they are built with the C compiler:
 
@@ -926,6 +927,55 @@ Dep { name: "protocol", source: .Git { url: "...", rev: "ed266b5...", path: "pro
 ```
 
 The example uses plaster's own `protocol` package. Blood takes a package by its folder only inside one workspace, and the examples are not in plaster's. So this one names a commit. That suits an example: it goes on using what was tried.
+
+## The network filter
+
+[`network-filter`](network-filter/) follows on from `ask-before-connect`. That one has two parts in C: putting the filter on, and getting hold of the questions. Here both are in Blood. Read `filter.blood`, then `main.blood` in the order its first comment gives.
+
+It works in this order:
+
+1. The parent makes a pair of sockets, and then the child.
+2. The child puts the filter on itself. The kernel gives it a descriptor on which the questions will arrive.
+3. The child tells the parent the number of that descriptor. The parent takes a copy, and says so.
+4. The child becomes the app. Its own descriptor closes by itself.
+5. At each `connect` the kernel pauses the app and asks the parent.
+
+### A number means nothing in another process
+
+```blood
+let questions = Kernel.pidfd_getfd(PIDFD_GETFD, process, number, 0)?.to_i32()
+```
+
+A descriptor is a small number, and each process has its own list. Number 5 in the child is something else in the parent, or nothing. So sending the number is not enough. `pidfd_getfd` asks the kernel: "give me a copy of that process's number 5". `process` is itself a descriptor, which stands for the child.
+
+The kernel does this only for a process that may look into the other one's memory. A supervisor must be able to do that anyway, because the address the app gave to `connect` is there.
+
+### Waiting for a word
+
+```blood
+let _ = Kernel.write_number(parent, mut number, 4)?
+let word: i32 = 0
+if Kernel.read_number(parent, mut word, 4)? != 4 { return }
+```
+
+If the child became the app at once, its descriptor would be gone before the parent had its copy. So it waits. When the parent fails, its socket closes, `read` answers 0, and the child ends. So the app never starts without somebody to answer for it.
+
+### The same call by another number
+
+```blood
+Door { processor: 0xc000003e, number: 42 },
+Door { processor: 0x40000003, number: 362 },         // 32-bit
+```
+
+A system call is a number, and the number depends on the kind of program. A 64-bit kernel runs 32-bit programs too, and their `connect` is 362. So the filter looks at the kind first. With only the first line, a 32-bit program would connect without a question.
+
+### Is it still the same process?
+
+```blood
+let _ = Kernel.still_there(questions, STILL_THERE, mut q.id) catch { error => return gone(error)? }
+```
+
+The address is read from `/proc/<number>/mem`. If the app is killed just before that, another process may have its number, and what was read is not the app's. So after reading, and before believing it, the example asks the kernel whether the question is still open. If it is, the app was there all the time.
 
 ## When Blood is upgraded
 

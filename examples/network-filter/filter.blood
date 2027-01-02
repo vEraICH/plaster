@@ -1,0 +1,67 @@
+/// The filter: a small program that the kernel runs at every system call of the app. This one picks out
+/// `connect`. Everything here is pure, so it can be tested without a kernel.
+///
+/// The program sees a small record: the call's number, the kind of processor, and the six arguments. It
+/// has one register. It can load four bytes of the record, compare, jump forwards, and give an answer.
+namespace networkfilter.filter
+
+/// One instruction: `struct sock_filter`. The two jumps count from the next instruction.
+@repr(C) @derive(Copy, std.Eq)
+pub struct Instruction {
+    pub code: u16
+    pub if_true: u8
+    pub if_false: u8
+    pub value: u32
+}
+
+// What an instruction does, from the Linux header `linux/bpf_common.h`.
+pub const LOAD: u16 = 0x20                         // BPF_LD | BPF_W | BPF_ABS
+pub const IS_EQUAL: u16 = 0x15                     // BPF_JMP | BPF_JEQ | BPF_K
+pub const ANSWER: u16 = 0x06                       // BPF_RET | BPF_K
+
+// Where things are in the record, `struct seccomp_data` in `linux/seccomp.h`.
+const AT_NUMBER: u32 = 0
+const AT_PROCESSOR: u32 = 4
+
+// Answers, from the same header.
+pub const ASK: u32 = 0x7fc00000                    // SECCOMP_RET_USER_NOTIF
+pub const ALLOW: u32 = 0x7fff0000                  // SECCOMP_RET_ALLOW
+
+/// One way into the kernel that leads to `connect`. A 64-bit kernel also runs 32-bit programs, and for
+/// those the same call has another number.
+@derive(Copy)
+pub struct Door {
+    /// The kind of processor, as the kernel puts it in the record: an `AUDIT_ARCH_` number.
+    pub processor: u32
+    pub number: u32
+}
+
+/// Every `connect` that a kernel for this processor has. The numbers are from the kernel's own tables.
+pub fn doors(cpu: std.os.CpuArch) -> Vec<Door> {
+    match cpu {
+        std.os.CpuArch.X86_64 => [
+            Door { processor: 0xc000003e, number: 42 },
+            Door { processor: 0xc000003e, number: 0x4000002a },  // x32: 42 and the bit that marks the kind
+            Door { processor: 0x40000003, number: 362 },         // 32-bit
+        ],
+        std.os.CpuArch.Aarch64 => [
+            Door { processor: 0xc00000b7, number: 203 },
+            Door { processor: 0x40000028, number: 283 },         // 32-bit
+        ],
+    }
+}
+
+/// The program: ask about a call that comes through one of the doors, and allow every other.
+pub fn build(doors: Vec<Door>) -> Vec<Instruction> {
+    let program: Vec<Instruction> = []
+    for door in doors {
+        // Five instructions for each door. Whatever does not fit jumps to the one after them.
+        program.push(Instruction { code: LOAD, if_true: 0, if_false: 0, value: AT_PROCESSOR })
+        program.push(Instruction { code: IS_EQUAL, if_true: 0, if_false: 3, value: door.processor })
+        program.push(Instruction { code: LOAD, if_true: 0, if_false: 0, value: AT_NUMBER })
+        program.push(Instruction { code: IS_EQUAL, if_true: 0, if_false: 1, value: door.number })
+        program.push(Instruction { code: ANSWER, if_true: 0, if_false: 0, value: ASK })
+    }
+    program.push(Instruction { code: ANSWER, if_true: 0, if_false: 0, value: ALLOW })
+    program
+}
