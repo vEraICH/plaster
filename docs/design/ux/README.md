@@ -6,7 +6,7 @@ The other pages in [`docs/design/`](../) say how plaster works. The pages here s
 
 | Page | What it is |
 |---|---|
-| | Nothing yet |
+| [`morning-check.md`](morning-check.md) | The first user journey: a devops person asks whether a container did anything new last night. Six steps, and what she must see at each |
 
 Pages are named `short-name.md`, like the rest of the docs. Who does what, and how work passes between the Designer and the architect, is in the [working agreement](../../working-agreement.md#the-designer-and-the-architect).
 
