@@ -68,8 +68,8 @@ Decided by the owner on 31 December 2026, after [the first trial of the team](re
 
 ## Known constraints
 
-- The Designer has no memory between sessions either. Its role, and what it has designed, must be written in the repository.
 - The architect has no memory between sessions. Decisions must be written down in this repository, and these docs are the source of truth.
+- The Designer has no memory between sessions either. Its role, and what it has designed, must be written in the repository.
 - Blood is pre-alpha and new, and no model knows it well. Builder agents must load the instructions for coding agents that ship in the [Blood repository](https://github.com/anomalyco/blood) before writing Blood.
 
 ## First deliverables from the architect
