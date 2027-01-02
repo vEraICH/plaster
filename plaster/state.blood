@@ -111,8 +111,11 @@ pub fn update(root: str, container: Container) needs { std.sys.Fs } fails { std.
 
 /// Takes the container `id` for this command alone: whoever else asks while this one has it gets
 /// nothing. It lasts until the answer is closed or this process ends, however it ends, so a killed
-/// command keeps nobody out. It binds only those that ask. It is on the folder, because `plaster.json` is
-/// another file each time it is written.
+/// command keeps nobody out. It is on the folder, because `plaster.json` is another file each time it is
+/// written.
+///
+/// It binds only those that ask. **Whatever removes a container's folder must ask first.** The clean-up of a
+/// `create` that failed does not yet.
 pub fn hold(root: str, id: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     let folder = find(root, id)?
     let held = std.sys.Fs.open(folder, .ReadNonBlockNoFollow)?

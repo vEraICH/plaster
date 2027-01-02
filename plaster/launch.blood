@@ -551,8 +551,7 @@ pub fn release(root: str, id: str, log: plaster.report.Log) -> u8 needs { plaste
         if container.status != .Created { return stop(log, FAILED, not_created(id, status_name(container.status))) }
         let pipe = plaster.state.pipe_of(root, id)
         doing = "open the named pipe ${pipe}"
-        // The process is reached through its pipe and never by its number. So what is sent can go to no
-        // other process, also when the one that was just looked at has ended since.
+        // The process is reached through its pipe and never by its number, which may be another's by now.
         let to = match try plaster.kernel.Kernel.open_to_tell(pipe) {
             .Ok(file) => file,
             .Err(error) => if error.code == plaster.kernel.ENXIO {
@@ -561,6 +560,13 @@ pub fn release(root: str, id: str, log: plaster.report.Log) -> u8 needs { plaste
         }
         // Before anything is sent, so that what nobody takes can be taken back.
         let from = plaster.kernel.Kernel.open_to_hear(pipe)?
+        // The container may have been taken away and made again since it was read, by something that does
+        // not ask for `hold`. Then these may be the new one's pipe. No two containers have the same
+        // process, so what reads the same is the same, and what is sent can only go to its process.
+        let now = plaster.state.load(root, id)?
+        if now != container {
+            return stop(log, FAILED, if now.status == .Created { "the container ${quoted(id)} was made again while this started it. Nothing was started" } else { not_created(id, status_name(now.status)) })
+        }
         // A signal to end must not stop this half way. It is too late for one.
         doing = "block the signals that would end it half way"
         let _ = plaster.kernel.Kernel.block_signals(PASSED_ON.to_vec())?
