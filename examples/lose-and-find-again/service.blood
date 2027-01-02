@@ -1,0 +1,354 @@
+/// A stand-in for plaster. It keeps the record of one run and offers it to any number of monitors.
+///
+/// What the container does is typed by you: each line on its input, such as `open /etc/hosts`, is
+/// one thing that happened. The line `end` ends the service in good order. The input is a terminal
+/// or a pipe: the kernel cannot wait for an ordinary file.
+///
+/// One loop does everything. It sleeps until something can be done, and never waits for one
+/// monitor: every socket is non-blocking, so a monitor that does not read cannot hold it up.
+namespace again.service
+
+/// How many items are kept in memory. Older ones are forgotten, and a monitor that comes back later
+/// than that is missing them.
+const KEPT: u64 = 1000
+
+/// What woke the loop. Any other token is a monitor's socket.
+const DOOR: u64 = 1_000_000
+const TYPED: u64 = 1_000_001
+
+/// Read and write for the owner, nothing for anyone else. The record says what a container did. And
+/// whoever can read the lock file can take the lock, and keep plaster from starting.
+const OWNER_ONLY: u32 = 0o600
+
+struct Record {
+    run: str,
+    newest: u64,
+    kept: Vec<again.Seen>,
+}
+
+/// Gives the item the next number. Numbers are given here and nowhere else.
+fn add(mut r: Record, action: str, target: str) -> again.Seen {
+    r.newest += 1
+    let item = again.Seen { number: r.newest, container: "web-api", action: action.clone(), target: target.clone() }
+    again.push_up_to(mut r.kept, KEPT, item)
+    item
+}
+
+fn page_after(r: Record, after: u64) -> again.Page {
+    let items: Vec<again.Seen> = []
+    for item in r.kept {
+        if item.number > after && items.len() < again.PAGE_ITEMS { items.push(item.clone()) }
+    }
+    again.Page { run: r.run.clone(), newest: r.newest, items: items }
+}
+
+/// Reads a record back from its file: one item per line. A service killed in the middle of writing
+/// leaves a last line that cannot be read. Nobody was told about that item, so it is left out.
+///
+/// The cut can be in the middle of a letter. So each line becomes text by itself: one bad line must
+/// not make the whole record unreadable.
+fn read_back(run: str, bytes: [u8]) -> Record {
+    let r = Record { run: run.clone(), newest: 0, kept: [] }
+    for line in lines_of(bytes) {
+        let item: again.Seen = std.json.decode<again.Seen>(line) catch { std.json.Bad { .. } => continue }
+        r.newest = item.number
+        again.push_up_to(mut r.kept, KEPT, item)
+    }
+    r
+}
+
+/// The lines that are text. Pure.
+fn lines_of(bytes: [u8]) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    while start < bytes.len() {
+        let end = std.bytes.find_byte(bytes, start, bytes.len(), '\n')
+        let line = bytes[start..end]
+        start = end + 1
+        let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => continue }
+        lines.push(text)
+    }
+    lines
+}
+
+/// One connected monitor.
+///
+/// What plaster holds for it has a limit: at most one reply and one notice. `told` keeps the notices
+/// to one, and no question is read while a reply still waits to be sent.
+struct Visitor {
+    fd: std.os.Fd,
+    reader: protocol.framing.Reader,
+    to_send: std.bytes.Bytes,
+    /// It was told that there is something new, and has not asked since.
+    told: bool,
+}
+
+/// This visitor broke the rules of the conversation. It is hung up on; the others are not touched.
+@derive(Copy)
+struct Broken {}
+
+fn tell(mut v: Visitor) {
+    if v.told { return }
+    jsonrpc.encode_notification_no_params_into(again.CHANGED, mut v.to_send)
+    v.to_send.push_byte('\n')
+    v.told = true
+}
+
+fn answer(mut v: Visitor, r: Record, message: [u8]) fails { Broken } {
+    try {
+        let .Request { request } = jsonrpc.parse_message_bytes(message)? else { fail Broken {} }
+        if request.method != again.READ {
+            jsonrpc.encode_error_into(request.id, jsonrpc.RpcError.method_not_found(), mut v.to_send)
+        } else {
+            let wanted = request.decode_params<again.Ask>()?
+            jsonrpc.encode_result_into<again.Page>(request.id, page_after(r, wanted.after), mut v.to_send)
+            v.told = false
+        }
+        v.to_send.push_byte('\n')
+    } catch { _ => fail Broken {} }
+}
+
+/// Sends what waits, and answers questions, until the socket takes no more or there is nothing left.
+fn serve(mut v: Visitor, r: Record, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Broken } {
+    loop {
+        while v.to_send.len() > 0 {
+            let sent = std.sys.Net.send_from(v.fd, v.to_send, 0) catch {
+                std.sys.IoError { kind, path } => if kind == .WouldBlock { break } else { fail std.sys.IoError { kind: kind, path: path } },
+            }
+            v.to_send.consume(sent)
+        }
+        if v.to_send.len() > 0 { break }
+        let next = v.reader.next() catch { _ => fail Broken {} }
+        let .Some(message) = next else { break }
+        answer(mut v, r, message)?
+    }
+    // While a reply waits, listen only for "there is room again". That is what stops a monitor that
+    // asks and asks, and never reads, from filling this program's memory.
+    let wanted = if v.to_send.len() > 0 { std.sys.InterestFlag.Writable } else { std.sys.InterestFlag.Readable }
+    std.sys.Poll.modify_fd(mut poll, v.fd.borrow(), token_of(v), std.sys.Interest.of(wanted))?
+}
+
+fn token_of(v: Visitor) -> std.sys.Token { std.sys.Token { raw: v.fd.borrow().raw_fd().to_u64() } }
+
+/// Takes in what a monitor sent, and serves it. `false`: it has gone, or must go.
+fn woken(mut v: Visitor, r: Record, event: std.sys.PollEvent, mut poll: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll } {
+    try {
+        if event.readable {
+            let piece = std.bytes.Bytes.new()
+            // 0 bytes: the monitor has left. Half a question in `reader` goes with it.
+            if std.sys.Net.recv_upto(v.fd, mut piece, 65536)? == 0 { return false }
+            v.reader.push(piece)
+        } else if event.hangup || event.error {
+            return false
+        }
+        serve(mut v, r, mut poll)?
+        true
+    } catch { std.sys.IoError { .. } => false, Broken {} => false }
+}
+
+fn let_in(door: std.os.Fd, mut visitors: Vec<Visitor>, mut poll: std.sys.Poller) needs { std.sys.Host } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept_nonblocking(door)?
+    let v = Visitor { fd: move fd, reader: protocol.framing.Reader.new(), to_send: std.bytes.Bytes.new(), told: false }
+    visitors.push_linear(move v)
+    let at = visitors.len() - 1
+    std.sys.Poll.register_fd(mut poll, visitors[at].fd.borrow(), token_of(visitors[at]), std.sys.Interest.of(.Readable))?
+    let who = std.sys.Unix.peer(visitors[at].fd)?
+    std.sys.Stdio.write_out("service: a monitor came, run by user ${who.uid()}. Connected: ${visitors.len()}\n")?
+}
+
+/// The loop. Returns when `end` was typed.
+fn run(door: std.os.Fd, file: std.os.Fd, mut r: Record) needs { std.sys.Host } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let visitors: Vec<Visitor> = Vec.new_linear<Visitor>()
+    let end: Result<(), std.sys.IoError> = try loop_until_the_end(door, file, mut r, mut visitors, mut poll)
+    Vec.drain_with<Visitor>(move visitors, { move v =>
+        let Visitor { fd, .. } = move v
+        std.sys.Net.close_quiet(move fd)
+    })
+    std.sys.Poll.close(mut poll)?
+    if end is .Err(e) { fail e }
+}
+
+fn loop_until_the_end(door: std.os.Fd, file: std.os.Fd, mut r: Record, mut visitors: Vec<Visitor>, mut poll: std.sys.Poller) needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Poll.register_fd(mut poll, door.borrow(), std.sys.Token { raw: DOOR }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: TYPED }, std.sys.Interest.of(.Readable))?
+    let typed = std.bytes.Bytes.new()
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
+        for event in ready {
+            if event.token.raw == DOOR {
+                // One that leaves while it is being let in is no reason to stop.
+                let_in(door, mut visitors, mut poll) catch {
+                    std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("service: letting one in failed: ${kind.message()}"),
+                }
+            } else if event.token.raw == TYPED {
+                if std.sys.Stdio.read_in(mut typed)? == 0 {
+                    std.sys.Poll.deregister(mut poll, 0)?
+                    continue
+                }
+                if take_typed(mut typed, file, mut r)? { return }
+                for i in 0..visitors.len() { tell(mut visitors[i]) }
+            } else {
+                for i in 0..visitors.len() {
+                    if token_of(visitors[i]) != event.token { continue }
+                    if !woken(mut visitors[i], r, event, mut poll) { send_away(mut visitors, i)? }
+                    break
+                }
+            }
+        }
+        // Send the notices. One that cannot be sent now waits in `to_send`.
+        let i: u64 = 0
+        while i < visitors.len() {
+            let fine = try { serve(mut visitors[i], r, mut poll)?; true } catch { std.sys.IoError { .. } => false, Broken {} => false }
+            if fine { i += 1 } else { send_away(mut visitors, i)? }
+        }
+    }
+}
+
+fn send_away(mut visitors: Vec<Visitor>, i: u64) needs { std.sys.Host } fails { std.sys.IoError } {
+    let Visitor { fd, .. } = visitors.swap_remove(i) catch { std.NotFound {} => return }
+    std.sys.Net.close_quiet(move fd)
+    std.sys.Stdio.write_out("service: a monitor left. Connected: ${visitors.len()}\n")?
+}
+
+/// Every whole line typed becomes an item. True if `end` was typed.
+///
+/// The item is written to the file before any monitor can be told about it. So no monitor has ever
+/// seen a number that a restarted service does not know.
+fn take_typed(mut typed: std.bytes.Bytes, file: std.os.Fd, mut r: Record) -> bool needs { std.sys.Host } fails { std.sys.IoError } {
+    let whole = typed.len()
+    while whole > 0 && typed.byte(whole - 1) != '\n' { whole -= 1 }
+    let lines = lines_of(typed.view_range(0, whole))
+    typed.consume(whole)
+    for line in lines {
+        if line == "end" { return true }
+        let words = line.split_once(" ") catch { std.NotFound {} => continue }
+        keep(mut r, file, words.before, words.after)?
+    }
+    false
+}
+
+fn keep(mut r: Record, file: std.os.Fd, action: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let item = add(mut r, action, target)
+    std.sys.Fs.write_all(file, "${std.json.encode(item)}\n")?
+}
+
+/// Everything from taking the lock to letting it go.
+///
+/// The lock, and not the socket file, says whether a service is running here. The kernel lets go of
+/// it when its holder ends, also when it was killed. A socket file stays behind and says nothing.
+fn hold(folder: str, name: str, lock: std.os.Fd) needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    let file_name = std.path.join(folder, "$name.record")
+    let known: Vec<u8> = if std.sys.Fs.exists(file_name)? { std.sys.Fs.read(file_name)? } else { [] }
+    let r = read_back(name, known)
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file_name), .Append, OWNER_ONLY)?
+    defer std.sys.Fs.close_quiet(move file)
+    if !known.is_empty() {
+        // Nobody can count what happened while nobody watched. So no number will be missing, and
+        // the record has to say it in words. The newline ends a line that was cut short.
+        std.sys.Fs.write_all(file, "\n")?
+        keep(mut r, file, "not-watched", "plaster stopped and started again here")?
+    }
+
+    // With the lock held, a socket file that is already here belongs to nobody.
+    let path = again.socket_in(folder)
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let door = std.sys.Unix.listen_with_mode(path, 8, OWNER_ONLY)?
+    defer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true)?
+    std.sys.Stdio.write_out("service: run '$name', item ${r.newest} is the newest, ready\n")?
+    run(door, file, mut r)?
+    std.sys.Fs.remove(path)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: service FOLDER RUN")
+            return 2
+        }
+        try {
+            let lock_name = std.path.OsPath.from_str(std.path.join(args[0], "plaster.lock"))
+            let lock = std.sys.Fs.open_mode_os(lock_name, .ReadWriteCreateNoFollow, OWNER_ONLY)?
+            defer std.sys.Fs.close_quiet(move lock)
+            hold(args[0], args[1], lock)?
+            0
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let why = if kind == .WouldBlock { "another service is already running here" } else { "${kind.message()} $path" }
+                std.sys.Stdio.eprintln("service: $why")
+                1
+            },
+        }
+    }
+}
+
+priv fn empty(run: str) -> Record { Record { run: run.clone(), newest: 0, kept: [] } }
+
+test "a reply starts after the number asked for, and holds no more than a page" {
+    let r = empty("a")
+    for n in 1..=100 { let _ = add(mut r, "open", "/file-$n") }
+    let page = page_after(r, 10)
+    assert page.newest == 100
+    assert page.items.len() == again.PAGE_ITEMS
+    assert page.items[0].number == 11
+    assert page_after(r, 100).items.is_empty()
+}
+
+test "the oldest items are forgotten, and the numbers go on" {
+    let r = empty("a")
+    for n in 1..=KEPT + 5 { let _ = add(mut r, "open", "/file-$n") }
+    assert r.kept.len() == KEPT
+    assert page_after(r, 0).items[0].number == 6
+}
+
+test "a record comes back from its file without the line that was cut short" {
+    let r = empty("a")
+    let file = std.bytes.Bytes.new()
+    for n in 1..=3 { file.push_str("${std.json.encode(add(mut r, "open", "/file-$n"))}\n") }
+    // Cut inside the letter \u{e9}, which is two bytes.
+    file.push_str("{\"number\":4,\"container\":\"caf")
+    file.push_byte(0xc3)
+    let back = read_back("a", file)
+    assert back.newest == 3
+    assert back.kept == r.kept
+}
+
+test "a monitor that does not read is held one notice, however much happens" {
+    provide { std.sys.Host } {
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move theirs)
+        let v = Visitor { fd: move ours, reader: protocol.framing.Reader.new(), to_send: std.bytes.Bytes.new(), told: false }
+        for _ in 0..1000 { tell(mut v) }
+        let held = v.to_send.len()
+        let Visitor { fd, .. } = move v
+        std.sys.Net.close_quiet(move fd)
+        assert held < 100
+    }
+}
+
+test "a monitor that asks and never reads is held one reply" {
+    provide { std.sys.Host } {
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move theirs)
+        let v = Visitor { fd: move ours, reader: protocol.framing.Reader.new(), to_send: std.bytes.Bytes.new(), told: false }
+        std.sys.Poll.register_fd(mut poll, v.fd.borrow(), token_of(v), std.sys.Interest.of(.Readable)) ?? ()
+        let r = empty("a")
+        for n in 1..=again.PAGE_ITEMS { let _ = add(mut r, "open", "/file-$n") }
+        let one_reply = std.json.encode(page_after(r, 0)).len() + 100
+
+        for _ in 0..1000 { v.reader.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"record.read\",\"params\":{\"after\":0}}\n") }
+        let fine = try { serve(mut v, r, mut poll)?; true } catch { std.sys.IoError { .. } => false, Broken {} => false }
+        let held = v.to_send.len()
+        let Visitor { fd, .. } = move v
+        std.sys.Net.close_quiet(move fd)
+        assert fine
+        // It is not empty, so the socket is full, and the other questions wait.
+        assert held > 0 && held <= one_reply
+    }
+}

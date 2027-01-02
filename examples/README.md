@@ -24,8 +24,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`system-call-filter`](system-call-filter/) | Turns Docker's list of allowed system calls into a kernel filter, and shows an allowed call working and a refused one failing |
 | [`ask-systemd`](ask-systemd/) | Asks systemd for a cgroup with limits, puts a waiting process in it, and only then lets the program start |
 | [`device-filter`](device-filter/) | Turns Docker's list of allowed devices into a small program for the kernel, attaches it to a cgroup, and shows one device allowed and one refused |
+| [`lose-and-find-again`](lose-and-find-again/) | A service that is killed and comes back, and two monitors at once that say when they are not live and find it again |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), the next to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md), the next to [the report on systemd](../docs/reports/2027-01-a-cgroup-from-systemd.md), and the last to [the device filter report](../docs/reports/2027-01-a-device-filter-from-blood.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), the next to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md), the next to [the report on systemd](../docs/reports/2027-01-a-cgroup-from-systemd.md), the next to [the device filter report](../docs/reports/2027-01-a-device-filter-from-blood.md), and the last to [the report on losing plaster](../docs/reports/2027-01-when-plastermon-loses-plaster.md).
 
 ## Running them
 
@@ -861,6 +862,68 @@ A `std.os.Fd` must be given back, and the compiler refuses a function that forge
 ### Saying the same thing twice, in a test
 
 `meaning`, in `filter_tests.blood`, says what the setting means in another and slower way: for each kind of access by itself, the last line about it decides. The test compares the program with that for 392 questions under each of twelve settings. It does not know how the program is built, so a wrong jump cannot hide in both.
+
+## Losing plaster and finding it again
+
+[`lose-and-find-again`](lose-and-find-again/) follows on from `plastermon-sketch`. There, one monitor talks to one service, and when either goes it is over. Here the service may be killed and come back, and there may be many monitors. It needs no root. [Its README](lose-and-find-again/README.md#running-it) says how to run it by hand, in three terminals. Or let `drive.py` do all that can go wrong, and read what it prints.
+
+Read `protocol.blood` first: one request, one notice. Then `take_in` and `picture` in `monitor.blood`, and then `serve` in `service.blood`.
+
+### "What came after 57?"
+
+```blood
+pub struct Ask {
+    pub after: u64,
+}
+```
+
+Every item has a number, one higher than the last. So the monitor's only question is "what came after the last one I have?". It is the same question at the start, after a notice, and after an hour alone. The service need not remember who has read what.
+
+`take_in` decides what a reply means. It has no `needs`, so each case has a test with no socket: a number that is missing, another run, the same reply twice.
+
+### Silence has to end somewhere
+
+```blood
+let patience: Option<u64> = if silent { .None } else if asked { .Some(REPLY_MS * MS) } else { .Some(QUIET_MS * MS) }
+let _ = std.sys.Poll.wait(mut poll, mut ready, patience)?
+```
+
+`Poll.wait` sleeps until a socket has something, or until the time is over. `.None` means for ever. A service that is stuck keeps its connection open and says nothing. So the monitor asks once after a quiet time, and if no reply comes, it says so.
+
+### One loop for everybody
+
+```blood
+let sent = std.sys.Net.send_from(v.fd, v.to_send, 0) catch {
+    std.sys.IoError { kind, path } => if kind == .WouldBlock { break } else { fail std.sys.IoError { kind: kind, path: path } },
+}
+```
+
+The sketch's service gives its one monitor all its time. This one has one loop for all. Its sockets are *non-blocking*: where an ordinary one would sleep until there is room, a non-blocking one fails with `WouldBlock`. Then the loop goes on with the next monitor, and asks the kernel to say when there is room.
+
+### A list of values that must be used up
+
+```blood
+let visitors: Vec<Visitor> = Vec.new_linear<Visitor>()
+Vec.drain_with<Visitor>(move visitors, { move v => ... close its socket ... })
+```
+
+A `Visitor` holds a socket, which [must be used up](#some-values-must-be-used-up). So the visitor must be as well, and so must the list. `new_linear` makes such a list, and `drain_with` empties it. The compiler refused an early version in which a `?` could leave while the list was full.
+
+### A lock that ends with its holder
+
+```blood
+std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+```
+
+A socket is also a file, and the file stays when its program is killed. So the file does not show that anybody is there. The lock does: the kernel lets go of it when the program ends, however it ends. Whoever gets the lock may remove the old file.
+
+### A package from a commit
+
+```blood
+Dep { name: "protocol", source: .Git { url: "...", rev: "ed266b5...", path: "protocol" }, caps: [] }
+```
+
+The example uses plaster's own `protocol` package. Blood takes a package by its folder only inside one workspace, and the examples are not in plaster's. So this one names a commit. That suits an example: it goes on using what was tried.
 
 ## When Blood is upgraded
 
