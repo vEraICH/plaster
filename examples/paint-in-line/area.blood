@@ -1,0 +1,120 @@
+/// What the live area shows, and the bytes that print a line above it. Nothing here touches a
+/// terminal, so all of it is tested in memory.
+namespace inline
+
+/// The live area is never taller than this, however many rows there are. The rest is counted.
+pub const MOST_LINES: u64 = 10
+
+/// One thing that happened: a line for the feed, which is also a row in the live area.
+pub struct Item {
+    pub name: str
+    pub detail: str
+}
+
+pub struct State {
+    pub items: Vec<Item>
+    /// The row the arrow keys have chosen.
+    pub cursor: u64
+    /// The row that is open. Rows are only ever added at the end, so a number keeps its meaning.
+    pub open: Option<u64>
+    /// Lines that wait to be printed above the live area.
+    pub to_print: Vec<str>
+}
+
+@derive(Copy)
+pub enum Kind {
+    Row,
+    Chosen,
+    Detail,
+    Status,
+}
+
+pub struct Line {
+    pub kind: Kind
+    pub text: str
+}
+
+/// Takes in one thing that happened. The text may come from a container, so every character
+/// that a terminal would obey is made visible first: a line in the history can never be
+/// painted over again.
+pub fn take_in(mut s: State, name: str, detail: str) {
+    let safe = std.text.escape_term_hazards(name)
+    s.to_print.push("new: $safe")
+    s.items.push(Item { name: move safe, detail: std.text.escape_term_hazards(detail) })
+}
+
+pub fn up(mut s: State) {
+    if s.cursor > 0 { s.cursor -= 1 }
+}
+
+pub fn down(mut s: State) {
+    if s.cursor + 1 < s.items.len() { s.cursor += 1 }
+}
+
+/// Enter opens the chosen row, or closes it when it is the open one.
+pub fn toggle(mut s: State) {
+    s.open = if s.open == .Some(s.cursor) { .None } else { .Some(s.cursor) }
+}
+
+/// The lines of the live area, at most `room` of them. The status line always stays. When the
+/// rows do not fit, those around the cursor are shown.
+pub fn live_lines(s: State, room: u64) -> Vec<Line> {
+    let all: Vec<Line> = []
+    let chosen_at: u64 = 0
+    for i in 0..s.items.len() {
+        let mark = if s.open == .Some(i) { "v" } else { ">" }
+        if i == s.cursor {
+            chosen_at = all.len()
+            all.push(Line { kind: .Chosen, text: "* $mark ${s.items[i].name}" })
+        } else {
+            all.push(Line { kind: .Row, text: "  $mark ${s.items[i].name}" })
+        }
+        if s.open == .Some(i) { all.push(Line { kind: .Detail, text: "      ${s.items[i].detail}" }) }
+    }
+    let most = std.num.max(std.num.min(room, MOST_LINES), 1)
+    let fit = std.num.min(all.len(), most - 1)
+    // Start so that the chosen row is in view, with its detail when there is place for both.
+    let last = std.num.min(chosen_at + 2, all.len())
+    let from = std.num.min(last.saturating_sub(fit), chosen_at)
+    let shown: Vec<Line> = []
+    for i in from..from + fit {
+        shown.push(Line { kind: all[i].kind, text: all[i].text.clone() })
+    }
+    shown.push(Line { kind: .Status, text: "${s.items.len()} new. Up and Down move, Enter opens, q quits" })
+    shown
+}
+
+/// Describes the live area to `tui`, which works out what has to be sent.
+pub fn draw(s: State, room: u64, mut v: tui.View<u8>) {
+    let theme = v.theme()
+    v.col(tui.Box {}) { mut v =>
+        for line in live_lines(s, room) {
+            match line.kind {
+                .Row => v.text(line.text),
+                .Chosen => v.text(line.text, .{ bold: true, foreground: theme.accent.foreground }),
+                .Detail | .Status => v.text(line.text, .{ dim: true }),
+            }
+        }
+    }
+}
+
+/// Plain text, and then empty everything from the cursor down. The cursor must be at the left
+/// edge, and ends there.
+///
+/// "Erase from here down" (`[J`) alone would be shorter. But when the cursor is in the window's
+/// top left corner, tmux takes that for "clear the screen", and keeps a copy of what stood there
+/// in the history. So this empties the first line by itself (`[K`), goes one place to the right
+/// (`[C`), and erases from there.
+pub const EMPTY_BELOW: str = "\u{1b}[0m\u{1b}[K\u{1b}[C\u{1b}[J\r"
+
+/// The bytes that come before a frame `tui` paints anew. `tui` leaves the cursor at the live
+/// area's top left corner. So: empty what stands there, then print `lines` as ordinary lines.
+/// What `tui` paints next starts below them.
+pub fn push_before_frame(mut out: std.bytes.Bytes, lines: Vec<str>) {
+    out.push_str("\r")
+    out.push_str(EMPTY_BELOW)
+    for line in lines {
+        out.push_str(line)
+        out.push_str("\r\n")
+    }
+}
