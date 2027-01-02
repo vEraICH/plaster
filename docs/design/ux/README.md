@@ -52,6 +52,14 @@ Later, when plaster asks:
 - How a very wide rule is marked. Decision 13 left this open.
 - How a rule that lives only on the host is shown as "not yet in the project".
 
+### Research questions the Designer keeps
+
+Decided by the owner on 2 January 2027: the Designer writes the specification and the acceptance criteria for research that a design depends on, as issues labelled `kind:research`. The architect reviews them, and the Orchestrator assigns them. None is written as an issue yet. The list so far:
+
+- **Painting in line.** Can plastermon draw in the terminal's normal flow, as Claude Code does, and repaint only its last lines when news arrives, with no flicker? The trials of Blood's `tui` package all took the whole screen. The owner wants the terminal form to work this way.
+- **What is left behind.** When plastermon ends after painting in line, is what it showed still in the terminal's history, so that a person can select and copy it?
+- **A hard place.** The same, through a remote login, inside `tmux`, and when the window changes size.
+
 ### Limits to design within
 
 - **Docker reads some of plaster's words.** Kernel phrases such as `no such file or directory`, `permission denied`, `container not running` and `does not exist` must stay in a message as they are. The reports [what Docker sends](../../reports/2027-01-what-docker-sends.md) and [plaster beside runc](../../reports/2027-01-plaster-beside-runc.md) list them.
