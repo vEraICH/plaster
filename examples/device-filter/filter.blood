@@ -1,0 +1,177 @@
+/// Turns the setting into a program for the kernel. Everything here is pure: no kernel call is made,
+/// so all of it can be tested without one.
+///
+/// The kernel runs the program each time a process of the cgroup opens a device or makes a file for
+/// one. The program gets the address of a small record in register 1: what is wanted, and the
+/// device's two numbers. It leaves its answer in register 0: 0 refuses, 1 allows.
+namespace devicefilter.filter
+
+/// One instruction: `struct bpf_insn`. A jump counts from the next instruction.
+@repr(C) @derive(Copy, std.Eq)
+pub struct Instruction {
+    pub code: u8
+    /// Two registers in one byte: the one that is changed or looked at in the low half, and the one
+    /// that is read from in the high half.
+    pub registers: u8
+    pub jump: i16
+    pub value: i32
+}
+
+/// Why a setting cannot become a filter.
+@derive(std.Eq, std.Show)
+pub enum Error {
+    /// The setting uses a word or a number that no device can have, or that this example does not know.
+    NotHandled { word: str },
+    /// Older kernels take at most 4096 instructions.
+    TooLong { length: u64 },
+}
+
+// What an instruction does, from the Linux headers `linux/bpf_common.h` and `linux/bpf.h`.
+const LOAD: u8 = 0x61                              // BPF_LDX | BPF_MEM | BPF_W
+const KEEP_BITS: u8 = 0x54                         // BPF_ALU | BPF_AND | BPF_K
+const SHIFT_RIGHT: u8 = 0x74                       // BPF_ALU | BPF_RSH | BPF_K
+const SET: u8 = 0xb7                               // BPF_ALU64 | BPF_MOV | BPF_K
+const JUMP: u8 = 0x05                              // BPF_JMP | BPF_JA
+const JUMP_IF_OTHER: u8 = 0x55                     // BPF_JMP | BPF_JNE | BPF_K
+const JUMP_IF_ANY_BIT: u8 = 0x45                   // BPF_JMP | BPF_JSET | BPF_K
+const END: u8 = 0x95                               // BPF_JMP | BPF_EXIT
+pub const MOST_INSTRUCTIONS: u64 = 4096            // BPF_MAXINSNS
+
+// The record, `struct bpf_cgroup_dev_ctx`. Its first number holds two: the type in the low 16 bits,
+// and what is wanted in the high 16.
+const AT_WANTED_AND_TYPE: i16 = 0
+const AT_MAJOR: i16 = 4
+const AT_MINOR: i16 = 8
+
+pub const BLOCK: i32 = 1                           // BPF_DEVCG_DEV_BLOCK
+pub const CHAR: i32 = 2                            // BPF_DEVCG_DEV_CHAR
+pub const MAKE: i32 = 1                            // BPF_DEVCG_ACC_MKNOD
+pub const READ: i32 = 2                            // BPF_DEVCG_ACC_READ
+pub const WRITE: i32 = 4                           // BPF_DEVCG_ACC_WRITE
+const ALL: i32 = 7
+
+// Which register holds what.
+const ANSWER: u8 = 0
+const RECORD: u8 = 1                               // the kernel puts the record's address here
+const TYPE: u8 = 2
+const WANTED: u8 = 3
+const MAJOR: u8 = 4
+const MINOR: u8 = 5
+
+// The kernel keeps a device's numbers in 12 and 20 bits.
+const MOST_MAJOR: i64 = 4095
+const MOST_MINOR: i64 = 1048575
+
+/// A line of the setting after every word and number in it was checked. `.None` means any.
+@derive(Copy)
+struct Checked {
+    allow: bool
+    kind: Option<i32>
+    major: Option<i32>
+    minor: Option<i32>
+    access: i32
+}
+
+fn step(code: u8, register: u8, jump: i16, value: i32) -> Instruction {
+    Instruction { code, registers: register, jump, value }
+}
+
+fn load(register: u8, at: i16) -> Instruction { step(LOAD, RECORD << 4 | register, at, 0) }
+
+fn number(given: Option<i64>, most: i64) -> Option<i32> fails { Error } {
+    let n = given ?? -1
+    if n == -1 { return .None }
+    // `to_i32` keeps the low 32 bits and drops the rest without a word, so look first.
+    if n < 0 || n > most { fail .NotHandled { word: "device number ${n}" } }
+    .Some(n.to_i32())
+}
+
+fn check(rule: devicefilter.setting.Rule) -> Checked fails { Error } {
+    let kind: Option<i32> = match rule.kind ?? "a" {
+        "a" => .None,
+        "b" => .Some(BLOCK),
+        "c" => .Some(CHAR),
+        other => fail .NotHandled { word: "type ${other}" },
+    }
+    let access: i32 = 0
+    for letter in (rule.access ?? "").chars() {
+        access = access | match letter {
+            'r' => READ,
+            'w' => WRITE,
+            'm' => MAKE,
+            _ => fail .NotHandled { word: "access ${rule.access ?? ""}" },
+        }
+    }
+    // A line that is about no kind of access says nothing. That is more likely a mistake than a wish.
+    if access == 0 { fail .NotHandled { word: "a line without access" } }
+    Checked { allow: rule.allow, kind, major: number(rule.major, MOST_MAJOR)?, minor: number(rule.minor, MOST_MINOR)?, access }
+}
+
+fn answer(allow: bool) -> [Instruction; 2] {
+    [step(SET, ANSWER, 0, if allow { 1 } else { 0 }), step(END, 0, 0, 0)]
+}
+
+/// One line of the setting. It ends with an answer, or goes on after the block if the line is about
+/// another device, or does not settle everything that is wanted.
+fn block_for(rule: Checked) -> Vec<Instruction> {
+    let block: Vec<Instruction> = []
+    for (register, wanted) in [(TYPE, rule.kind), (MAJOR, rule.major), (MINOR, rule.minor)] {
+        if wanted is .Some(value) { block.push(step(JUMP_IF_OTHER, register, 0, value)) }
+    }
+    let tests = block.len()
+    if rule.access != ALL && rule.allow {
+        // Take away what this line allows. If nothing is left, all of it was allowed.
+        block.push(step(KEEP_BITS, WANTED, 0, ALL ^ rule.access))
+        block.push(step(JUMP_IF_OTHER, WANTED, 2, 0))
+    } else if rule.access != ALL {
+        block.push(step(JUMP_IF_ANY_BIT, WANTED, 1, rule.access))
+        block.push(step(JUMP, 0, 2, 0))
+    }
+    for one in answer(rule.allow) { block.push(one) }
+    // A test that does not hold jumps past the end of the block. A block has at most 7 instructions.
+    for i in 0..tests { block[i].jump = (block.len() - i - 1).to_i16() }
+    block
+}
+
+/// The whole program. The last line that is about a device decides, so the program looks at the last
+/// line first, and the first one that fits gives the answer.
+pub fn build(rules: [devicefilter.setting.Rule]) -> Vec<Instruction> fails { Error } {
+    let lines: Vec<Checked> = []
+    for rule in rules { lines.push(check(rule)?) }
+    let program: Vec<Instruction> = [
+        load(TYPE, AT_WANTED_AND_TYPE),
+        step(KEEP_BITS, TYPE, 0, 0xffff),
+        load(WANTED, AT_WANTED_AND_TYPE),
+        step(SHIFT_RIGHT, WANTED, 0, 16),
+        load(MAJOR, AT_MAJOR),
+        load(MINOR, AT_MINOR),
+    ]
+    let settled = false
+    for i in 0..lines.len() {
+        let line = lines[lines.len() - 1 - i]
+        program.append_move(block_for(line))
+        // Nothing gets past a line about everything. The kernel refuses a program with instructions
+        // that can never be reached, so stop here.
+        settled = line.kind.is_none() && line.major.is_none() && line.minor.is_none() && line.access == ALL
+        if settled { break }
+    }
+    // No line is about it: refuse, as `runc` does.
+    if !settled { for one in answer(false) { program.push(one) } }
+    if program.len() > MOST_INSTRUCTIONS { fail .TooLong { length: program.len() } }
+    program
+}
+
+/// One instruction in words.
+pub fn in_words(one: Instruction) -> str {
+    let register = match one.registers & 15 { ANSWER => "answer", TYPE => "type", WANTED => "wanted", MAJOR => "major", _ => "minor" }
+    match one.code {
+        LOAD => "$register = the record's number at ${one.jump}",
+        KEEP_BITS => "$register = $register and ${one.value}",
+        SHIFT_RIGHT => "$register = $register moved right by ${one.value} bits",
+        SET => "$register = ${one.value}",
+        JUMP => "jump over ${one.jump}",
+        JUMP_IF_OTHER => "if $register is not ${one.value}, jump over ${one.jump}",
+        JUMP_IF_ANY_BIT => "if $register has a bit of ${one.value}, jump over ${one.jump}",
+        _ => "end",
+    }
+}
