@@ -208,6 +208,10 @@ From [decision 18](../decisions/0018-what-the-second-research-round-changed.md):
 - **When the watcher ends, the kernel does two opposite things.** For files it allows everything. For the system calls plaster is asked about, such as `connect`, it refuses them. While plaster only observes, the container runs on, and the record and the log say when the watching ended. Where rules are meant to block, the container is stopped.
 - **One socket for each container**, in one folder that plastermon looks through. The protocol gets `record.read` and `record.changed`.
 
+From [decision 19](../decisions/0019-a-container-is-named-by-a-setting.md):
+
+- **A container tells plaster its name with an environment setting.** Runs with the same name are the same container. Without it plaster cannot compare one run with another, and plastermon says so.
+
 ## Two rules that research gave us
 
 Both were learned the hard way in January 2027, and both hold for every part.
