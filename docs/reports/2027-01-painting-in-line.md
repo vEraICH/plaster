@@ -120,6 +120,8 @@ On one machine the gap is a few milliseconds. Through a remote login it should b
 
 The example now waits for the last answer before it ends, but never longer than one second after the start. So leaving later is never held up. A terminal that never answers holds up a person who leaves at once, by up to that second. One that answers later than that still leaves its text. `TERM` ends the program inside Blood's own code, where nothing waits.
 
+**Keys typed during that wait never reach the shell.** The program is still reading the keyboard, so it takes them for its own and drops those it does not know. The reviewer typed `ls` right after `q`, in a terminal that never answers, and it was lost. This matters for plastermon: a person who leaves at once and types the next command can lose it.
+
 This comes from `terminal`, and not from painting in line. So a full-screen program probably has it too. That was not run.
 
 ### Each condition
@@ -186,7 +188,7 @@ The source we read is a copy from 31 December 2026, which may be a little newer 
 ## What it means for the design
 
 - **The in-line design can go on.** List, open row, status line and plaster's notice all work.
-- **plastermon must not end before the terminal has answered,** or its person may run text she never typed. It matters most through a remote login, which is how she works. Waiting as the example does covers `q` and Ctrl-C. `TERM` in the first moments stays open until Blood changes.
+- **plastermon must not end before the terminal has answered,** or a person may run text that nobody typed. It matters most through a remote login, where the answers take longer. Waiting as the example does covers `q` and Ctrl-C. `TERM` in the first moments stays open until Blood changes.
 - **Keep the live area low, and give it a limit.** It must work with any number of rows.
 - **Keep rows short.** A cut row is safe. A folded one is what tmux leaves behind.
 - **Put new rows at the end,** or hold the open row by what it is and not by its place.
@@ -207,7 +209,7 @@ Claude Code has the same choice to make. [Its documentation](https://code.claude
 - macOS and ARM Linux.
 - Drawings or wide characters, such as Chinese, in the rows.
 
-**For the owner to try,** in the terminal she uses, on the Linux machine or through `ssh` to it:
+**For the owner to try,** in a terminal of your own, on the Linux machine or through `ssh` to it:
 
 1. `cd examples/paint-in-line`, then `blood run inline.main -- news=10 burst=200`.
 2. Before 10 seconds are over, select a printed line with the mouse and copy it. Paste it somewhere.
