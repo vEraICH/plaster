@@ -8,7 +8,7 @@ Docker asks the runtime to refuse all devices and then allow a few. On cgroup ve
 
 ## Short answer
 
-**Yes, and it is small.** Docker's setting becomes 97 instructions. It takes about 230 lines of Blood without comments and tests, two kernel commands, no C file, no library and no eBPF compiler. 58,368 questions were asked under this filter, under `runc`'s and under systemd's. No answer differed.
+**Yes, and it is small.** Docker's setting becomes 97 instructions. It takes about 240 lines of Blood without comments and tests, two kernel commands, no C file, no library and no eBPF compiler. 58,368 questions were asked under this filter, under `runc`'s and under systemd's. No answer differed.
 
 **Without it, root in an ordinary Docker container can read the host's disks.** Docker leaves a container `CAP_MKNOD`, so it can make a file for any device, and then only the device filter stops it from opening that file. This was seen with `docker run alpine` and nothing added but a filter that lets disks through. The other guards, the system call filter too, did not stop it.
 
@@ -140,7 +140,7 @@ All observed, with systemd 255, unless it says read.
 
 ## Options for plaster
 
-1. **Build it from the setting. Recommended,** in both cases, with `runc`'s eleven lines added and named. About 230 lines: 170 for reading, checking and building, which ordinary tests cover, and 60 for the kernel. It also serves `--device`, `--privileged` and `--device-cgroup-rule`, which all change the list.
+1. **Build it from the setting. Recommended,** in both cases, with `runc`'s eleven lines added and named. About 240 lines: 170 for reading, checking and building, which ordinary tests cover, and 70 for the kernel. It also serves `--device`, `--privileged` and `--device-cgroup-rule`, which all change the list.
 2. **Fixed bytes, written by hand.** One list of about 70 to 100 instructions for Docker's own setting. It saves most of the 170 lines. But plaster must then compare the setting with the one it knows, and refuse every other by name, so `--device` does not work. Nobody can read the bytes and see what they do.
 3. **Leave it out and say so,** as decided today. Then a container's root can read the host's disks, and the README should say it in those words. If this is chosen, drop `CAP_MKNOD` and mount with `nodev` in the meantime, and say that it is different from Docker.
 4. **For systemd only: give systemd the list.** One more translation to write and test, and it cannot say everything. Not recommended as the only way. It can be added later so that `systemctl show` tells the truth.
