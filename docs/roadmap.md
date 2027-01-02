@@ -12,8 +12,8 @@ Each version is a milestone on GitHub with the same name. The issues in a milest
 | **0.0.2** | It works on ARM | The same, checked on the Linux virtual machine of an ARM Mac, with any fixes that brings |
 | **0.0.3** | The commands Docker uses | `create`, `start`, `kill` and `delete`, called the way a real Docker engine calls them, and plaster remembers each container between calls. `state` too, which the specification asks for and Docker never called |
 | **0.0.4** | A real image starts | What the two recorded images need before they start at all: the `cgroup` and `time` namespaces, the ten mounts, the devices in `/dev`, the cgroup, and the terminal |
-| **0.0.5** | A real image is held | What keeps a container from harming its host: the reduced capabilities, the masked and read-only paths, and the system call filter Docker asks for. plaster says at every run which guard it did not apply |
-| **0.1.0** | **Docker can call plaster** | `docker run --runtime=plaster` starts a small real image and a shell in it, on x86-64 and on ARM, with Docker's direct cgroup driver. The README says at the top what it does not hold yet: the device filter, and the systemd cgroup driver. There is no watching |
+| **0.0.5** | A real image is held | What keeps a container from harming its host: the reduced capabilities, the masked and read-only paths, and the two filters Docker asks for, for system calls and for devices. plaster says at every run which guard it did not apply |
+| **0.1.0** | **Docker can call plaster** | `docker run --runtime=plaster` starts a small real image and a shell in it, on x86-64 and on ARM, with Docker's direct cgroup driver. The README says at the top what it does not hold yet: the systemd cgroup driver. There is no watching |
 | 0.1.x | No new functions | Fixes, hardening, tests and docs |
 | **0.2.0** | plaster observes, and plastermon shows it | plaster records what a container did, report only, and offers it on a local socket. plastermon connects and shows it live. No asking and no rules |
 | 0.2.x | No new functions | Fixes, hardening, tests and docs |
@@ -52,6 +52,6 @@ Until 0.0.5, a program started by plaster cannot see the host's files, but it is
 
 **The system call filter is in 0.1.0**, as part of 0.0.5 ([decision 17](decisions/0017-what-the-first-research-round-changed.md)). Research showed that plaster can build and install it from Blood, with the same answers as `runc` ([report](reports/2027-01-a-system-call-filter-from-blood.md)). Not yet shown: the same on ARM. If ARM turns out hard, the filter ships for x86-64, and plaster says at every run on ARM that it is not applied.
 
-**The device filter is not in 0.1.0.** On current Linux it is a small eBPF program. Research: issue #102. Until it exists, plaster says at every run that it is not applied.
+**The device filter is in 0.1.0 too**, as part of 0.0.5 ([decision 18](decisions/0018-what-the-second-research-round-changed.md)). Without it, root in an ordinary Docker container can read the host's disks ([report](reports/2027-01-a-device-filter-from-blood.md)). The same condition about ARM holds.
 
 **The systemd cgroup driver** is what ordinary servers use. plaster builds the direct way first and refuses the systemd way by name. The systemd way is a step of its own, after its research (issue #114).
