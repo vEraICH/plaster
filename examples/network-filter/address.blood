@@ -1,0 +1,71 @@
+/// What the app wants to reach, read from the bytes it gave to `connect`, and the rule about it. Pure.
+namespace networkfilter.address
+
+// The first two bytes say what kind of address it is. From the Linux header `linux/socket.h`.
+pub const IPV4: u16 = 2                            // AF_INET
+const IPV6: u16 = 10                               // AF_INET6
+
+/// The longest address this looks at: an IPv6 one, `struct sockaddr_in6`.
+pub const MOST_BYTES: u64 = 28
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Address {
+    Network { ip: std.sys.IpAddr, port: u16 },
+    /// Another kind. Nearly always a socket file on this machine. But not every kind stays here:
+    /// `AF_VSOCK`, 40, goes from a virtual machine to its host. This example allows them all.
+    Other { kind: u16 },
+    /// Too short, or it could not be read.
+    Unknown,
+}
+
+pub fn read(bytes: [u8]) -> Address {
+    if bytes.len() < 2 { return .Unknown }
+    // The kind is in this machine's order of bytes. Port and address are in the network's.
+    let kind = std.bytes.load_u16_le(bytes, 0)
+    if kind == IPV4 {
+        if bytes.len() < 8 { return .Unknown }
+        let ip = std.sys.Ipv4Addr.from_bits(std.bytes.load_u32_be(bytes, 4))
+        return .Network { ip: .V4(ip), port: std.bytes.load_u16_be(bytes, 2) }
+    }
+    if kind == IPV6 {
+        if bytes.len() < 24 { return .Unknown }
+        let port = std.bytes.load_u16_be(bytes, 2)
+        let (high, low) = (std.bytes.load_u64_be(bytes, 8), std.bytes.load_u64_be(bytes, 16))
+        // `::ffff:10.9.9.9` is an IPv4 address in IPv6 clothes, and the kernel connects to the IPv4 one.
+        if high == 0 && (low >> 32) == 0xffff {
+            return .Network { ip: .V4(std.sys.Ipv4Addr.from_bits((low & 0xffffffff).to_u32())), port }
+        }
+        let octets: [u8; 16] = [0; 16]
+        for i in 0..16 { octets[i] = bytes[8 + i] }
+        return .Network { ip: .V6(std.sys.Ipv6Addr.from_octets(octets)), port }
+    }
+    .Other { kind }
+}
+
+/// The rule: this machine is allowed, and so is what is not an IP address.
+pub fn allowed(address: Address) -> bool {
+    match address {
+        .Network { ip: .V4(ip), .. } => (ip.bits() >> 24) == 127,
+        .Network { ip: .V6(ip), .. } => ip == std.sys.Ipv6Addr.LOCALHOST,
+        .Other { .. } => true,
+        .Unknown => false,
+    }
+}
+
+pub fn text(address: Address) -> str {
+    match address {
+        .Network { ip: .V4(ip), port } => "${ip.text()}:${port}",
+        .Network { ip: .V6(ip), port } => "[${ip.text()}]:${port}",
+        .Other { kind } => "something that is not the network (kind ${kind})",
+        .Unknown => "an address that cannot be read",
+    }
+}
+
+/// The bytes of an IPv4 address, as `connect` wants them: `struct sockaddr_in`.
+pub fn ipv4(ip: std.sys.Ipv4Addr, port: u16) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.filled(16, 0)
+    std.bytes.store_u16_le_slice(mut bytes, 0, IPV4)
+    std.bytes.store_u16_be_slice(mut bytes, 2, port)
+    std.bytes.store_u32_be_slice(mut bytes, 4, ip.bits())
+    bytes
+}

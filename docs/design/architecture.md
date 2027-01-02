@@ -65,7 +65,7 @@ Blood lets a package declare C functions as a service, and lets a test replace a
 
 This is the same idea plaster applies to containers: code says what it needs, and gets nothing else.
 
-The research so far has needed no C. One example starts a whole container, with its own namespaces and root folder and a program with arguments, and watches its files, from Blood alone. See [the container report](../reports/2026-12-container-in-blood.md). The one piece still done in C in an example is installing the network filter.
+The research so far has needed no C. One example starts a whole container, with its own namespaces and root folder and a program with arguments, and watches its files, from Blood alone. See [the container report](../reports/2026-12-container-in-blood.md). The network filter is installed from Blood alone too, in another example. See [the network filter report](../reports/2027-01-a-network-filter-from-blood.md).
 
 A few kernel calls have no libc name and are reached by number, and the number differs between x86-64 and ARM. `kernel` chooses by processor, and nothing outside `kernel` sees a number.
 
@@ -232,12 +232,12 @@ Answered since version 3:
 - The protocol's shape is known and has run, and its message names are decided.
 - A rule's keys and patterns are decided ([decision 13](../decisions/0013-rule-keys-and-patterns.md)).
 - The watcher survives under the engine's helper process. See [the watcher report](../reports/2027-01-a-watcher-under-docker.md).
+- The network filter can be installed from Blood. See [the network filter report](../reports/2027-01-a-network-filter-from-blood.md).
 
 Still open:
 
 - When the watcher ends, the kernel allows everything. What does plaster do then: stop the container, or say the record is incomplete?
 - Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
-- Can the network filter be installed from Blood, as everything else in the container example was?
 - Does plaster want reports of folders being opened?
 - How a container is matched to its project's rules, and whether rules travel inside the image.
 - What plastermon does when plaster goes away and comes back; more than one plastermon at once.

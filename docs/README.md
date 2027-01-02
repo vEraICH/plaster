@@ -37,6 +37,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`reports/2027-01-plaster-on-arm.md`](reports/2027-01-plaster-on-arm.md) | The first run on ARM, on the owner's Mac: every check and `plaster run` pass, and how Blood was installed on a slow connection |
 | [`reports/2027-01-blood-0-0-30.md`](reports/2027-01-blood-0-0-30.md) | The move from Blood 0.0.28 to 0.0.30: what broke, what each fix was, how long it took, and an example that does not end on an older kernel |
 | [`reports/2027-01-when-plastermon-loses-plaster.md`](reports/2027-01-when-plastermon-loses-plaster.md) | What plastermon does when plaster is killed, stuck or replaced, several plastermons at once, and the smallest thing the protocol must add for it |
+| [`reports/2027-01-a-network-filter-from-blood.md`](reports/2027-01-a-network-filter-from-blood.md) | The filter that makes the kernel ask before a connection, put on from Blood with no C: how the questions reach another process, what the filter does not see, and what happens when the watcher ends |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders

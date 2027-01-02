@@ -1,0 +1,37 @@
+namespace networkfilter.address
+
+test "an IPv4 address is read, and only this machine is allowed" {
+    let outside = read(ipv4(std.sys.Ipv4Addr.parse("10.9.9.9")?, 443))
+    assert text(outside) == "10.9.9.9:443"
+    assert !allowed(outside)
+    let here = read(ipv4(std.sys.Ipv4Addr.LOCALHOST, 53))
+    assert text(here) == "127.0.0.1:53"
+    assert allowed(here)
+}
+
+/// The bytes of an IPv6 address: `struct sockaddr_in6`. Port 443.
+fn ipv6(ip: str) -> Vec<u8> fails { std.Malformed } {
+    let bytes: Vec<u8> = [10, 0, 1, 187, 0, 0, 0, 0]
+    for octet in std.sys.Ipv6Addr.parse(ip)?.octets() { bytes.push(octet) }
+    for _ in 0..4 { bytes.push(0) }
+    bytes
+}
+
+test "so is an IPv6 address" {
+    assert text(read(ipv6("2001:db8::7")?)) == "[2001:db8::7]:443"
+    assert !allowed(read(ipv6("2001:db8::7")?))
+    assert allowed(read(ipv6("::1")?))
+}
+
+test "an IPv4 address in IPv6 clothes is judged as what it is" {
+    assert text(read(ipv6("::ffff:10.9.9.9")?)) == "10.9.9.9:443"
+    assert !allowed(read(ipv6("::ffff:10.9.9.9")?))
+    assert allowed(read(ipv6("::ffff:127.0.0.1")?))
+}
+
+test "a socket file is not the network, and a cut address is not trusted" {
+    assert allowed(read([1, 0, 47, 120]))
+    assert read([2, 0, 1, 187]) == .Unknown
+    assert read([]) == .Unknown
+    assert !allowed(.Unknown)
+}

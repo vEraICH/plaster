@@ -1,0 +1,338 @@
+/// Puts a filter on a child, so that the Linux kernel asks this program before the child may connect to
+/// the network. It is `ask-before-connect` with no C file.
+///
+///     networkfilter                     a child that tries two addresses
+///     networkfilter <program> [args]    the child becomes that program
+///
+/// Read `main` last. First `watched_child`, which puts the filter on, then `take_questions`, which gets
+/// hold of the descriptor the questions arrive on, then `supervise`, which answers them.
+namespace networkfilter
+
+// Numbers from the Linux headers. Each is named so the code below reads as words.
+const SET_MODE_FILTER: u64 = 1                     // SECCOMP_SET_MODE_FILTER
+/// Give back a descriptor on which the questions arrive.
+const WITH_QUESTIONS: u64 = 8                      // SECCOMP_FILTER_FLAG_NEW_LISTENER
+/// Once a question was received, only a signal that kills may interrupt the one who asked. Without this,
+/// an ordinary signal ends the waiting. Then the same question comes again, or the app's `connect` fails
+/// with error 4: the app's own signal handler decides which. Needs Linux 5.19.
+const KEEP_WAITING: u64 = 32                       // SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV
+const RECEIVE: u64 = 0xc0502100                    // SECCOMP_IOCTL_NOTIF_RECV
+const SEND: u64 = 0xc0182101                       // SECCOMP_IOCTL_NOTIF_SEND
+const STILL_THERE: u64 = 0x40082102                // SECCOMP_IOCTL_NOTIF_ID_VALID
+/// In an answer: let the paused call carry on as if nobody had asked.
+const CARRY_ON: u32 = 1                            // SECCOMP_USER_NOTIF_FLAG_CONTINUE
+// Two calls that older versions of libc have no name for. The same number on every processor.
+const PIDFD_OPEN: i64 = 434
+const PIDFD_GETFD: i64 = 438
+
+const LOCAL_SOCKET: i32 = 1                        // AF_UNIX
+const STREAM: i32 = 0x80001                        // SOCK_STREAM | SOCK_CLOEXEC
+const DATAGRAM: i32 = 2                            // SOCK_DGRAM
+const FOR_EVER: i32 = -1
+
+/// What the kernel wants to be given: `struct sock_fprog`. Blood leaves the same gap after `length`
+/// as C does.
+@repr(C) @derive(Copy)
+struct Program {
+    length: u16
+    address: u64
+}
+
+/// One question: thread `pid` is paused inside call `nr`. The layout is the kernel's
+/// `struct seccomp_notif`.
+@repr(C)
+struct Question {
+    id: u64
+    pid: u32
+    flags: u32
+    nr: i32
+    processor: u32
+    at: u64
+    args: [u64; 6]
+}
+
+/// The answer to it: `struct seccomp_notif_resp`.
+@repr(C) @derive(Copy)
+struct Answer {
+    id: u64
+    val: i64
+    error: i32
+    flags: u32
+}
+
+/// One thing to wait for: C's `struct pollfd`. We fill in `wanted`, the kernel `happened`.
+@repr(C) @derive(Copy)
+struct Watched {
+    fd: i32
+    wanted: i16
+    happened: i16
+}
+
+/// The two numbers `socketpair` fills in.
+@repr(C) @derive(Copy)
+struct Pair { ours: i32, childs: i32 }
+
+extern service Kernel {
+    /// The general door, for a call that libc has no function for. This one is `seccomp`. A struct is
+    /// passed by its address, which is what the kernel wants here.
+    fn install(number: i64, ...what: u64, flags: u64, program: Program) -> i64 fails { std.os.Errno } = "syscall"
+    /// A descriptor that stands for a process.
+    fn pidfd_open(number: i64, ...pid: i32, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    /// A copy, in this process, of descriptor `theirs` of the other process.
+    fn pidfd_getfd(number: i64, ...process: i32, theirs: i32, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    /// Blood gives no address of a list in memory. This C function answers the one it was given, and
+    /// asked for 0 bytes it changes nothing.
+    fn address_of(@ptr mut list: [filter.Instruction], byte: i32, count: u64) -> u64 = "memset"
+    // Three uses of the same C function.
+    fn receive(fd: i32, request: u64, ...mut question: Question) -> i32 fails { std.os.Errno } = "ioctl"
+    fn send(fd: i32, request: u64, ...answer: Answer) -> i32 fails { std.os.Errno } = "ioctl"
+    fn still_there(fd: i32, request: u64, ...mut id: u64) -> i32 fails { std.os.Errno } = "ioctl"
+    fn poll(mut on: [Watched], milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn socketpair(family: i32, kind: i32, protocol: i32, mut pair: Pair) -> i32 fails { std.os.Errno } = "socketpair"
+    // Here `read` and `write` only ever carry one number of 4 bytes.
+    fn read_number(fd: i32, mut number: i32, bytes: u64) -> i64 fails { std.os.Errno } = "read"
+    fn write_number(fd: i32, mut number: i32, bytes: u64) -> i64 fails { std.os.Errno } = "write"
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
+    fn pread(fd: i32, mut into: [u8], at: u64) -> i64 fails { std.os.Errno } = "pread"
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn connect(fd: i32, address: [u8]) -> i32 fails { std.os.Errno } = "connect"
+    fn close(fd: i32) -> i32 = "close"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn execvp(program: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execvp"
+    fn exit_now(code: i32) = "_exit"
+}
+
+fn seccomp_number(cpu: std.os.CpuArch) -> i64 {
+    match cpu {
+        std.os.CpuArch.X86_64 => 317,
+        std.os.CpuArch.Aarch64 => 277,
+    }
+}
+
+// --- The child ---
+
+/// Puts the filter on this process, and answers the descriptor on which its questions arrive. The filter
+/// cannot be taken off again. Every child and every program this process becomes has it too.
+///
+/// It needs CAP_SYS_ADMIN, or a process that has given up getting new privileges. This example does not
+/// give them up, because that has a price for the app: programs like `sudo` stop working.
+fn install() -> i32 needs { Kernel } fails { std.os.Errno } {
+    let cpu = std.os.host_cpu()
+    let program = filter.build(filter.doors(cpu))
+    let told = Program { length: program.len().to_u16(), address: Kernel.address_of(mut program, 0, 0) }
+    let questions = Kernel.install(seccomp_number(cpu), SET_MODE_FILTER, WITH_QUESTIONS | KEEP_WAITING, told)?
+    keep(program)
+    questions.to_i32()
+}
+
+/// Does nothing but use the list once more. Blood may free a list after its last use, and cannot see
+/// that the kernel reads it.
+fn keep(_list: Vec<filter.Instruction>) {}
+
+/// Everything the child does. `parent` is its end of the pair of sockets.
+///
+/// The questions arrive in this process, and the parent has to answer them. So the child tells the
+/// parent the *number* of the descriptor, and the parent takes a copy. The child must wait for that:
+/// its own copy is gone as soon as it becomes the program.
+fn watched_child(parent: i32, words: Vec<str>) needs { Kernel, std.sys.Stdio } fails { std.os.Errno, std.Malformed, std.sys.IoError } {
+    let number = install() catch {
+        // A descriptor is never negative, so a negative number can carry the error.
+        std.os.Errno { code } => {
+            let error = 0 - code
+            let _ = Kernel.write_number(parent, mut error, 4)?
+            return
+        }
+    }
+    let _ = Kernel.write_number(parent, mut number, 4)?
+    let word: i32 = 0
+    if Kernel.read_number(parent, mut word, 4)? != 4 { return }   // the parent could not take it
+    let _ = Kernel.close(number)
+    let _ = Kernel.close(parent)
+    if words.is_empty() { try_two()? } else { become(words)? }
+}
+
+/// Tries one address that the rule allows, and one that it refuses.
+fn try_two() needs { Kernel, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed } {
+    for (ip, port) in [("127.0.0.1", 53u16), ("10.9.9.9", 443u16)] {
+        // For a datagram socket, `connect` only notes the address. Nothing is sent to anybody.
+        let socket = Kernel.socket(address.IPV4.to_i32(), DATAGRAM, 0)?
+        let to = address.ipv4(std.sys.Ipv4Addr.parse(ip)?, port)
+        let outcome = try { let _ = Kernel.connect(socket, to)?; "connected" } catch { error => "error ${error.code}" }
+        std.sys.Stdio.write_out("app: connect ${ip}:${port} -> ${outcome}\n")?
+        let _ = Kernel.close(socket)
+    }
+}
+
+/// Becomes the program. Its environment stays as it is.
+fn become(words: Vec<str>) needs { Kernel } fails { std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let table: Vec<u64> = []
+        for word in words { table.push(std.ffi.CStr.from_str(word)?.as_ptr()) }
+        table.push(0)
+        let _ = Kernel.execvp(std.ffi.CStr.from_str(words[0])?, table)?
+    }
+}
+
+// --- The supervisor ---
+
+/// Takes a copy of the descriptor the child's questions arrive on. `process` stands for the child. The
+/// kernel allows it to a process that may look into the child's memory, which a supervisor must anyway.
+fn take_questions(process: i32, child: i32) -> i32 needs { Kernel } fails { std.os.Errno } {
+    let number: i32 = 0
+    if Kernel.read_number(child, mut number, 4)? != 4 { fail std.os.Errno { code: std.os.EPIPE } }
+    if number < 0 { fail std.os.Errno { code: 0 - number } }
+    let questions = Kernel.pidfd_getfd(PIDFD_GETFD, process, number, 0)?.to_i32()
+    let word: i32 = 1
+    let _ = Kernel.write_number(child, mut word, 4)?
+    questions
+}
+
+/// The bytes the app gave to `connect`. They are in the app's memory: the question has only the place
+/// and the length, in the second and the third argument.
+fn bytes_of(q: Question) -> Vec<u8> needs { Kernel } fails { std.os.Errno, std.Malformed } {
+    let length = std.num.min(q.args[2] & 0xffffffff, address.MOST_BYTES)
+    provide { std.mem.Arena } {
+        let memory = Kernel.open(std.ffi.CStr.from_str("/proc/${q.pid}/mem")?, std.os.O_RDONLY | std.os.O_CLOEXEC)?
+        defer { let _ = Kernel.close(memory) }
+        let bytes: Vec<u8> = Vec.filled(length, 0)
+        let got = Kernel.pread(memory, mut bytes, q.args[1])?
+        bytes.slice(0, got.to_u64())
+    }
+}
+
+/// Receives one question and answers it. Call it only when one waits: on some kernels, such as 6.8,
+/// receiving sleeps for ever when nobody is left to ask.
+fn answer_one(questions: i32) needs { Kernel, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    // The kernel refuses to write into a question that is not all zeros.
+    let q = Question { id: 0, pid: 0, flags: 0, nr: 0, processor: 0, at: 0, args: [0; 6] }
+    let _ = Kernel.receive(questions, RECEIVE, mut q) catch {
+        std.os.Errno { code } => {
+            // The one who asked was killed before we looked, or a signal came. Neither is the end.
+            if code == std.os.ENOENT || code == std.os.EINTR { return }
+            fail std.os.Errno { code }
+        }
+    }
+    let bytes: Vec<u8> = bytes_of(q) catch { std.os.Errno { .. } | std.Malformed { .. } => [] }
+    let wanted = address.read(bytes)
+    // If the one who asked is gone by now, its number may belong to another process, and we have read
+    // that one's memory. So this check comes after the reading, and before anything is said or done.
+    let _ = Kernel.still_there(questions, STILL_THERE, mut q.id) catch { error => return gone(error)? }
+    let ok = address.allowed(wanted)
+    let verdict = if ok { "allow" } else { "refuse" }
+    std.sys.Stdio.write_out("supervisor: process ${q.pid} wants ${address.text(wanted)} -> ${verdict}\n")?
+    let a = Answer { id: q.id, val: 0, error: if ok { 0 } else { 0 - std.os.EPERM }, flags: if ok { CARRY_ON } else { 0 } }
+    let _ = Kernel.send(questions, SEND, a) catch { error => return gone(error)? }
+}
+
+/// Accepts one kind of failure: the one who asked was killed, so nobody needs the answer.
+fn gone(error: std.os.Errno) fails { std.os.Errno } {
+    if error.code != std.os.ENOENT { fail error }
+}
+
+/// What to do after a wait.
+@derive(Copy, std.Eq)
+enum Next { Answer, Stop, WaitAgain }
+
+/// The child's end comes first. A question that waits then is from a process the child left behind: the
+/// child itself is paused while it asks, so it has not ended. Pure, so it is tested below.
+fn after_waiting(questions: i16, child: i16) -> Next {
+    if child != 0 { return .Stop }
+    if (questions & std.os.POLLIN) != 0 { return .Answer }
+    // Any other news about the questions: nobody is left who could ask.
+    if questions != 0 { return .Stop }
+    .WaitAgain
+}
+
+/// Answers questions until the child has ended.
+fn supervise(questions: i32, process: i32) needs { Kernel, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let on: [Watched; 2] = [
+        Watched { fd: questions, wanted: std.os.POLLIN, happened: 0 },
+        Watched { fd: process, wanted: std.os.POLLIN, happened: 0 },
+    ]
+    loop {
+        let _ = Kernel.poll(mut on, FOR_EVER) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                fail std.os.Errno { code }
+            }
+        }
+        match after_waiting(on[0].happened, on[1].happened) {
+            .Answer => answer_one(questions)?
+            .Stop => return
+            .WaitAgain => {}
+        }
+    }
+}
+
+/// Everything the parent does between the child's start and its end.
+fn watch(pid: i32, child: i32) needs { Kernel, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    // On every way out this socket is closed. A child that still waits for a word then ends.
+    defer { let _ = Kernel.close(child) }
+    // The child cannot be mistaken for another process: until `waitpid`, its number stays its own.
+    let process = Kernel.pidfd_open(PIDFD_OPEN, pid, 0)?.to_i32()
+    defer { let _ = Kernel.close(process) }
+    let questions = take_questions(process, child)?
+    // When this is closed, the kernel refuses whatever is asked, with error 38. So a process the child
+    // left behind does not wait for ever.
+    defer { let _ = Kernel.close(questions) }
+    supervise(questions, process)?
+}
+
+fn run(words: Vec<str>) -> u8 needs { Kernel, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let pair = Pair { ours: 0, childs: 0 }
+    let _ = Kernel.socketpair(LOCAL_SOCKET, STREAM, 0, mut pair)?
+    let pid = Kernel.fork()?
+    if pid == 0 {
+        let _ = Kernel.close(pair.ours)
+        let code = try { watched_child(pair.childs, words)?; 0i32 } catch {
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("app: cannot start, error ${code}"); 126 },
+            std.Malformed { .. } | std.sys.IoError { .. } => { std.sys.Stdio.eprintln("app: cannot start"); 126 },
+        }
+        Kernel.exit_now(code)
+    }
+    let _ = Kernel.close(pair.childs)
+    let watched: Result<(), str> = try { watch(pid, pair.ours)?; .Ok(()) } catch {
+        std.os.Errno { code } => .Err("error ${code}"),
+        std.sys.IoError { .. } => .Err("cannot write"),
+    }
+    let status: i32 = 0
+    let _ = Kernel.waitpid(pid, mut status, 0)?
+    if watched is .Err(why) {
+        std.sys.Stdio.eprintln("supervisor: cannot watch, ${why}")
+        return 1
+    }
+    std.sys.Stdio.write_out("supervisor: child finished with status ${status}\n")?
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Kernel } {
+        let why = try { return run(std.os.args())? } catch {
+            std.os.Errno { code } => "error ${code}",
+            std.sys.IoError { .. } => "cannot write",
+        }
+        std.sys.Stdio.eprintln("supervisor: ${why}")
+        1
+    }
+}
+
+test "the records have the sizes the kernel expects" {
+    assert std.mem.size_of<Program>() == 16
+    assert std.mem.size_of<Question>() == 80
+    assert std.mem.size_of<Answer>() == 24
+}
+
+test "a waiting question is answered while the child lives" {
+    assert after_waiting(std.os.POLLIN, 0) == .Answer
+}
+
+test "the child's end comes before a question from a process it left behind" {
+    assert after_waiting(std.os.POLLIN, std.os.POLLIN) == .Stop
+}
+
+test "without a question, the child's end stops the wait, and so does nobody being left" {
+    assert after_waiting(0, std.os.POLLIN) == .Stop
+    assert after_waiting(std.os.POLLHUP, 0) == .Stop
+    assert after_waiting(0, 0) == .WaitAgain
+}
