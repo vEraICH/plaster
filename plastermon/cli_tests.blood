@@ -11,7 +11,7 @@ test "only --version, alone, is a command" {
 test "--version prints the name and version on standard output" {
     provide { std.sys.Stdio.Capture } {
         assert run(["--version"])? == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "plastermon ${plastermon.VERSION}\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "plastermon version ${plastermon.VERSION}\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
 }
