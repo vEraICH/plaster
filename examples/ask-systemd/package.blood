@@ -2,7 +2,7 @@ Package {
     name: "asksystemd"
     version: "0.1.0"
     entry: "asksystemd.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["poll", "geteuid", "fork", "waitpid", "_exit", "execve"]
     }

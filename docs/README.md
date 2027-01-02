@@ -34,6 +34,7 @@ For people and agents working on plaster itself. To learn what plaster is, start
 | [`reports/2027-01-a-system-call-filter-from-blood.md`](reports/2027-01-a-system-call-filter-from-blood.md) | Docker's system call filter built and installed from Blood with no C library: how it compares with `runc`'s, when in `create` it goes on, and what has to be kept up to date |
 | [`reports/2027-01-a-cgroup-from-systemd.md`](reports/2027-01-a-cgroup-from-systemd.md) | Asking systemd for a container's cgroup from Blood: what `runc` sends, over which socket, what happens when it fails, and a lab machine with systemd in it |
 | [`reports/2027-01-plaster-on-arm.md`](reports/2027-01-plaster-on-arm.md) | The first run on ARM, on the owner's Mac: every check and `plaster run` pass, and how Blood was installed on a slow connection |
+| [`reports/2027-01-blood-0-0-30.md`](reports/2027-01-blood-0-0-30.md) | The move from Blood 0.0.28 to 0.0.30: what broke, what each fix was, how long it took, and an example that does not end on an older kernel |
 | [`research/2026-12-31-competitors.md`](research/2026-12-31-competitors.md) | Who else watches container behaviour, where plaster has room, and lessons from Mint |
 
 ## Folders

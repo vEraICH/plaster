@@ -171,6 +171,8 @@ The first must print `throwaway-vm` and `written inside`, the second `No such fi
 XDG_CACHE_HOME=$LAB/seed blood test --skip-tag root
 ```
 
+**When plaster moves to a new Blood,** install it outside. The machine then has it too, and the folder's pin picks it. Make the build cache again: one made by an older Blood is not used, and everything is compiled at each start.
+
 ## Use it
 
 `vmrun` takes a folder and one command, in quotes. `$LAB` is the folder you made above: set it again in a new shell. From the top folder of the repository:

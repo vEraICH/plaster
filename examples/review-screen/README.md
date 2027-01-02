@@ -10,4 +10,5 @@ One row for each time this example was run against a version of Blood. Newest fi
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
+| 2027-01-02 | 0.0.30 | Linux x86-64, kernel 6.18 | `blood pkg lock`, `blood check`, `blood test` (2 passed), built program driven by `drive.py`. Not tried in a real terminal | Passed. Nothing but the lock file had to change. The `tui` package's own first-program text still does not compile as written. |
 | 2026-12-31 | 0.0.28 | Linux x86-64, kernel 6.18 | `blood check`, `blood test` (2 passed), built program driven by `drive.py` | Passed. The `tui` package's own first-program text did not compile as written: `terminal` and `ui.tokens` had to be added to `deps` and the `grants` line removed. |
