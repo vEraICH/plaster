@@ -1,0 +1,9 @@
+Package {
+    name: "devicefilter"
+    version: "0.1.0"
+    entry: "devicefilter.main"
+    toolchain: "0.0.30"
+    ffi: Ffi {
+        symbols: ["syscall", "memset", "open", "mknod", "fork", "waitpid", "_exit"]
+    }
+}

@@ -1,0 +1,263 @@
+/// Turns Docker's device setting into a kernel filter and attaches it to a cgroup, with no C library
+/// for it and no C file.
+///
+///     devicefilter <config.json>                   show the program, and try it in a cgroup of its own
+///     devicefilter attach <config.json> <cgroup>   attach it to the cgroup at this folder
+///     devicefilter list <cgroup>                   what is attached there
+///
+/// With `--as-written` after all that, what `runc` adds to the setting is left out.
+namespace devicefilter
+
+// Numbers from the Linux header `linux/bpf.h`. Each is named so the code below reads as words.
+const LOAD_PROGRAM: i64 = 5                        // BPF_PROG_LOAD
+const ATTACH: i64 = 8                              // BPF_PROG_ATTACH
+const PROGRAM_BY_ID: i64 = 13                      // BPF_PROG_GET_FD_BY_ID
+const ABOUT_PROGRAM: i64 = 15                      // BPF_OBJ_GET_INFO_BY_FD
+const LIST_ATTACHED: i64 = 16                      // BPF_PROG_QUERY
+const DEVICE_PROGRAM: u32 = 15                     // BPF_PROG_TYPE_CGROUP_DEVICE
+const AT_DEVICE_USE: u32 = 6                       // BPF_CGROUP_DEVICE
+const BESIDE_OTHERS: u32 = 2                       // BPF_F_ALLOW_MULTI
+const TRY_AGAIN: i32 = 11                          // EAGAIN
+
+// Each command of the `bpf` call has its own record. All are parts of `union bpf_attr`. The kernel
+// takes the rest of the union as zeros.
+
+@repr(C) @derive(Copy)
+struct NewProgram {
+    kind: u32
+    length: u32
+    instructions: u64                              // an address
+    licence: u64                                   // an address
+    log_level: u32
+    log_size: u32
+    log: u64
+    kernel_version: u32
+    flags: u32
+    name: [u8; 16]
+}
+
+@repr(C) @derive(Copy)
+struct Attachment {
+    cgroup: u32
+    program: u32
+    place: u32
+    flags: u32
+}
+
+/// To its end as Linux 6.8 has it: some newer kernels write the last field even into a shorter one.
+@repr(C) @derive(Copy)
+struct Attached {
+    cgroup: u32
+    place: u32
+    query_flags: u32
+    attach_flags: u32
+    ids: u64                                       // an address
+    count: u32
+    gap: u32
+    unused: [u64; 4]
+}
+
+@repr(C) @derive(Copy)
+struct Question {
+    program: u32
+    size: u32
+    answer: u64                                    // an address
+}
+
+/// The first 80 bytes of `struct bpf_prog_info`.
+@repr(C)
+struct About {
+    kind: u32
+    id: u32
+    tag: u64
+    machine_code_bytes: u32
+    bytes: u32
+    unused: [u64; 5]
+    name: [u8; 16]
+}
+
+extern service Kernel {
+    // libc has no function for `bpf`, so it goes through the general door. These are one call.
+    fn load(number: i64, ...command: i64, what: NewProgram, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn attach(number: i64, ...command: i64, what: Attachment, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn attached(number: i64, ...command: i64, mut what: Attached, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn by_id(number: i64, ...command: i64, mut id: u32, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn about(number: i64, ...command: i64, mut what: Question, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    // Blood gives no address of something in memory. This C function answers the one it was given, and
+    // asked for 0 bytes it changes nothing.
+    fn address_of_program(@ptr mut list: [filter.Instruction], byte: i32, count: u64) -> u64 = "memset"
+    fn address_of_bytes(@ptr mut list: [u8], byte: i32, count: u64) -> u64 = "memset"
+    fn address_of_ids(@ptr mut list: [u32], byte: i32, count: u64) -> u64 = "memset"
+    fn address_of_about(@ptr mut list: [About], byte: i32, count: u64) -> u64 = "memset"
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
+    fn mknod(path: std.ffi.CStr, mode: u32, device: u64) -> i32 fails { std.os.Errno } = "mknod"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn exit_now(code: i32) = "_exit"
+}
+
+/// The number of `bpf`, which differs by processor.
+fn bpf_number(cpu: std.os.CpuArch) -> i64 {
+    match cpu {
+        std.os.CpuArch.X86_64 => 321,
+        std.os.CpuArch.Aarch64 => 280,
+    }
+}
+
+/// Uses a list once more. Blood may free a list after its last use, and cannot see that the kernel
+/// reads it.
+fn keep<T>(_list: Vec<T>) {}
+
+/// Gives the program to the kernel, which reads all of it and refuses one that could do harm. Answers
+/// a descriptor for it.
+fn load(mut program: Vec<filter.Instruction>) -> std.os.Fd needs { Kernel, std.os.Libc } fails { std.os.Errno } {
+    let licence = std.bytes.of_str("Apache-2.0\0")
+    let name: [u8; 16] = [0; 16]
+    let word = std.bytes.of_str("plaster_example")
+    for i in 0..word.len() { name[i] = word[i] }
+    let new = NewProgram {
+        kind: DEVICE_PROGRAM,
+        length: program.len().to_u32(),            // never cut: `build` refuses more than 4096
+        instructions: Kernel.address_of_program(mut program, 0, 0),
+        licence: Kernel.address_of_bytes(mut licence, 0, 0),
+        log_level: 0, log_size: 0, log: 0, kernel_version: 0, flags: 0, name,
+    }
+    let tries: u32 = 0
+    let fd = loop {
+        tries += 1
+        // A signal can interrupt the reading. `runc` tries 30 times too.
+        let result = try Kernel.load(bpf_number(std.os.host_cpu()), LOAD_PROGRAM, new, 64)
+        match result {
+            .Ok(fd) => break fd,
+            .Err(why) => if why.code != TRY_AGAIN || tries == 30 { fail why },
+        }
+    }
+    keep(program)
+    keep(licence)
+    std.os.from_raw(fd.to_i32())
+}
+
+/// Attaches the program to the cgroup at `folder`. From then on the kernel asks it about every device
+/// that a process in there, or in a cgroup below, opens. The cgroup holds the program, so it stays when
+/// this process ends, and goes when the folder is removed.
+fn attach(mut program: Vec<filter.Instruction>, folder: str) needs { Kernel, std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let cgroup = std.sys.Fs.open(folder, .Read)?
+    defer std.sys.Fs.close_quiet(move cgroup)
+    let loaded = load(mut program)?
+    defer std.sys.Fs.close_quiet(move loaded)
+    // "Beside others": programs already there, and those of the cgroups above, go on being asked. One
+    // that refuses is enough. So this can only take away, never give back.
+    let what = Attachment { cgroup: number(cgroup), program: number(loaded), place: AT_DEVICE_USE, flags: BESIDE_OTHERS }
+    let _ = Kernel.attach(bpf_number(std.os.host_cpu()), ATTACH, what, 16)?
+}
+
+/// A descriptor is never below 0, so this cuts nothing.
+fn number(fd: std.os.Fd) -> u32 { fd.borrow().raw_fd().to_u32() }
+
+/// Prints each program attached to this cgroup itself, not those of the cgroups above it.
+fn list(folder: str) needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let bpf = bpf_number(std.os.host_cpu())
+    let cgroup = std.sys.Fs.open(folder, .Read)?
+    defer std.sys.Fs.close_quiet(move cgroup)
+    let ids: Vec<u32> = Vec.filled(64, 0)          // the kernel allows at most 64 at one cgroup
+    let all = Attached { cgroup: number(cgroup), place: AT_DEVICE_USE, query_flags: 0, attach_flags: 0, ids: Kernel.address_of_ids(mut ids, 0, 0), count: 64, gap: 0, unused: [0; 4] }
+    let _ = Kernel.attached(bpf, LIST_ATTACHED, mut all, 64)?
+    std.sys.Stdio.write_out("${all.count} attached\n")?
+    for id in ids[..all.count.to_u64()] {
+        let wanted = id
+        let program = std.os.from_raw(Kernel.by_id(bpf, PROGRAM_BY_ID, mut wanted, 4)?.to_i32())
+        defer std.sys.Fs.close_quiet(move program)
+        let answers: Vec<About> = [About { kind: 0, id: 0, tag: 0, machine_code_bytes: 0, bytes: 0, unused: [0; 5], name: [0; 16] }]
+        let question = Question { program: number(program), size: 80, answer: Kernel.address_of_about(mut answers, 0, 0) }
+        let _ = Kernel.about(bpf, ABOUT_PROGRAM, mut question, 16)?
+        let about = answers[0].clone()
+        let name = std.text.from_utf8_lossy(about.name).replace("\0", "")
+        std.sys.Stdio.write_out("  program ${about.id}: ${about.bytes / 8} instructions, name \"${name}\"\n")?
+        keep(answers)
+    }
+    keep(ids)
+}
+
+// For trying it out. Both numbers of a device in one, as `mknod` wants it, for small ones only.
+const ZERO: u64 = 0x105                            // 1:5, /dev/zero: allowed
+const KERNEL_LOG: u64 = 0x10b                      // 1:11, /dev/kmsg: not in the setting
+const CHARACTER_DEVICE: u32 = 0x2180               // S_IFCHR, and mode 600
+const WITHOUT_WAITING: i32 = 0x80800               // O_RDONLY | O_NONBLOCK | O_CLOEXEC
+
+/// Makes a file for the device and opens it for reading, and says in words what came of both.
+fn outcome(path: str, device: u64) -> str needs { Kernel, std.os.Libc, std.sys.Fs } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path)?
+        let made = try { let _ = Kernel.mknod(name, CHARACTER_DEVICE, device)?; "made" } catch { e => "not made (error ${e.code})" }
+        let opened = try {
+            std.sys.Fs.close_quiet(std.os.from_raw(Kernel.open(name, WITHOUT_WAITING)?))
+            "opened"
+        } catch { e => "not opened (error ${e.code})" }
+        "$made, $opened"
+    }
+}
+
+/// Runs in a child: moves into the cgroup, and tries both devices before and after.
+fn try_it(mut program: Vec<filter.Instruction>, cgroup: str, folder: str) needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed } {
+    let members = std.sys.Fs.open("$cgroup/cgroup.procs", .WriteOnly)?
+    defer std.sys.Fs.close_quiet(move members)
+    std.sys.Fs.write_all(members, std.bytes.of_str("0"))?    // 0 means whoever writes it
+    for when in ["without", "with"] {
+        if when == "with" { attach(mut program, cgroup)? }
+        for (name, device) in [("zero", ZERO), ("kmsg", KERNEL_LOG)] {
+            std.sys.Stdio.write_out("$when the filter, a new file for $name: ${outcome("$folder/$name-$when", device)?}\n")?
+        }
+    }
+}
+
+fn show_and_try(mut program: Vec<filter.Instruction>) needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    for i in 0..program.len() { std.sys.Stdio.write_out("$i: ${filter.in_words(program[i])}\n")? }
+    let files = std.r#test.TempDir.with_prefix("device-filter-")?
+    defer std.r#test.TempDir.close_quiet(move files)
+    let cgroup = "/sys/fs/cgroup/device-filter-example"
+    std.sys.Fs.create_dir(cgroup)?
+    defer { std.sys.Fs.remove(cgroup) catch { _ => std.sys.Stdio.eprintln("$cgroup is left behind") } }
+    let child = Kernel.fork()?
+    if child == 0 {
+        try_it(mut program, cgroup, files.path()) catch { _ => std.sys.Stdio.eprintln("the trial stopped: is this root, with cgroup version 2?") }
+        Kernel.exit_now(0)
+    }
+    let status: i32 = 0
+    let _ = Kernel.waitpid(child, mut status, 0)?
+}
+
+/// Reads the setting. What is wrong with it is said in full, with its place.
+fn rules_in(path: str, as_written: bool) -> Vec<setting.Rule> needs { std.sys.Fs } fails { std.sys.IoError, filter.Error } {
+    let bytes = std.sys.Fs.read(path)?
+    let file = std.json.decode_bytes<setting.File>(bytes) catch { bad => fail filter.Error.NotHandled { word: bad.format_in(bytes) } }
+    let rules = (file.linux.resources.devices ?? []).clone()
+    if !as_written { rules.append_move(setting.added_by_runc()) }
+    rules
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Kernel } {
+        let args = std.os.args()
+        let as_written = args.len() > 1 && args[args.len() - 1] == "--as-written"
+        if as_written { args.truncate(args.len() - 1) }
+        let why = try {
+            match args.len() {
+                1 => { let program = filter.build(rules_in(args[0], as_written)?)?; show_and_try(mut program)? },
+                2 if args[0] == "list" => list(args[1])?,
+                3 if args[0] == "attach" => { let program = filter.build(rules_in(args[1], as_written)?)?; attach(mut program, args[2])? },
+                _ => {
+                    std.sys.Stdio.eprintln("usage: devicefilter <config.json> | attach <config.json> <cgroup> | list <cgroup>  [--as-written]")
+                    return 2
+                },
+            }
+            return 0
+        } catch {
+            std.os.Errno { code } => "the kernel answered error $code",
+            filter.Error.NotHandled { word } => "this is not handled: $word",
+            filter.Error.TooLong { length } => "$length instructions are too many",
+            std.sys.IoError { path, .. } => "$path could not be used",
+        }
+        std.sys.Stdio.eprintln("devicefilter: $why")
+        1
+    }
+}
