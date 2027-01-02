@@ -144,7 +144,7 @@ The sketch example settled a shape that works ([the sketch report](../reports/20
 | The reader | Reads every line plaster sends and passes it on | The socket |
 | The carrier | Sends requests, and acts on answers from the screen and lines from the reader | One queue fed by both |
 
-Nothing runs on a timer. The screen never touches the socket, so a slow or dead plaster cannot freeze it.
+Nothing asks for news on a timer. One question is the exception: after about 10 quiet seconds plastermon asks once whether plaster still replies, so that it never says `LIVE` above a plaster that is stuck ([decision 18](../decisions/0018-what-the-second-research-round-changed.md)). The screen never touches the socket, so a slow or dead plaster cannot freeze it.
 
 ### The protocol
 
@@ -203,6 +203,11 @@ From [decision 17](../decisions/0017-what-the-first-research-round-changed.md):
 - **A project names its rule file with an environment setting on the container.** plaster accepts it only as a full path inside a folder the machine's owner has allowed.
 - **File rules stop mistakes, not a program that wants to get round them.** plastermon shows the real path that arrived.
 
+From [decision 18](../decisions/0018-what-the-second-research-round-changed.md):
+
+- **When the watcher ends, the kernel does two opposite things.** For files it allows everything. For the system calls plaster is asked about, such as `connect`, it refuses them. While plaster only observes, the container runs on, and the record and the log say when the watching ended. Where rules are meant to block, the container is stopped.
+- **One socket for each container**, in one folder that plastermon looks through. The protocol gets `record.read` and `record.changed`.
+
 ## Two rules that research gave us
 
 Both were learned the hard way in January 2027, and both hold for every part.
@@ -236,7 +241,6 @@ Answered since version 3:
 
 Still open:
 
-- When the watcher ends, the kernel does two opposite things. For files it allows everything. For the system calls plaster is asked about, such as `connect`, it refuses them ([report](../reports/2027-01-a-network-filter-from-blood.md)). What does plaster do then: stop the container, or say the record is incomplete? The research recommends stopping it where rules block, because of the files.
 - Does the network watch behave the same on a real container, and do both watches on ARM? File watching works on a root folder Docker builds from layers, with limits: see [the layers report](../reports/2027-01-watching-a-layered-root.md).
 - Does plaster want reports of folders being opened?
 - How a container is matched to its project's rules, and whether rules travel inside the image.

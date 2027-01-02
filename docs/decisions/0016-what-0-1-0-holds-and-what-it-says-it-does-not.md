@@ -38,3 +38,4 @@ A project tells plaster where its rule file is with **an environment setting on 
 
 Point 1 no longer holds for the system call filter: it moves into 0.1.0, because the research showed it can be built from Blood and is not large ([decision 17](0017-what-the-first-research-round-changed.md)). The device filter stays out. The working idea at the end of this page, the environment setting for the rule file, is now decided there too, with a guard.
 
+The device filter moves into 0.1.0 as well, later the same day ([decision 18](0018-what-the-second-research-round-changed.md)). Of point 1, nothing is left: 0.1.0 waits for both filters.

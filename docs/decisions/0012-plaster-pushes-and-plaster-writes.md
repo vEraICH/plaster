@@ -34,3 +34,7 @@ The second point is not yet shown in code. The sketch's monitor still writes the
 
 - **The message names are decided:** `pending.list`, `pending.answer` and `pending.changed`. They are in the `protocol` package, and a test pins them.
 - **A field may be added to a message. A field is never removed or renamed.** An older plastermon must go on working with a newer plaster, and the other way round.
+
+## Changed on 2 January 2027
+
+One exception, in [decision 18](0018-what-the-second-research-round-changed.md): plastermon may ask once after about 10 quiet seconds, only to learn whether plaster still replies, and it looks again for a plaster that has gone away. News still comes by notice.
