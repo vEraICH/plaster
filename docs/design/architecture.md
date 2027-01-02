@@ -42,6 +42,8 @@ plaster is one Blood package, in a workspace, that builds one binary. Inside it,
 | `cli` | Reads the command line and calls the right part | No |
 | `spec` | Reads `config.json` into typed values | No |
 | `state` | Keeps each container's status on disk between commands | Files only |
+| `report` | Says what went wrong, in both places Docker reads it from: standard error, and the file `--log` names. Warnings go to the log file only when there is one | Files only |
+| `probe` | Asks the kernel what it allows on this machine, from a helper process, and changes nothing | Through `kernel` |
 | `kernel` | Declares every kernel and C function plaster calls | Yes. The only part that uses FFI |
 | `launch` | The create and start sequence: namespaces, root folder, identity, then the app | Through `kernel` |
 | `cgroup` | Writes resource limits | Files only |
