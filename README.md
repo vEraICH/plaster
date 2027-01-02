@@ -10,7 +10,7 @@ plaster is what we call a band-aid in Thai. It is small, quick to apply, and it 
 
 This plaster is a container runtime that learns what your app needs, and asks before anything new happens. It is written in [Blood](https://blood-lang.org).
 
-> **Status: design stage.** plaster can start one isolated program from a folder, or leave it waiting to be started, and does nothing else for it yet: it does not watch, ask or work under Docker. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first real code. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
+> **Status: design stage.** plaster can start one isolated program from a folder, or leave it waiting and start it later, and does nothing else for it yet: it does not watch, ask or work under Docker. What exists is the design, written down; small experiments in [`examples/`](examples/README.md) that test its ideas; and the first real code. Blood itself is pre-alpha. This is an experiment, and nothing here should be used in production.
 
 ## Why
 
@@ -71,7 +71,7 @@ plaster targets Linux, because containers are a Linux kernel feature. On macOS i
 
 ## Building
 
-Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has four commands, `--version`, `probe`, `run` and `create`. It also reads the rest of the command line Docker uses (`start`, `kill`, `delete`, `state`, `features`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
+Building needs Blood 0.0.30 and Clang 16 or newer, or Clang 18 or newer on ARM. It has been run on Linux x86-64, and on Linux ARM in a virtual machine on a Mac ([report](docs/reports/2027-01-plaster-on-arm.md)). So far plaster has five commands, `--version`, `probe`, `run`, `create` and `start`. It also reads the rest of the command line Docker uses (`kill`, `delete`, `state`, `features`), but answers only that the command is not built yet. plastermon, the separate program where a person will answer plaster, has only `--version`. Install Blood once, naming the version:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -101,11 +101,12 @@ A `config.json` that `runc spec` writes on a machine with cgroup version 2 is re
 
 To stop the program, send a signal to plaster, or press Ctrl-C. plaster passes `TERM`, `INT`, `HUP`, `QUIT`, `USR1` and `USR2` on to the program, and waits for it to end. A program that does not catch the signal runs on, as it does under `runc`. When plaster itself is killed with `KILL`, the kernel ends the program too, with one exception: **a program that changed its user runs on**, and nothing watches it. Many servers change their user.
 
-`create` is the first half of what Docker asks for. It sets up the container, leaves its first process waiting, one step before it becomes the program, and ends. `start` will let it go on, and is not built yet:
+`create` and `start` are the two halves of what Docker asks for. `create` sets up the container, leaves its first process waiting, one step before it becomes the program, and ends. `start` lets that process go on, and ends too. The program then runs without plaster, and writes to where `create` was told to write:
 
 ```sh
 sudo ./plaster-bin --root /run/plaster create --bundle /tmp/b --pid-file /tmp/b/init.pid c1
 ps -p "$(cat /tmp/b/init.pid)"
+sudo ./plaster-bin --root /run/plaster start c1
 ```
 
 Until `delete` is built, this takes the container away again: `sudo kill -9 "$(cat /tmp/b/init.pid)"`, then `sudo rm -r /run/plaster/c1`.
@@ -117,6 +118,12 @@ Known limits of `create`:
 - **No terminal yet.** `--console-socket` is refused.
 - **A `create` that is killed with `KILL` cannot clean up.** The kernel ends the container's process, but the container's folder under `--root` may stay, and the pid file too. A new `create` with the same id is then refused until that folder is removed.
 - **One reason can be missing from the log file.** If plaster is killed after it starts the container's process and before that process has opened the log file, the process says "plaster has ended" on standard error only. No program is started. This is so for `run` too.
+
+`start` says why when the program cannot start, on standard error and in the log file. Known limits of `start`:
+
+- **It cannot tell a program that ended at once from a process that was killed just before it became the program.** It answers 0 for both.
+- **It waits at most 10 seconds for the process.** One that was stopped with the signal `STOP` does not answer. `start` then fails, the program has not started, and `start` can be tried again. If the process was stopped or stuck after it had taken the word to start, `start` answers 0 with a warning.
+- **A `start` that is killed with `KILL` at the wrong moment leaves a process that waits for ever**, in a container that is called `running`. It is never the other way round: a program that runs is not called `created`. The container must then be removed.
 
 Some tests make real kernel calls and need root. Some of those also build the test bundle, which needs a C compiler named `cc` and a static libc. Those that need root are tagged `root`:
 

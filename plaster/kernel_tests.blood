@@ -1012,6 +1012,53 @@ test "a process waits on a named pipe until a byte comes, and a dead one keeps n
     }
 }
 
+@target(os: "linux")
+test "a pipe says when its last writer has left, and gives back what nobody took" {
+    provide { Kernel.LiveWithSignals, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pipe")?
+        defer std.r#test.TempDir.close(move temp)?
+        let path = "${temp.path()}/p"
+        Kernel.make_pipe(path)?
+        // `take` says whether the child takes the byte, and it then sends `said` before it ends.
+        let cases: Vec<(bool, Vec<u8>, Vec<u8>)> = [(false, [], [TOLD]), (true, [], []), (true, Vec.filled(PIPE_TAKES, 7), Vec.filled(PIPE_TAKES, 7))]
+        for (take, said, heard) in cases {
+            assert (try Kernel.open_to_tell(path)) == .Err(std.os.Errno { code: ENXIO })
+            let (ours, theirs) = Kernel.socket_pair()?
+            let child = Kernel.fork()?
+            if child == 0 {
+                let pipe = Kernel.open_pipe(path)?
+                Kernel.tell(theirs)?
+                let _ = Kernel.told(theirs)?
+                if take { let _ = Kernel.told(pipe)? }
+                if !said.is_empty() { Kernel.send(pipe, said)? }
+                let _ = Kernel.told(theirs)?
+                Kernel.exit(0)
+            }
+            assert Kernel.told(ours)?
+            let to = Kernel.open_to_tell(path)?
+            let from = Kernel.open_to_hear(path)?
+            assert Kernel.hear(from)?.is_none()
+            Kernel.tell(to)?
+            Kernel.close(to)?
+            // The child still has it open. This takes nothing, and does not wait for ever.
+            let before = uptime()?
+            assert !Kernel.all_left(from, 50)?
+            assert uptime()? - before < 10.0
+            Kernel.tell(ours)?
+            Kernel.tell(ours)?
+            assert Kernel.all_left(from, 60000)?
+            assert Kernel.waitpid(child)? == .Exited { code: 0 }
+            assert Kernel.hear(from)? == .Some(heard.clone())
+            assert Kernel.hear(from)? == .Some([])
+            for file in [from, ours, theirs] { Kernel.close(file)? }
+        }
+        std.sys.Fs.symlink("p", "${temp.path()}/link")?
+        for opened in [try Kernel.open_to_tell("${temp.path()}/link"), try Kernel.open_to_hear("${temp.path()}/link")] {
+            assert opened == .Err(std.os.Errno { code: std.os.ELOOP })
+        }
+    }
+}
+
 /// Runs in a forked child: closes all but one of three descriptors, for each of the three, and then
 /// becomes a program that lists those it got.
 priv fn keep_one_as_child() needs { Kernel, std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
@@ -1050,7 +1097,9 @@ test "no program gets the pipe or the joined descriptors" {
         if child == 0 {
             let (one, other) = Kernel.socket_pair()?
             let pipe = Kernel.open_pipe(path)?
-            Kernel.execve("/bin/sh", ["sh", "-c", "for n in ${one} ${other} ${pipe}; do [ ! -e /proc/self/fd/$$n ] || exit 1; done"], ["PATH=/usr/bin:/bin"])?
+            let to = Kernel.open_to_tell(path)?
+            let from = Kernel.open_to_hear(path)?
+            Kernel.execve("/bin/sh", ["sh", "-c", "for n in ${one} ${other} ${pipe} ${to} ${from}; do [ ! -e /proc/self/fd/$$n ] || exit 1; done"], ["PATH=/usr/bin:/bin"])?
         }
         assert Kernel.waitpid(child)? == .Exited { code: 0 }
     }

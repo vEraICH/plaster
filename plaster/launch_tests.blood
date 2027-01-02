@@ -983,18 +983,110 @@ test "when any step of the waiting child is refused, it says which, and the prog
         let steps = waiting_calls()
         for at in 0..steps.len() {
             // This one cannot fail, and for these two it does not matter.
-            if steps[at] is .SetUmask { .. } || at == steps.len() - 3 || at == steps.len() - 2 { continue }
+            if steps[at] is .SetUmask { .. } || at == steps.len() - 4 || at == steps.len() - 3 { continue }
             let result = created(CONFIG, true, plaster.kernel.Answers { refuse_at: .Some(before.len() + at), ..child() })?
-            assert result.calls == joined(joined(before, steps[0..at + 1].to_vec()), [.Exit { code: 125 }])
+            let expected = joined(before, steps[0..at + 1].to_vec())
+            // After the wait, `start` is told why.
+            if at == steps.len() - 1 { expected.push(said_to_start(125, result.said)) }
+            expected.push(.Exit { code: 125 })
+            assert result.calls == expected
             assert result.said.starts_with("plaster: cannot ") && result.said.ends_with(": operation not permitted (EPERM)\n")
             // The log file is closed before the child waits.
-            assert result.log == if at == steps.len() - 1 { "" } else { "1970-01-01T00:00:00Z error: ${result.said["plaster: ".len()..result.said.len()]}" }
+            assert result.log == if at >= steps.len() - 2 { "" } else { "1970-01-01T00:00:00Z error: ${result.said["plaster: ".len()..result.said.len()]}" }
         }
-        for at in [steps.len() - 3, steps.len() - 2] {
+        for at in [steps.len() - 4, steps.len() - 3] {
             let result = created(CONFIG, true, plaster.kernel.Answers { refuse_at: .Some(before.len() + at), ..child() })?
             assert result.calls.contains(attempt("/one/app"))
         }
     }
+}
+
+/// The call that sends `said`, a line of standard error, to `start`, with the exit code.
+priv fn said_to_start(code: u8, said: str) -> plaster.kernel.Call {
+    let bytes: Vec<u8> = [code]
+    for byte in std.bytes.of_str(said["plaster: ".len()..said.len() - 1]) { bytes.push(byte) }
+    .Send { file: plaster.kernel.FAKE_PIPE, bytes }
+}
+
+test "what keeps the child from the program after the wait goes to start, and to standard error" {
+    provide { RunnableFs } {
+        let cases: Vec<(i32, u8, str)> = [
+            (ENOEXEC, 126, "cannot run /one/app: it is not a program this machine can run"),
+            (std.os.ENOENT, 126, "cannot run /one/app: it is there, but the loader or interpreter it needs is not"),
+            (std.os.ENOMEM, 126, "cannot run /one/app: ${plaster.report.in_words(std.os.Errno { code: std.os.ENOMEM })}"),
+        ]
+        for (error, code, reason) in cases {
+            let result = created(CONFIG, true, plaster.kernel.Answers { execve: .Some(std.os.Errno { code: error }), ..child() })?
+            assert result.said == "plaster: ${reason}\n"
+            let calls = result.calls
+            assert calls[calls.len() - 3] == attempt("/one/app")
+            assert calls[calls.len() - 2] == said_to_start(code, result.said)
+            assert calls[calls.len() - 1] == .Exit { code }
+        }
+    }
+}
+
+/// A kernel that makes the file `/sent` when something is sent.
+priv layer Marking: plaster.kernel.Kernel needs { plaster.kernel.Kernel, std.sys.Fs } {
+    fn send(file: i32, bytes: Vec<u8>) fails { std.os.Errno } {
+        std.sys.write_text("/sent", "") ?? ()
+        plaster.kernel.Kernel.send(file, bytes)?
+    }
+    ..
+}
+
+/// A standard error on which nothing may be said before that.
+priv layer AfterSending: std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
+    fn eprintln(text: str) {
+        assert std.sys.Fs.exists("/sent") ?? false
+        std.sys.Stdio.eprintln(text)
+    }
+    ..
+}
+
+test "start hears the reason before standard error, which nobody may be reading" {
+    provide { plaster.kernel.Kernel.Fake(plaster.kernel.Answers { execve: .Some(std.os.Errno { code: ENOEXEC }), ..child() }), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/bundle")?
+        std.sys.write_text("/bundle/config.json", CONFIG)?
+        let spec = plaster.spec.load("/bundle")?
+        let log = plaster.report.open(.None, .Text)
+        defer plaster.report.close(log)
+        provide { Marking, AfterSending } { assert wait_for_start(spec, plaster.kernel.FAKE_PIPE, THEIRS, log) == 126 }
+        assert std.sys.Stdio.Capture.stderr_text()? != ""
+    }
+}
+
+@target(os: "linux")
+test "the program gets nothing that is open when start comes, and not the pipe" {
+    provide { plaster.kernel.Kernel.Live, std.os.Libc, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("open")?
+        defer std.r#test.TempDir.close(move temp)?
+        let pipe = "${temp.path()}/p"
+        plaster.kernel.Kernel.make_pipe(pipe)?
+        let child = plaster.kernel.Kernel.fork()?
+        if child == 0 {
+            let files = plaster.kernel.leave_files_open()?
+            let file = plaster.kernel.Kernel.open_pipe(pipe)?
+            let after = plaster.kernel.leave_files_open()?
+            let script = "for n in ${files[0]} ${files[1]} ${file} ${after[0]} ${after[1]}; do [ ! -e /proc/self/fd/$$n ] || exit 1; done; exit 9"
+            std.sys.write_text("${temp.path()}/config.json", CONFIG.replace(r#"["app","-v"]"#, "[\"/bin/sh\",\"-c\",${std.json.encode(script)}]"))?
+            let problem = become_the_program(plaster.spec.load(temp.path())?, file)
+            plaster.kernel.Kernel.exit(if problem is .Some(why) { why.code } else { 2 })
+        }
+        assert plaster.kernel.Kernel.waitpid(child)? == .Exited { code: 9 }
+    }
+}
+
+test "a reason that is too long for the pipe is cut between two characters" {
+    let whole = for_start(Problem { code: 126, reason: "no" })
+    assert whole == [126, 'n', 'o']
+    let long = "n"
+    for _ in 0..3000 { long.push("\u{e9}") }
+    let cut = for_start(Problem { code: 127, reason: long.clone() })
+    assert cut[0] == 127
+    // One byte, and then two for each letter. So the last that fits is half a letter.
+    assert cut.len() == LONGEST_REASON && cut.len() <= plaster.kernel.PIPE_TAKES
+    assert long.starts_with(std.text.from_utf8(cut.slice(1, cut.len()))?)
 }
 
 test "a child that is not told to go on starts nothing" {
@@ -1180,6 +1272,245 @@ test "a process that cannot be ended stays known, and that is a warning after th
         assert std.sys.Stdio.Capture.stderr_text()? == "plaster: warning: cannot end the process 7: operation not permitted (EPERM). The container stays known\n"
         assert names_in("/run") == ["c1"]
         assert names_in("/out").is_empty()
+    }
+}
+
+// The tests below are for `release`, with the fake kernel and a disk in memory.
+
+/// The process that waits, as `state` knows it, and the same as the kernel shows it.
+priv const FIRST: str = "7 (p) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0"
+priv const BOOT: str = "0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"
+
+priv fn waiting() -> plaster.state.Container {
+    plaster.state.Container { id: "c1", bundle: "/bundle", status: .Created, process: .Some(plaster.state.Process { number: 7, started: 99, boot_id: BOOT }) }
+}
+
+/// What a `release` with the fake kernel did, and what it left.
+priv struct Released {
+    code: u8,
+    said: str,
+    log: str,
+    calls: Vec<plaster.kernel.Call>,
+    /// The status in `plaster.json` afterwards, and at the moment the process was told.
+    after: str,
+    when_told: str,
+}
+
+/// The status that the file of the container "c1" says, or empty text.
+priv fn written() -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/run/c1/plaster.json") ?? ""
+    for status in [plaster.state.Status.Creating, .Created, .Running, .Stopped] { if text.contains("\"status\":\"${status_name(status)}\"") { return status_name(status) } }
+    ""
+}
+
+/// A kernel that notes what the file says when the process is told.
+priv layer Noting: plaster.kernel.Kernel needs { plaster.kernel.Kernel, std.sys.Fs } {
+    fn tell(file: i32) fails { std.os.Errno } {
+        std.sys.write_text("/when-told", written()) ?? ()
+        plaster.kernel.Kernel.tell(file)?
+    }
+    ..
+}
+
+/// Starts the container "c1", which is known as `container`. `stat` is what the kernel shows of the process 7,
+/// or empty text when there is none. A test gives the disk, and what it holds from the call before is
+/// removed first.
+priv fn released(container: plaster.state.Container, stat: str, move answers: plaster.kernel.Answers) -> Released needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for old in ["/proc", "/run", "/log", "/when-told"] { std.sys.Fs.remove_tree(old)? }
+    std.sys.Fs.make_dir_all("/proc/self")?
+    std.sys.Fs.make_dir_all("/proc/sys/kernel/random")?
+    std.sys.write_text("/proc/sys/kernel/random/boot_id", "${BOOT}\n")?
+    if !stat.is_empty() { std.sys.Fs.make_dir_all("/proc/7")?; std.sys.write_text("/proc/7/stat", stat)? }
+    plaster.state.save("/run", container) ?? ()
+    release_again("c1", answers)?
+}
+
+/// The same with what is on the disk, and another id.
+priv fn release_again(id: str, move answers: plaster.kernel.Answers) -> Released needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    provide { plaster.kernel.Kernel.Fake(answers), Noting, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let log = plaster.report.open(.Some("/log"), .Text)
+        let code = release("/run", id, log)
+        plaster.report.close(log)
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        Released {
+            code,
+            said: std.sys.Stdio.Capture.stderr_text()?,
+            log: std.sys.Fs.read_text("/log")?,
+            calls: plaster.kernel.Calls.made(),
+            after: written(),
+            when_told: std.sys.Fs.read_text("/when-told") ?? "",
+        }
+    }
+}
+
+/// The calls of a `release` that works.
+priv fn releasing_calls() -> Vec<plaster.kernel.Call> {
+    [
+        .OpenToTell { path: PIPE },
+        .OpenToHear { path: PIPE },
+        .BlockSignals { signals: SIX.to_vec() },
+        .Tell { file: plaster.kernel.FAKE_TELL },
+        .Close { file: plaster.kernel.FAKE_TELL },
+        .AllLeft { file: plaster.kernel.FAKE_HEAR, milliseconds: 10000 },
+        .Hear { file: plaster.kernel.FAKE_HEAR },
+    ]
+}
+
+/// Checks that a `release` said one reason, in both places, and that the file says `after`.
+priv fn refused_to_start(result: Released, code: u8, reason: str, after: str) {
+    assert result.code == code
+    assert result.said == "plaster: ${reason}\n"
+    assert result.log == "1970-01-01T00:00:00Z error: ${reason}\n"
+    assert result.after == after
+}
+
+test "start saves running, then tells the process, and hears that it let go of the pipe" {
+    provide { std.sys.MemFs } {
+        let result = released(waiting(), FIRST, plaster.kernel.allowing())?
+        assert result.code == 0
+        assert result.said == "" && result.log == ""
+        assert result.calls == releasing_calls()
+        assert result.when_told == "running"
+        assert result.after == "running"
+        // Nothing but the status has changed.
+        assert plaster.state.load("/run", "c1")? == plaster.state.Container { status: .Running, ..waiting() }
+        // The same once more: it runs by now.
+        let again = release_again("c1", plaster.kernel.allowing())?
+        assert again.code == 125
+        assert again.said == "plaster: the container \"c1\" is running, and only one that is created can be started\n"
+        assert again.calls.is_empty()
+    }
+}
+
+test "start refuses what is not created, says what it is, and asks nothing of the kernel" {
+    provide { std.sys.MemFs } {
+        let other = BOOT.replace("0b", "1b")
+        let cases: Vec<(plaster.state.Container, str, str)> = [
+            (plaster.state.Container { status: .Creating, process: .None, ..waiting() }, "", "creating"),
+            (plaster.state.Container { status: .Creating, ..waiting() }, FIRST, "creating"),
+            (plaster.state.Container { status: .Running, ..waiting() }, FIRST, "running"),
+            (plaster.state.Container { status: .Stopped, ..waiting() }, FIRST, "stopped"),
+            // It has ended, and may not have been waited for.
+            (waiting(), "", "stopped"),
+            (waiting(), FIRST.replace("S", "Z"), "stopped"),
+            // Its number is another process's now.
+            (waiting(), FIRST.replace("99", "100"), "stopped"),
+            // The machine was started again.
+            (plaster.state.Container { process: .Some(plaster.state.Process { number: 7, started: 99, boot_id: other }), ..waiting() }, FIRST, "stopped"),
+        ]
+        for (container, stat, what) in cases {
+            let result = released(container, stat, plaster.kernel.allowing())?
+            refused_to_start(result, 125, "the container \"c1\" is ${what}, and only one that is created can be started", status_name(container.status))
+            assert result.calls.is_empty()
+        }
+        let missing = release_again("c2", plaster.kernel.allowing())?
+        assert missing.code == 125
+        assert missing.said == "plaster: container \"c2\" does not exist\n"
+        assert release_again("../c1", plaster.kernel.allowing())?.said.starts_with("plaster: \"../c1\" cannot be a container's id.")
+    }
+}
+
+test "start is refused while another command starts the same container" {
+    provide { std.sys.MemFs } {
+        let _ = released(plaster.state.Container { status: .Creating, ..waiting() }, FIRST, plaster.kernel.allowing())?
+        plaster.state.save("/run", waiting())?
+        std.sys.Fs.remove("/log")?
+        {
+            let .Some(held) = plaster.state.hold("/run", "c1")? else { fail NotFound {} }
+            defer std.sys.Fs.close_quiet(held)
+            let result = release_again("c1", plaster.kernel.allowing())?
+            refused_to_start(result, 125, "the container \"c1\" is being started by another command, and only one that is created can be started", "created")
+            assert result.calls.is_empty()
+        }
+        // A `start` that is over keeps nobody out.
+        assert release_again("c1", plaster.kernel.Answers { refuse_at: .Some(0), ..plaster.kernel.allowing() })?.code == 125
+        assert release_again("c1", plaster.kernel.allowing())?.code == 0
+    }
+}
+
+test "when nobody waits on the pipe, or a step before the word fails, the container stays created" {
+    provide { std.sys.MemFs } {
+        let nobody = released(waiting(), FIRST, plaster.kernel.Answers { nobody_waits: true, ..plaster.kernel.allowing() })?
+        refused_to_start(nobody, 125, "cannot start the container \"c1\": its first process does not wait for start any more", "created")
+        assert nobody.calls == releasing_calls()[0..1].to_vec()
+        let named: Vec<str> = ["open the named pipe ${PIPE}", "open the named pipe ${PIPE}", "block the signals that would end it half way", "tell the container's first process to start"]
+        for at in 0..named.len() {
+            let result = released(waiting(), FIRST, plaster.kernel.Answers { refuse_at: .Some(at), ..plaster.kernel.allowing() })?
+            refused_to_start(result, 125, "cannot ${named[at]}: operation not permitted (EPERM)", "created")
+            assert result.calls == releasing_calls()[0..at + 1].to_vec()
+        }
+    }
+}
+
+test "after the word, only what start cannot hear is a failure" {
+    provide { std.sys.MemFs } {
+        // The pipe's end closes by itself when plaster ends.
+        let close = released(waiting(), FIRST, plaster.kernel.Answers { refuse_at: .Some(4), ..plaster.kernel.allowing() })?
+        assert close.code == 0 && close.said == "" && close.after == "running"
+        for at in [5u64, 6] {
+            let result = released(waiting(), FIRST, plaster.kernel.Answers { refuse_at: .Some(at), ..plaster.kernel.allowing() })?
+            refused_to_start(result, 125, "cannot hear whether the program started: operation not permitted (EPERM)", "running")
+        }
+    }
+}
+
+test "start tells what came back through the pipe" {
+    provide { std.sys.MemFs } {
+        let reason: Vec<u8> = [126]
+        for byte in std.bytes.of_str("cannot run /a\n") { reason.push(byte) }
+        for all_left in [true, false] {
+            let said = released(waiting(), FIRST, plaster.kernel.Answers { all_left, heard: .Some(reason.clone()), ..plaster.kernel.allowing() })?
+            refused_to_start(said, 126, "cannot run /a\\n", "running")
+        }
+        // The word itself came back, so nothing was started.
+        let word: Option<Vec<u8>> = .Some([plaster.kernel.TOLD])
+        let ended = released(waiting(), FIRST, plaster.kernel.Answers { heard: word.clone(), ..plaster.kernel.allowing() })?
+        refused_to_start(ended, 125, "cannot start the container \"c1\": its first process ended before it became the program", "running")
+        let silent = released(waiting(), FIRST, plaster.kernel.Answers { all_left: false, heard: word, ..plaster.kernel.allowing() })?
+        assert silent.code == 125
+        assert silent.said.contains("its first process does not answer.") && silent.said.ends_with("The program was not started, and start can be tried again\n")
+        assert silent.when_told == "running" && silent.after == "created"
+        // It took the word, and has not let go of the pipe.
+        let slow = released(waiting(), FIRST, plaster.kernel.Answers { all_left: false, heard: .None, ..plaster.kernel.allowing() })?
+        assert slow.code == 0 && slow.said == "" && slow.after == "running"
+        assert slow.log.contains(" warning: the container \"c1\" was started, and its first process has not become the program yet.")
+        // It let go between the two looks.
+        let late = released(waiting(), FIRST, plaster.kernel.Answers { all_left: false, heard: .Some([]), ..plaster.kernel.allowing() })?
+        assert late.code == 0 && late.log == ""
+    }
+}
+
+/// A disk that fails once a file has its new name.
+priv layer LateFailure: std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io_of(std.os.EIO, "") }
+    ..
+}
+
+/// A disk with no room for what is in a file, but for the log file.
+priv layer FullDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if std.text.from_utf8_lossy(bytes.to_vec()).contains("\"format\"") { fail std.sys.io_of(std.os.ENOSPC, "") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+test "when running cannot be saved, the process is not told, and the container is created still" {
+    provide { std.sys.MemFs } {
+        let _ = released(waiting(), FIRST, plaster.kernel.Answers { nobody_waits: true, ..plaster.kernel.allowing() })?
+        provide { FullDisk } {
+            let full = release_again("c1", plaster.kernel.allowing())?
+            assert full.code == 125 && full.said.contains("no space left on device (ENOSPC)")
+            assert full.after == "created"
+            assert full.calls == releasing_calls()[0..3].to_vec()
+        }
+        provide { LateFailure } {
+            // The file said running for a moment.
+            let late = release_again("c1", plaster.kernel.allowing())?
+            assert late.code == 125 && late.said.contains("(EIO)")
+            assert late.after == "created"
+            assert late.calls == releasing_calls()[0..3].to_vec()
+        }
     }
 }
 
@@ -1667,7 +1998,7 @@ test "the program is not started when a signal to end came first, or plaster is 
 
 /// What one of these tests does with the test bundle. Each is the function of the same name.
 @derive(Copy, std.Eq)
-priv enum Scene { CreateAndRelease, FailForReal, MeetEveryMishap, SwapTheRoot, EndWhileItWaits }
+priv enum Scene { CreateAndRelease, FailForReal, MeetEveryMishap, SwapTheRoot, EndWhileItWaits, StartIt, StartWhatCannotRun, StartInEveryMishap, StartBesideCreate, StartOneOfMany, StartWhatIsStopped }
 
 /// Runs in a forked child: makes that world, and plays `scene` in it as process 1, which every process
 /// that loses its parent comes to. Answers 0, or something else when it went wrong.
@@ -1686,6 +2017,12 @@ priv fn in_own_world(bundle: str, scene: Scene) -> u8 needs { plaster.kernel.Ker
             .MeetEveryMishap => meet_every_mishap(bundle)?,
             .SwapTheRoot => swap_the_root(bundle)?,
             .EndWhileItWaits => end_while_it_waits(bundle)?,
+            .StartIt => start_it(bundle)?,
+            .StartWhatCannotRun => start_what_cannot_run(bundle)?,
+            .StartInEveryMishap => start_in_every_mishap(bundle)?,
+            .StartBesideCreate => start_beside_create(bundle)?,
+            .StartOneOfMany => start_one_of_many(bundle)?,
+            .StartWhatIsStopped => start_what_is_stopped(bundle)?,
         }
         return 0
     } catch {
@@ -1706,7 +2043,7 @@ priv fn play(scene: Scene) needs { plaster.kernel.Kernel, plaster.kernel.Signals
     std.sys.Fs.remove_tree(bundle)?
 }
 
-/// What goes wrong in the middle of a `create`.
+/// What goes wrong in the middle of a `create` or a `start`.
 @derive(Copy, std.Eq)
 priv enum Mishap {
     Nothing,
@@ -1718,12 +2055,20 @@ priv enum Mishap {
     Told,
     /// Somebody puts a link to the folder `other` in the place of the root folder.
     Swapped,
+    /// The container's first process is killed just before the call, or stopped.
+    FirstKilled,
+    FirstStopped,
+    /// Another plaster starts the container, and is done before the call. Its exit status goes to the
+    /// bundle's file `another`.
+    Another,
+    /// The same, but the call does not wait for it.
+    Beside,
 }
 
 /// The real kernel, but for the call `step`, before which `mishap` comes. `step` is the call's name and how
 /// many of the same came before it. Only plaster itself, the process `plasters`, has the mishap, and not
 /// its child.
-priv layer Mishaps(step: str, mishap: Mishap, bundle: str, plasters: i32): plaster.kernel.Kernel needs { plaster.kernel.Kernel, std.sys.Fs } {
+priv layer Mishaps(step: str, mishap: Mishap, bundle: str, plasters: i32): plaster.kernel.Kernel needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let seen: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
     fn reset_signal(signal: i32) fails { std.os.Errno } {
         meet(step, mishap, bundle, plasters, seen, "reset_signal")?
@@ -1769,14 +2114,33 @@ priv layer Mishaps(step: str, mishap: Mishap, bundle: str, plasters: i32): plast
         meet(step, mishap, bundle, plasters, seen, "tell")?
         plaster.kernel.Kernel.tell(file)?
     }
+    fn open_to_tell(path: str) -> i32 fails { std.os.Errno } {
+        meet(step, mishap, bundle, plasters, seen, "open_to_tell")?
+        plaster.kernel.Kernel.open_to_tell(path)?
+    }
+    fn open_to_hear(path: str) -> i32 fails { std.os.Errno } {
+        meet(step, mishap, bundle, plasters, seen, "open_to_hear")?
+        plaster.kernel.Kernel.open_to_hear(path)?
+    }
+    fn all_left(file: i32, milliseconds: i32) -> bool fails { std.os.Errno } {
+        meet(step, mishap, bundle, plasters, seen, "all_left")?
+        plaster.kernel.Kernel.all_left(file, milliseconds)?
+    }
+    fn hear(file: i32) -> Option<Vec<u8>> fails { std.os.Errno } {
+        meet(step, mishap, bundle, plasters, seen, "hear")?
+        plaster.kernel.Kernel.hear(file)?
+    }
     ..
 }
 
 /// The calls plaster itself makes for `create`, in order, as `Mishaps` counts them.
 priv const STEPS: [str; 13] = ["reset_signal 0", "block_signals 0", "make_pipe 0", "mount_namespace 0", "unshare 0", "socket_pair 0", "fork 0", "close 0", "told 0", "kept_signal 0", "tell 0", "told 1", "told 2"]
 
+/// The same for `start`.
+priv const START_STEPS: [str; 7] = ["open_to_tell 0", "open_to_hear 0", "block_signals 0", "tell 0", "close 0", "all_left 0", "hear 0"]
+
 /// Lets the mishap happen if this call, `name`, is the one it comes before.
-priv fn meet(step: str, mishap: Mishap, bundle: str, plasters: i32, seen: std.sync.Shared<std.sync.Mutex<Vec<str>>>, name: str) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno } {
+priv fn meet(step: str, mishap: Mishap, bundle: str, plasters: i32, seen: std.sync.Shared<std.sync.Mutex<Vec<str>>>, name: str) needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno } {
     if plaster.kernel.Kernel.getpid() != plasters { return }
     let before = std.sync.Shared.with_mutex(seen) { mut names =>
         let count: u64 = 0
@@ -1794,8 +2158,28 @@ priv fn meet(step: str, mishap: Mishap, bundle: str, plasters: i32, seen: std.sy
             std.sys.Fs.rename("${bundle}/rootfs", "${bundle}/moved") catch { std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EINVAL } }
             std.sys.Fs.symlink("other", "${bundle}/rootfs") catch { std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EINVAL } }
         },
+        .FirstKilled => {
+            plaster.kernel.Kernel.kill(first_of(bundle), std.sys.SIGKILL)?
+            while !"ZX".contains(state_of(first_of(bundle))) {}
+        },
+        .FirstStopped => {
+            plaster.kernel.Kernel.kill(first_of(bundle), std.os.SIGSTOP)?
+            while state_of(first_of(bundle)) != "T" {}
+        },
+        .Another | .Beside => {
+            let child = plaster.kernel.Kernel.fork()?
+            if child == 0 {
+                let code = start_here(bundle, .Nothing, "")
+                std.sys.write_text("${bundle}/another", "${code}") ?? ()
+                plaster.kernel.Kernel.exit(0)
+            }
+            if mishap == .Another { let _ = plaster.kernel.Kernel.waitpid(child)? }
+        },
     }
 }
+
+/// The number in the bundle's pid file, or 0.
+priv fn first_of(bundle: str) -> i32 needs { std.sys.Fs } { (std.num.parse_i64(std.text.from_utf8_lossy(std.sys.Fs.read("${bundle}/init.pid") ?? [])) ?? 0).to_i32() }
 
 priv fn order_in(bundle: str) -> Order { Order { root: "${bundle}/run", id: "c1", bundle: bundle.clone(), pid_file: "${bundle}/init.pid" } }
 
@@ -1812,6 +2196,20 @@ priv fn create_here(bundle: str, mishap: Mishap, step: str) -> u8 needs { plaste
     defer plaster.report.close(log)
     let plasters = plaster.kernel.Kernel.getpid()
     provide { Mishaps(step, mishap, bundle, plasters) } { create(order_in(bundle), log) }
+}
+
+/// The same for `start` on the container that `create` made.
+priv fn start_with(bundle: str, mishap: Mishap, step: str) -> plaster.kernel.Ending needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno } {
+    let child = plaster.kernel.Kernel.fork()?
+    if child == 0 { plaster.kernel.Kernel.exit(start_here(bundle, mishap, step)) }
+    plaster.kernel.Kernel.waitpid(child)?
+}
+
+priv fn start_here(bundle: str, mishap: Mishap, step: str) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let log = plaster.report.open(.Some("${bundle}/log.json"), .Json)
+    defer plaster.report.close(log)
+    let plasters = plaster.kernel.Kernel.getpid()
+    provide { Mishaps(step, mishap, bundle, plasters) } { release("${bundle}/run", "c1", log) }
 }
 
 /// The same with no mishap, and answers plaster's exit status.
@@ -2063,8 +2461,13 @@ priv fn others_later() -> Vec<i32> needs { plaster.kernel.Kernel, plaster.kernel
 /// Ends the process that waits, and takes away what is remembered of its container, as `delete --force`
 /// will.
 priv fn delete_by_force(bundle: str, first: i32) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno, std.sys.IoError, plaster.state.Error } {
+    delete_as(.Created, bundle, first)?
+}
+
+/// The same for a container with another status.
+priv fn delete_as(status: plaster.state.Status, bundle: str, first: i32) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno, std.sys.IoError, plaster.state.Error } {
     let known = plaster.state.load("${bundle}/run", "c1")?
-    assert known.status == .Created
+    assert known.status == status
     assert known.process is .Some(process) && process.number == first
     assert std.sys.Fs.read("${bundle}/init.pid")? == std.bytes.of_str("${first}")
     plaster.kernel.Kernel.kill(first, std.sys.SIGKILL)?
@@ -2177,5 +2580,294 @@ test "a root folder that is swapped for a link is refused, and a process killed 
         if plaster.kernel.skipped_without_root("a root folder that is swapped for a link is refused, and a process killed while it waits keeps nobody waiting")? { return }
         play(.SwapTheRoot)?
         play(.EndWhileItWaits)?
+    }
+}
+
+// The tests below are for `start`, in the same kind of world.
+
+/// Creates the container of the bundle, and answers the number of the process that waits.
+priv fn create_one(bundle: str) -> i32 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    assert create_as_child(bundle)? == 0
+    let alive = others()?
+    assert alive.len() == 1
+    alive[0]
+}
+
+/// Takes away a container whose first process has ended, and what the program wrote.
+priv fn delete_stopped(bundle: str) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.sys.IoError, plaster.state.Error } {
+    assert plaster.state.load("${bundle}/run", "c1")?.status == .Stopped
+    plaster.state.remove("${bundle}/run", "c1")?
+    std.sys.Fs.remove("${bundle}/init.pid")?
+    std.sys.Fs.remove("${bundle}/rootfs/report") ?? ()
+    nothing_is_left(bundle)?
+}
+
+/// Starts a container from a `start` that has files open, while a program runs that only ends when it is
+/// told to.
+priv fn start_it(bundle: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, plaster.state.Error } {
+    change(bundle, [reporting(", \"--catch\", \"--exit\", \"7\"")])?
+    let first = create_one(bundle)?
+    let plasters = plaster.kernel.Kernel.fork()?
+    if plasters == 0 {
+        let _ = plaster.kernel.leave_files_open()?
+        plaster.kernel.Kernel.exit(start_here(bundle, .Nothing, ""))
+    }
+    assert plaster.kernel.Kernel.waitpid(plasters)? == .Exited { code: 0 }
+    // `start` has ended, and the program runs on, with the same number.
+    assert plaster.state.load("${bundle}/run", "c1")?.status == .Running
+    assert std.sys.Fs.read_link("/proc/${first}/exe")?.ends_with("/bin/inside")
+    assert soon_reports(bundle, "ready")
+    assert others()? == [first]
+    let report = std.sys.Fs.read_text("${bundle}/rootfs/report")?
+    assert told_of(report, "pid") == "1"
+    assert told_of(report, "descriptors") == "0 1 2"
+    for line in std.sys.Fs.read_text("${bundle}/log.json")?.lines() { assert !line.contains("error") && !line.contains("was started") }
+
+    // A second one is refused, and disturbs nothing.
+    assert start_with(bundle, .Nothing, "")? == .Exited { code: 125 }
+    assert last_line(bundle).contains(r#""msg":"the container \"c1\" is running, and only one that is created can be started""#)
+    assert others()? == [first]
+    plaster.kernel.Kernel.kill(first, std.os.SIGTERM)?
+    assert plaster.kernel.Kernel.waitpid(first)? == .Exited { code: 7 }
+    assert start_with(bundle, .Nothing, "")? == .Exited { code: 125 }
+    assert last_line(bundle).contains("is stopped, and only one that is created can be started")
+    delete_stopped(bundle)?
+    assert start_with(bundle, .Nothing, "")? == .Exited { code: 125 }
+    assert last_line(bundle).contains(r#""msg":"container \"c1\" does not exist""#)
+}
+
+@tag("root")
+@target(os: "linux")
+test "start lets the waiting process become the program, returns while it runs, and works once" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("start lets the waiting process become the program, returns while it runs, and works once")? { return }
+        play(.StartIt)?
+    }
+}
+
+/// Puts a file that may be run in the place of `/bin/app`.
+priv fn write_program(bundle: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let place = "${bundle}/rootfs/bin/app"
+    std.sys.Fs.remove(place) ?? ()
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(place), .CreateNew, 0o755)?
+    defer std.sys.Fs.close_quiet(file)
+    std.sys.Fs.write_all(file, text)?
+}
+
+/// Each of these is there for `create`, and cannot run.
+priv fn start_what_cannot_run(bundle: str) needs { plaster.kernel.Kernel, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, plaster.state.Error } {
+    change(bundle, [(ARGS, r#""args": ["app"]"#)])?
+    let cases: Vec<(str, bool, u8, str)> = [
+        ("#!/nope\n", false, 126, "cannot run /bin/app: it is there, but the loader or interpreter it needs is not"),
+        ("junk", false, 126, "cannot run /bin/app: it is not a program this machine can run"),
+        ("junk", true, 127, "program not found: app"),
+    ]
+    for (text, gone, code, reason) in cases {
+        write_program(bundle, text)?
+        let first = create_one(bundle)?
+        if gone { std.sys.Fs.remove("${bundle}/rootfs/bin/app")? }
+        assert start_with(bundle, .Nothing, "")? == .Exited { code }
+        assert last_line(bundle).contains("\"level\":\"error\",\"msg\":${std.json.encode(reason)}")
+        assert plaster.kernel.Kernel.waitpid(first)? == .Exited { code }
+        delete_stopped(bundle)?
+    }
+    // Nobody reads standard error, and it is full. The reason reaches `start` all the same.
+    write_program(bundle, "junk")?
+    let pipe = "${bundle}/full"
+    plaster.kernel.Kernel.make_pipe(pipe)?
+    let plasters = plaster.kernel.Kernel.fork()?
+    if plasters == 0 {
+        let file = plaster.kernel.Kernel.open_pipe(pipe)?
+        // The size a pipe has: 16 pages of this many bytes.
+        for _ in 0..16 { plaster.kernel.Kernel.send(file, Vec.filled(plaster.kernel.PIPE_TAKES, 0))? }
+        plaster.kernel.Kernel.close(2)?
+        // The lowest number that is free.
+        assert plaster.kernel.Kernel.open_pipe(pipe)? == 2
+        let _ = std.os.Libc.fcntl(2, std.os.F_SETFD, 0)?
+        plaster.kernel.Kernel.exit(create_here(bundle, .Nothing, ""))
+    }
+    assert plaster.kernel.Kernel.waitpid(plasters)? == .Exited { code: 0 }
+    let first = others()?[0]
+    assert start_with(bundle, .Nothing, "")? == .Exited { code: 126 }
+    assert last_line(bundle).contains("it is not a program this machine can run")
+    // It waits for somebody to read, and would for ever.
+    assert others()? == [first]
+    plaster.kernel.Kernel.kill(first, std.sys.SIGKILL)?
+    assert plaster.kernel.Kernel.waitpid(first)? == .Killed { signal: 9 }
+    delete_stopped(bundle)?
+}
+
+@tag("root")
+@target(os: "linux")
+test "a program that cannot start after the wait is reported by start, in the log file too" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("a program that cannot start after the wait is reported by start, in the log file too")? { return }
+        play(.StartWhatCannotRun)?
+    }
+}
+
+/// Each of these comes before every call that plaster makes for a `start`.
+priv fn start_in_every_mishap(bundle: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, plaster.state.Error } {
+    change(bundle, [reporting(", \"--catch\"")])?
+    let saved = 3u64    // Before this step, the container is saved as `running`. In it, the process is told.
+    assert START_STEPS[2] == "block_signals 0" && START_STEPS[saved] == "tell 0"
+    for at in 0..START_STEPS.len() {
+        // plaster is killed.
+        let first = create_one(bundle)?
+        assert start_with(bundle, .Killed, START_STEPS[at])? == .Killed { signal: 9 }
+        if at > saved {
+            assert soon_reports(bundle, "ready")
+        } else {
+            for _ in 0..30 { plaster.kernel.Signals.rest() }
+            assert !std.sys.Fs.exists("${bundle}/rootfs/report")?
+        }
+        assert others()? == [first]
+        if at < saved {
+            // Nothing has happened yet, and the next `start` works.
+            assert start_with(bundle, .Nothing, "")? == .Exited { code: 0 }
+            assert soon_reports(bundle, "ready")
+        } else {
+            assert start_with(bundle, .Nothing, "")? == .Exited { code: 125 }
+            assert last_line(bundle).contains("is running, and only one that is created can be started")
+        }
+        std.sys.Fs.remove("${bundle}/rootfs/report") ?? ()
+        delete_as(.Running, bundle, first)?
+
+        // plaster is told to end.
+        let second = create_one(bundle)?
+        let told = start_with(bundle, .Told, START_STEPS[at])?
+        if at < saved {
+            assert told == .Killed { signal: 15 }
+            assert plaster.state.load("${bundle}/run", "c1")?.status == .Created
+            delete_as(.Created, bundle, second)?
+        } else {
+            // Too late.
+            assert told == .Exited { code: 0 }
+            assert soon_reports(bundle, "ready")
+            std.sys.Fs.remove("${bundle}/rootfs/report")?
+            delete_as(.Running, bundle, second)?
+        }
+
+        // The process that waits is killed. Once it was told, nobody can say how far it came.
+        let third = create_one(bundle)?
+        let ended = start_with(bundle, .FirstKilled, START_STEPS[at])?
+        if at <= saved {
+            assert ended == .Exited { code: 125 }
+            assert last_line(bundle).contains(if at == 0 { "its first process does not wait for start any more" } else { "its first process ended before it became the program" })
+        } else {
+            assert ended == (.Exited { code: 0 }) || ended == (.Exited { code: 125 })
+        }
+        assert plaster.kernel.Kernel.waitpid(third)? == .Killed { signal: 9 }
+        delete_stopped(bundle)?
+
+        // Another plaster starts the same container. Exactly one of the two does it.
+        let fourth = create_one(bundle)?
+        assert start_with(bundle, .Another, START_STEPS[at])? == .Exited { code: 0 }
+        assert std.sys.Fs.read_text("${bundle}/another")? == "125"
+        assert std.sys.Fs.read_text("${bundle}/log.json")?.contains("is being started by another command, and only one that is created can be started")
+        std.sys.Fs.remove("${bundle}/log.json")?
+        assert soon_reports(bundle, "ready")
+        std.sys.Fs.remove("${bundle}/rootfs/report")?
+        delete_as(.Running, bundle, fourth)?
+        nothing_is_left(bundle)?
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "whatever happens at any step of start, a program that runs is never called created" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("whatever happens at any step of start, a program that runs is never called created")? { return }
+        play(.StartInEveryMishap)?
+    }
+}
+
+/// Starts the container while its `create` is not done.
+priv fn start_beside_create(bundle: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, plaster.state.Error } {
+    change(bundle, [reporting(", \"--catch\"")])?
+    // Before the process is ready.
+    for step in ["make_pipe 0", "close 0", "told 0"] {
+        assert create_with(bundle, .Another, step)? == .Exited { code: 0 }
+        assert std.sys.Fs.read_text("${bundle}/another")? == "125"
+        assert last_line(bundle).contains("is creating, and only one that is created can be started")
+        delete_by_force(bundle, others()?[0])?
+    }
+    // After it is saved as created, when plaster has not let go of it yet. Both work.
+    for step in ["kept_signal 0", "tell 0", "told 1", "told 2"] {
+        std.sys.Fs.remove("${bundle}/another")?
+        assert create_with(bundle, .Beside, step)? == .Exited { code: 0 }
+        assert soon() { std.sys.Fs.exists("${bundle}/another") ?? false }
+        assert soon() { (std.sys.Fs.read("${bundle}/another") ?? []).len() > 0 }
+        assert std.sys.Fs.read_text("${bundle}/another")? == "0"
+        assert soon_reports(bundle, "ready")
+        let first = first_of(bundle)
+        assert soon() { (others() ?? []) == [first] }
+        std.sys.Fs.remove("${bundle}/rootfs/report")?
+        delete_as(.Running, bundle, first)?
+    }
+}
+
+/// Starts the container four times at the same moment, again and again.
+priv fn start_one_of_many(bundle: str) needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, plaster.state.Error } {
+    change(bundle, [reporting(", \"--exit\", \"7\"")])?
+    for _ in 0..15 {
+        let first = create_one(bundle)?
+        let (ours, theirs) = plaster.kernel.Kernel.socket_pair()?
+        let plasters: Vec<i32> = []
+        for _ in 0..4 {
+            let child = plaster.kernel.Kernel.fork()?
+            if child == 0 {
+                let _ = plaster.kernel.Kernel.told(theirs)?
+                plaster.kernel.Kernel.exit(start_here(bundle, .Nothing, ""))
+            }
+            plasters.push(child)
+        }
+        for _ in 0..4 { plaster.kernel.Kernel.tell(ours)? }
+        let worked: u64 = 0
+        for child in plasters {
+            let ending = plaster.kernel.Kernel.waitpid(child)?
+            if ending == (.Exited { code: 0 }) { worked += 1 } else { assert ending == .Exited { code: 125 } }
+        }
+        assert worked == 1
+        for line in std.sys.Fs.read_text("${bundle}/log.json")?.lines() { if line.contains("error") { assert line.contains(" can be started") } }
+        assert plaster.kernel.Kernel.waitpid(first)? == .Exited { code: 7 }
+        for file in [ours, theirs] { plaster.kernel.Kernel.close(file)? }
+        delete_stopped(bundle)?
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "of several starts at once one works, and a start beside create waits for nothing" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("of several starts at once one works, and a start beside create waits for nothing")? { return }
+        play(.StartBesideCreate)?
+        play(.StartOneOfMany)?
+    }
+}
+
+/// Stops the process that waits, as `kill -STOP` does. `start` gives up, and works when the process goes on.
+priv fn start_what_is_stopped(bundle: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, plaster.state.Error } {
+    change(bundle, [reporting(", \"--catch\"")])?
+    let first = create_one(bundle)?
+    assert start_with(bundle, .FirstStopped, "tell 0")? == .Exited { code: 125 }
+    assert last_line(bundle).contains("its first process does not answer")
+    assert plaster.state.load("${bundle}/run", "c1")?.status == .Created
+    plaster.kernel.Kernel.kill(first, std.os.SIGCONT)?
+    for _ in 0..30 { plaster.kernel.Signals.rest() }
+    // The word was taken back, so it waits still.
+    assert !std.sys.Fs.exists("${bundle}/rootfs/report")?
+    assert start_with(bundle, .Nothing, "")? == .Exited { code: 0 }
+    assert soon_reports(bundle, "ready")
+    std.sys.Fs.remove("${bundle}/rootfs/report")?
+    delete_as(.Running, bundle, first)?
+}
+
+@tag("root")
+@target(os: "linux")
+test "start gives up on a process that is stopped, and can be tried again" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("start gives up on a process that is stopped, and can be tried again")? { return }
+        play(.StartWhatIsStopped)?
     }
 }

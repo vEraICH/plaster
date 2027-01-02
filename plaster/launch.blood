@@ -694,7 +694,7 @@ priv fn wait_for_start(spec: plaster.spec.Spec, file: i32, socket: i32, log: pla
     if !started { return stop(log, FAILED, "the named pipe ended before start") }
     let .Some(problem) = become_the_program(spec, file) else { return 0 }
     // `start` comes first: it waits for this, and standard error may be full.
-    plaster.kernel.Kernel.send(file, problem.as_bytes()) ?? ()
+    plaster.kernel.Kernel.send(file, for_start(problem)) ?? ()
     stop(log, problem.code, problem.reason)
 }
 
@@ -703,7 +703,7 @@ priv struct Problem { code: u8, reason: str }
 
 /// The problem as it goes through the pipe to `start`: the exit code, and then the reason. The code is
 /// never `TOLD`. A pipe takes this whole, so the process does not wait when nobody reads.
-priv fn Problem.as_bytes(problem: Problem) -> Vec<u8> {
+priv fn for_start(problem: Problem) -> Vec<u8> {
     let bytes = std.bytes.Bytes.with_capacity(LONGEST_REASON + 1)
     bytes.push_byte(problem.code)
     let reason = problem.reason
