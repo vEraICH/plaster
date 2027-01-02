@@ -673,6 +673,3 @@ test "what is remembered of a process is what it is known by later" {
         assert (try process_of(std.i32.MAX)) is .Err(_)
     }
 }
-
-/// `load`, for the tests of other parts. Nothing outside this part needs it yet.
-pub fn known(root: str, id: str) -> Container needs { std.sys.Fs } fails { std.sys.IoError, Error } { load(root, id)? }

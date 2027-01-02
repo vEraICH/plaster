@@ -102,6 +102,33 @@ pub fn add(root: str, container: Container) needs { std.sys.Fs } fails { std.sys
     put(root, container, true)?
 }
 
+/// Writes down `container` in place of what was known of it. Unlike `save` it makes no folder, so a
+/// container that was taken away in the meantime does not come back.
+pub fn update(root: str, container: Container) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let file = std.path.join(find(root, container.id)?, FILE_NAME)
+    write(file, text_of(container, file)?, false)?
+}
+
+/// Takes the container `id` for this command alone: whoever else asks while this one has it gets
+/// nothing. It lasts until the answer is closed or this process ends, however it ends, so a killed
+/// command keeps nobody out. It binds only those that ask. It is on the folder, because `plaster.json` is
+/// another file each time it is written.
+pub fn hold(root: str, id: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let folder = find(root, id)?
+    let held = std.sys.Fs.open(folder, .ReadNonBlockNoFollow)?
+    errdefer std.sys.Fs.close_quiet(held)
+    if (try std.sys.Fs.lock(held, .ExclusiveNonBlocking)) is .Err(error) {
+        if error.kind != .WouldBlock { fail error.with_path(folder) }
+        std.sys.Fs.close_quiet(held)
+        return .None
+    }
+    // While this opened the folder, it may have been taken away, and a new one may have its name.
+    if !((try std.sys.Fs.lstat(folder)) is .Ok(now) && now.file_id() == std.sys.Fs.stat_fd(held)?.file_id()) {
+        fail .NotThere { id: id.clone() }
+    }
+    .Some(held)
+}
+
 /// The named pipe of the container `id`. Nothing makes it here. `remove` takes it away.
 pub fn pipe_of(root: str, id: str) -> str { std.path.join(std.path.join(root, id), PIPE_NAME) }
 
@@ -115,10 +142,7 @@ priv fn put(root: str, container: Container, new: bool) needs { std.sys.Fs } fai
     check_id(container.id)?
     let folder = std.path.join(root, container.id)
     let file = std.path.join(folder, FILE_NAME)
-    let text = std.json.encode(File { format: FORMAT, container: container.clone() })
-    // So that nothing is written that could not be read again.
-    let _ = parse(text, container.id, file)?
-    if text.len() > LARGEST { fail unusable(file, "it would be too large") }
+    let text = text_of(container, file)?
     make_private(root)?
     check_root(root)?
     let made = try { std.sys.Fs.create_dir_mode(folder, OWNER_FOLDER)?; true } catch {
@@ -143,9 +167,17 @@ priv fn put(root: str, container: Container, new: bool) needs { std.sys.Fs } fai
     }
 }
 
+/// What to write in `file` for `container`. It fails when that could not be read again.
+priv fn text_of(container: Container, file: str) -> str fails { Error } {
+    let text = std.json.encode(File { format: FORMAT, container: container.clone() })
+    let _ = parse(text, container.id, file)?
+    if text.len() > LARGEST { fail unusable(file, "it would be too large") }
+    text
+}
+
 /// What is known of the container `id`. The status is checked against the kernel: a container whose
 /// process is gone is `Stopped`, whatever the file says.
-priv fn load(root: str, id: str) -> Container needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+pub fn load(root: str, id: str) -> Container needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     let folder = find(root, id)?
     let file = std.path.join(folder, FILE_NAME)
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, LARGEST)?

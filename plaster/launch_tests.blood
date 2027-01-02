@@ -883,7 +883,7 @@ priv fn after_fork() -> Vec<plaster.kernel.Call> {
     ]
 }
 
-/// The calls of the waiting child, up to where it waits.
+/// The calls of the waiting child, up to the program.
 priv fn waiting_calls() -> Vec<plaster.kernel.Call> {
     let calls: Vec<plaster.kernel.Call> = [.CloseAllBut { kept: THEIRS }, .OpenPipe { path: PIPE }]
     // The same as for `run`, up to the signals.
@@ -900,6 +900,7 @@ priv fn waiting_calls() -> Vec<plaster.kernel.Call> {
         .Tell { file: THEIRS },
         .Close { file: THEIRS },
         .Told { file: plaster.kernel.FAKE_PIPE },
+        .CloseAllBut { kept: plaster.kernel.FAKE_PIPE },
     ] { calls.push(step.clone()) }
     calls
 }
@@ -1921,7 +1922,7 @@ priv fn create_and_release(bundle: str) needs { plaster.kernel.Kernel, plaster.k
     assert status_of(first, "PPid") == "1"
     // Somebody else may read the pid file, and only its owner writes it.
     assert std.sys.Fs.lstat("${bundle}/init.pid")?.mode & 0o777 == 0o644
-    let known = plaster.state.known("${bundle}/run", "c1")?
+    let known = plaster.state.load("${bundle}/run", "c1")?
     assert known.status == .Created
     assert known.bundle == bundle
     assert known.process is .Some(process) && process.number == first
@@ -1946,7 +1947,7 @@ priv fn create_and_release(bundle: str) needs { plaster.kernel.Kernel, plaster.k
     plaster.kernel.release(plaster.state.pipe_of("${bundle}/run", "c1"))?
     // No `plaster` waits for it: this process does, as Docker's helper would.
     assert plaster.kernel.Kernel.waitpid(first)? == .Exited { code: 7 }
-    assert plaster.state.known("${bundle}/run", "c1")?.status == .Stopped
+    assert plaster.state.load("${bundle}/run", "c1")?.status == .Stopped
     plaster.state.remove("${bundle}/run", "c1")?
     assert names_in("${bundle}/run").is_empty()
     check_inherited(bundle)?
@@ -2062,7 +2063,7 @@ priv fn others_later() -> Vec<i32> needs { plaster.kernel.Kernel, plaster.kernel
 /// Ends the process that waits, and takes away what is remembered of its container, as `delete --force`
 /// will.
 priv fn delete_by_force(bundle: str, first: i32) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno, std.sys.IoError, plaster.state.Error } {
-    let known = plaster.state.known("${bundle}/run", "c1")?
+    let known = plaster.state.load("${bundle}/run", "c1")?
     assert known.status == .Created
     assert known.process is .Some(process) && process.number == first
     assert std.sys.Fs.read("${bundle}/init.pid")? == std.bytes.of_str("${first}")
@@ -2098,7 +2099,7 @@ priv fn meet_every_mishap(bundle: str) needs { plaster.kernel.Kernel, plaster.ke
         if !alive.is_empty() {
             delete_by_force(bundle, alive[0])?
         } else if at >= made {
-            let known = plaster.state.known("${bundle}/run", "c1")?
+            let known = plaster.state.load("${bundle}/run", "c1")?
             // The process is written down before plaster waits for it.
             if at >= asked { assert known.process.is_some() }
             assert known.status == .Stopped || (known.status == .Creating && known.process.is_none())
@@ -2164,7 +2165,7 @@ priv fn end_while_it_waits(bundle: str) needs { plaster.kernel.Kernel, std.os.Li
     assert alive.len() == 1
     plaster.kernel.Kernel.kill(alive[0], std.sys.SIGKILL)?
     assert plaster.kernel.Kernel.waitpid(alive[0])? == .Killed { signal: 9 }
-    assert plaster.state.known("${bundle}/run", "c1")?.status == .Stopped
+    assert plaster.state.load("${bundle}/run", "c1")?.status == .Stopped
     assert try { plaster.kernel.release(plaster.state.pipe_of("${bundle}/run", "c1"))? } == .Err(std.os.Errno { code: plaster.kernel.ENXIO })
     assert !std.sys.Fs.exists("${bundle}/rootfs/report")?
 }

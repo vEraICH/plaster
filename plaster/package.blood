@@ -4,7 +4,8 @@
 /// `plaster probe` lists `/proc/self/task` to count its own threads, and `plaster run` reads
 /// `config.json`, asks `/proc/self` for its own number and its parent's, and looks at the root folder
 /// and at a program it could not start. It also adds to the file `--log` names. `plaster create` reads
-/// the same, and writes the container's folder under `--root` and the file `--pid-file` names. `.Stdio` is standard input, output and error.
+/// the same, and writes the container's folder under `--root` and the file `--pid-file` names. `plaster start` reads and writes
+/// that folder, and locks it. `.Stdio` is standard input, output and error.
 ///
 /// `ffi` lists every C function plaster calls. All of them are declared in `kernel.blood`.
 Package {
@@ -15,7 +16,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "_exit", "chdir", "close", "execve", "fork", "geteuid", "getpid", "kill", "mkfifo",
-            "mount", "open", "prctl", "read", "readlink", "sched_setaffinity", "setgid", "setgroups",
+            "mount", "open", "poll", "prctl", "read", "readlink", "sched_setaffinity", "setgid", "setgroups",
             "sethostname", "setsid", "setuid", "signal", "sigprocmask", "sigtimedwait", "socketpair",
             "syscall", "umask", "umount2", "unshare", "waitpid", "write",
         ]
