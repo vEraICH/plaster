@@ -150,7 +150,7 @@ test "a line that is not clear is refused, and the reason names the word" {
 test "--version prints the name and version on standard output" {
     provide { plaster.kernel.Kernel.Fake(plaster.kernel.allowing()), std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run(["--version"]) == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "plaster ${plaster.VERSION}\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "plaster version ${plaster.VERSION}\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
 }

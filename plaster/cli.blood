@@ -230,7 +230,8 @@ pub fn run(args: Vec<str>) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, s
 priv fn obey(command: Command, globals: Globals, log: plaster.report.Log) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     match command {
         .Version => {
-            std.sys.Stdio.write_out("plaster ${plaster.VERSION}\n")?
+            // Docker looks for the word `version`, and warns in its log without it.
+            std.sys.Stdio.write_out("plaster version ${plaster.VERSION}\n")?
             0
         },
         .Probe => {
