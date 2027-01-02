@@ -26,8 +26,9 @@ Each example has its own `README.md` with a **Checked** table: the date it was r
 | [`device-filter`](device-filter/) | Turns Docker's list of allowed devices into a small program for the kernel, attaches it to a cgroup, and shows one device allowed and one refused |
 | [`lose-and-find-again`](lose-and-find-again/) | A service that is killed and comes back, and two monitors at once that say when they are not live and find it again |
 | [`network-filter`](network-filter/) | Puts a filter on a child so that the kernel asks before it connects to the network. The same as `ask-before-connect`, with no C file |
+| [`paint-in-line`](paint-in-line/) | A terminal program that prints lines into the normal flow and keeps a small live area below them, as Claude Code does |
 
-The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), the next to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md), the next to [the report on systemd](../docs/reports/2027-01-a-cgroup-from-systemd.md), the next to [the device filter report](../docs/reports/2027-01-a-device-filter-from-blood.md), the next to [the report on losing plaster](../docs/reports/2027-01-when-plastermon-loses-plaster.md), and the last to [the network filter report](../docs/reports/2027-01-a-network-filter-from-blood.md).
+The first two belong to [the first report](../docs/reports/2026-12-blood-first-contact.md), the next three to [the watching report](../docs/reports/2026-12-watching-from-blood.md), the next to [the OpenTelemetry report](../docs/reports/2026-12-opentelemetry-from-blood.md), the next two to [the plastermon report](../docs/reports/2026-12-plastermon-from-blood.md), the next to [the rule file report](../docs/reports/2026-12-rules-in-toml.md), the next to [the plastermon sketch report](../docs/reports/2026-12-plastermon-sketch.md), the next to [the rule patterns report](../docs/reports/2026-12-rule-patterns.md), the next to [the container report](../docs/reports/2026-12-container-in-blood.md), the next to [the Docker report](../docs/reports/2027-01-what-docker-sends.md), the next to [the layers report](../docs/reports/2027-01-watching-a-layered-root.md), the next to [the watcher report](../docs/reports/2027-01-a-watcher-under-docker.md), the next to [the system call filter report](../docs/reports/2027-01-a-system-call-filter-from-blood.md), the next to [the report on systemd](../docs/reports/2027-01-a-cgroup-from-systemd.md), the next to [the device filter report](../docs/reports/2027-01-a-device-filter-from-blood.md), the next to [the report on losing plaster](../docs/reports/2027-01-when-plastermon-loses-plaster.md), the next to [the network filter report](../docs/reports/2027-01-a-network-filter-from-blood.md), and the last to [the report on painting in line](../docs/reports/2027-01-painting-in-line.md).
 
 ## Running them
 
@@ -976,6 +977,57 @@ let _ = Kernel.still_there(questions, STILL_THERE, mut q.id) catch { error => re
 ```
 
 The address is read from `/proc/<number>/mem`. If the app is killed just before that, another process may have its number, and what was read is not the app's. So after reading, and before believing it, the example asks the kernel whether the question is still open. If it is, the app was there all the time.
+
+## Painting in line
+
+[`paint-in-line`](paint-in-line/) follows on from `review-screen`. That one takes the whole terminal, and nothing of it is left afterwards. This one prints ordinary lines, and keeps a small live area below them. It needs no root. [Its README](paint-in-line/README.md#running-it) says how to run it.
+
+Read `area.blood` first: what the live area shows, as plain text. Then `paint` in `main.blood`, and then `run`.
+
+A terminal does what it is told by *escape codes*: a few characters that begin with ESC, written `\u{1b}` in Blood. `ESC [ K` empties the rest of a line. Blood's `tui` package writes nearly all of them. This example adds a few by hand.
+
+### No separate screen
+
+```blood
+let config = tui.RunConfig { alt_screen: false, inline_rows: first }
+```
+
+With `alt_screen: false`, `tui` paints `inline_rows` lines where the cursor is. It moves only up and down from there, and never asks where on the screen it is. Between two frames the cursor is hidden, and waits at the live area's top left corner.
+
+### A line above the live area
+
+```blood
+push_before_frame(mut frame, s.to_print)
+frame.push_bytes(rt.out.view_of())
+rt.out = move frame
+```
+
+`tui.run` has no way to do this, so the example has its own loop, from the same parts. `rt.render` puts the bytes of the next frame in `rt.out`. The example puts its own before them: empty the live area, then the new lines. `tui` paints the live area again below. All of it leaves in one write.
+
+### Text that gives orders
+
+```blood
+let safe = std.text.escape_term_hazards(name)
+```
+
+A file name may hold an ESC, and then the terminal obeys the file name. This turns such characters into ones a person can see: ESC becomes `\x1b`. It is done once, where the text comes in, so nothing later can forget it.
+
+### Wake after each message
+
+```blood
+if inbox.send(News { ... }) is .Err(_) { return }
+let _ = waker.wake()
+```
+
+The inbox holds 64 messages, and `send` waits when it is full. If the task woke the screen only after all 200, the screen would sleep, the task would wait, and nothing would ever move.
+
+### Tidying up when there is no time
+
+```blood
+std.os.term_exit_set_prop_for(STDOUT, UNDO_LIVE_AREA, 1, b"", "\u{1b}8$EMPTY_BELOW") == 0
+```
+
+When `TERM` ends a program, its own code does not get to run. So Blood keeps a list of bytes that put the terminal right, and writes them by itself. `terminal` has put one there that leaves the live area on the screen. This line replaces it by one that empties it. Blood refuses more than 32 bytes. An early version sent more and did not look at the answer, and the live area stayed on the screen.
 
 ## When Blood is upgraded
 
