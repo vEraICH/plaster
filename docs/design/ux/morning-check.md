@@ -42,7 +42,7 @@ In the example the owner and the Designer use, step 3 shows two new things: `web
 
 ## What comes next
 
-The same journey is being drawn in three families of console program, to compare them by eye: fixed panels, drill-down, and a summary above one list. The owner leans towards fixed panels and keeps the choice open. The layout gets its own page when it is chosen.
+The same journey is drawn in three families of console program, to compare them by eye: fixed panels, drill-down, and a summary above one list. The drawing is [`assets/morning-check-three-ways.pdf`](assets/morning-check-three-ways.pdf), one tall page sized for a phone, and the script that draws it is beside it. It is kept as a reference. The owner has not chosen, and keeps the choice open. The layout gets its own page when it is chosen.
 
 ## What was not tried
 
