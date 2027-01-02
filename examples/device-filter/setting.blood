@@ -1,0 +1,59 @@
+/// Reads the device part of a container's `config.json`: which devices an app may use.
+namespace devicefilter.setting
+
+/// One line of `linux.resources.devices`. The lines hold in order: a later one wins over an earlier.
+///
+/// A field that is not listed here makes the file unreadable. Left out in silence, `mayor` written
+/// for `major` would allow every device of that type.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Rule {
+    pub allow: bool,
+    /// `c` for a character device, such as a terminal. `b` for a block device, such as a disk. `a`, or
+    /// nothing, for both.
+    @std.Json(rename: "type") pub kind: Option<str>,
+    /// A device is known to the kernel by two numbers. Nothing, or -1, means all.
+    pub major: Option<i64>,
+    pub minor: Option<i64>,
+    /// Some of `r` (read), `w` (write) and `m` (make a file for the device, with `mknod`).
+    pub access: Option<str>,
+}
+
+@derive(std.Json)
+pub struct File {
+    pub linux: Linux,
+}
+
+@derive(std.Json)
+pub struct Linux {
+    pub resources: Resources,
+}
+
+@derive(std.Json)
+pub struct Resources {
+    pub devices: Option<Vec<Rule>>,
+}
+
+/// A line that allows one character device, or with -1 all of them.
+fn char(major: i64, minor: i64, access: str) -> Rule {
+    Rule { allow: true, kind: .Some("c"), major: .Some(major), minor: .Some(minor), access: .Some(access.clone()) }
+}
+
+/// What `runc` 1.5.3 adds after the lines of the setting, for every container, and does not say. It is
+/// the list `AllowedDevices` in its `libcontainer/specconv/spec_linux.go`. Without it a container
+/// cannot have a terminal: see `trials.sh`.
+pub fn added_by_runc() -> Vec<Rule> {
+    [
+        char(-1, -1, "m"),                         // the file of any device may be made, but not opened
+        Rule { allow: true, kind: .Some("b"), major: .None, minor: .None, access: .Some("m") },
+        char(1, 3, "rwm"),                         // null
+        char(1, 8, "rwm"),                         // random
+        char(1, 7, "rwm"),                         // full. Docker's own list leaves it out
+        char(5, 0, "rwm"),                         // tty
+        char(1, 5, "rwm"),                         // zero
+        char(1, 9, "rwm"),                         // urandom
+        char(136, -1, "rwm"),                      // the container's terminals, in /dev/pts
+        char(5, 2, "rwm"),                         // ptmx, which makes a new terminal
+        char(10, 200, "rwm"),                      // net/tun, for programs that make a private network
+    ]
+}
