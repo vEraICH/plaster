@@ -3,7 +3,7 @@ namespace plaster
 
 /// Must equal `version` in `package.blood`. Blood 0.0.28 has no way for a program to read its own
 /// manifest, so a test compares the two.
-pub const VERSION: str = "0.0.1"
+pub const VERSION: str = "0.0.2"
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     provide { plaster.kernel.Kernel.Live } { plaster.cli.run(std.os.args()) }

@@ -2,7 +2,7 @@ Package {
     name: "probe"
     version: "0.1.0"
     entry: "probe.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["getpid", "unshare", "probe_*"]
         common: Link { c_sources: ["shim.c"] }
