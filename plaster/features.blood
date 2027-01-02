@@ -5,10 +5,11 @@ namespace plaster.features
 /// The whole answer. It is the same on every machine, because it is about plaster and not about the
 /// kernel.
 ///
-/// **In this form, a name that is left out means "not known", not "no".** So every name that version
-/// 1.3.0 has for something a runtime may support is here, with `false` or an empty list for what
-/// plaster does not do. Only the two lists of annotations are left out. **A change that makes plaster do
-/// one of these changes it here.** A test compares `namespaces` with what `plaster.launch` creates.
+/// **In this form, a name that is left out means "not known", not "no".** So everything that
+/// version 1.3.0 says a runtime may support is here, with `false` or an empty list for what plaster does
+/// not do. Left out are the two lists of annotations, and what `seccomp` and `intelRdt` hold beside
+/// `enabled`, which says no to all of it. **A change that makes plaster do one of these changes it
+/// here.** A test compares `namespaces` with what `plaster.launch` creates.
 ///
 /// plaster takes any `ociVersion`. These two are the first stable version and the one whose settings it
 /// knows by name.
