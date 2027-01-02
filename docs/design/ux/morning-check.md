@@ -36,8 +36,8 @@ In the example the owner and the Designer use, step 3 shows two new things: `web
 
 ## What the journey needs that is not settled
 
-- **Which program inside the container did it.** She would ask at step 4. Whether the record holds it is a question for the architect.
-- **What "last run" means.** Docker gives every run a new ID, so something else must tie this run to the one before. [The observe report](../observe-report.md) lists this as open.
+- **Which program inside the container did it.** She would ask at step 4. Answered by the architect on 2 January 2027: the record will hold it, and for a file it can be "not known". Step 4 is not yet drawn with it.
+- **What "last run" means.** Decided as [decision 19](../../decisions/0019-a-container-is-named-by-a-setting.md): a container is named by a setting on it, and the last run is the newest earlier run with that name. Without a name plaster cannot compare, so step 3 has a third case, "no name", which is not yet drawn.
 - **Names beside addresses.** The kernel sees numbers. Step 4 says so plainly for now.
 
 ## What comes next
