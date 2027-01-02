@@ -37,3 +37,8 @@ The owner asked that each 0.0.x version gets a tag, made by the Orchestrator, an
 Why: `main` is the owner's, and it should move forward one known version at a time, not whenever `develop` happens to be merged. A tag gives each of those moves a name.
 
 This is the one exception to "no agent tags" in rule 8 of `AGENTS.md`. From 0.1.0 on, the owner tags.
+
+## Changed on 2 January 2027
+
+The owner makes every tag, before 0.1.0 too ([decision 17](0017-what-the-first-research-round-changed.md)). When 0.0.1 ended, the Orchestrator's machine was refused the push, and rightly did not look for another way. The exception to "no agent tags" is gone.
+
