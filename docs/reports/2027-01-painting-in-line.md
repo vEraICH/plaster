@@ -10,16 +10,14 @@ The owner wants plastermon's terminal form to work the way Claude Code does by d
 
 **Yes.** `tui` can paint a live area in line by itself. Printing a line above it, and removing it at the end, took one loop of our own and a few escape codes by hand. Most key presses cost about 100 bytes. A new line costs about 400.
 
-**Four things can leave marks.** No printed line was lost in any of them.
+**Four things can leave marks,** besides `KILL` and a cut connection, where nothing can be tidied. In the tmux trials no printed line was lost. So the design need not fall back to a separate screen.
 
 ### What breaks
 
 1. **A tmux window is made narrower.** A piece of the old live area can stay in the history.
 2. **The height of a tmux window changes again and again, fast, while messages arrive.** Pieces can stay then too.
 3. **The terminal does not know UTF-8.** A cut line folds, and pieces are left behind.
-4. **The program ends before the terminal has answered its first questions.** The answers land in the shell as typed text, and the next Enter can run them. The example now avoids this for `q` and Ctrl-C. For `TERM` it cannot.
-
-So the design need not fall back to a separate screen.
+4. **The program ends before the terminal has answered its first questions.** The answers land in the shell as typed text, and the next Enter can run them. The example now avoids this for `q` and Ctrl-C, when the answers come within a second. For `TERM` it cannot.
 
 ## What was run
 
@@ -27,7 +25,7 @@ Blood 0.0.30 on Linux x86-64. The example is [`examples/paint-in-line`](../../ex
 
 - `drive.py` runs it in a pretend terminal and counts the bytes.
 - `in_tmux.py` runs it in tmux 3.4 and prints what a person would see.
-- By hand, with scripts that are not kept: in xterm, on a virtual display with a pretend mouse, and through a remote login.
+- By hand, with scripts that are not kept: in xterm, on a virtual display with a pretend mouse, through a remote login, and the tmux trials of an early end and of a jumping height.
 
 This is tmux, after the second task sent a message with no key pressed:
 
