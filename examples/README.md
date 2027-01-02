@@ -159,7 +159,7 @@ The first `blood run` downloads Blood's own packages named in `package.lock`.
 
 ## More, from the watching examples
 
-Read `ask-before-connect/main.blood` next. It adds four ideas.
+Read `ask-before-connect/main.blood` next. It and `ask-before-open` add five ideas.
 
 ### A struct can be laid out exactly as C expects
 
@@ -183,6 +183,24 @@ fn send_answer(fd: i32, request: u64, ...a: Answer) -> i32 fails { std.os.Errno 
 ```
 
 Both lines call C's `ioctl`, which takes different arguments depending on the request. Each Blood name gives one use its own exact types. The `...` marks where C's variable arguments begin.
+
+### Waiting for two things at once
+
+```blood
+let on: [Watched; 2] = [
+    Watched { fd: fd, wanted: READABLE, happened: 0 },
+    Watched { fd: child_end, wanted: READABLE, happened: 0 },
+]
+let _ = Kernel.poll(mut on, FOR_EVER) catch { ... }
+```
+
+Receiving a question puts the supervisor to sleep until there is one. If the child ends first, some kernels never wake it. So the supervisor does not receive yet. It asks C's `poll` to wait for whichever comes first: a question, or the child's end. `child_end` is a descriptor that stands for the child, from the kernel call `pidfd_open`.
+
+Three things to notice:
+
+- **The child's end comes first,** before a question that waits. No question of the child's is lost: a child that asks is paused, so it has not ended. `after_waiting` decides this. It is pure, so its tests need no kernel.
+- **The child's end is the end of the watch.** A child may leave processes of its own behind. If their questions came first, enough of them could keep the supervisor for ever. So it does not stay for them: it closes the descriptor the questions arrive on, and from then on the kernel refuses them every connection, with "Function not implemented".
+- **A failed wait is not always the end.** `EINTR` only says that a signal came in between, so the supervisor waits again.
 
 ### The decision is a pure function
 

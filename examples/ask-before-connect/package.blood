@@ -4,7 +4,7 @@ Package {
     entry: "askconnect.main"
     toolchain: "0.0.30"
     ffi: Ffi {
-        symbols: ["ioctl", "waitpid", "close", "ask_*"]
+        symbols: ["ioctl", "poll", "syscall", "waitpid", "close", "ask_*"]
         common: Link { c_sources: ["shim.c"] }
     }
 }
