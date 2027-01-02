@@ -10,4 +10,5 @@ One row for each time this example was run against a version of Blood. Newest fi
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
+| 2027-01-02 | 0.0.30 | The lab's virtual machine: x86-64, kernel 6.8, as root | `blood check`, `blood run`. It has no tests | Passed. Nothing had to change. |
 | 2026-12-31 | 0.0.28 | Linux x86-64, kernel 6.18, as root | `blood check`, `blood run` | Passed. Blood refused a plain `str` passed to C, so the exec call is in `shim.c`. |
