@@ -12,6 +12,10 @@ FOLDER = tempfile.mkdtemp(prefix="lose-and-find-")
 SOCKET = os.path.join(FOLDER, "plaster.sock")
 started, wrong = [], []
 
+# The monitor asks by itself after 3 quiet seconds. So news that takes longer than this did not come
+# by notice, and the notice is broken. Short enough for that, and long enough for a busy machine.
+BY_NOTICE = 1.5
+
 
 class Program:
     """A program, with every line it printed and the moment it was printed."""
@@ -109,23 +113,25 @@ def trials():
     a, b = monitor(), monitor()
     a.wait_for("LIVE", 0)
     b.wait_for("LIVE", 0)
-    t = now()
-    s.type("open /app/config")
-    seen("A shows a new item", a, "1 web-api open /app/config", t)
-    seen("B shows it too", b, "1 web-api open /app/config", t)
+    # Three, one after the other: a service could send its first notice and then no more.
+    for number, name in enumerate(("config", "index", "cache"), 1):
+        t = now()
+        s.type(f"open /app/{name}")
+        seen(f"A is told of item {number}", a, f"{number} web-api open /app/{name}", t, BY_NOTICE)
+        seen("B too", b, f"{number} web-api open /app/{name}", t, BY_NOTICE)
 
     title("2. A is stopped (STOP) while 3000 things happen")
     a.signal(signal.SIGSTOP)
     before = s.status("VmRSS")
     t = now()
-    for i in range(2, 3002):
+    for i in range(4, 3004):
         s.type(f"open /app/file-{i}")
-    seen("B, which is not stopped, shows the last one", b, "3001 web-api open /app/file-3001", t)
+    seen("B, which is not stopped, shows the last one", b, "3003 web-api open /app/file-3003", t)
     print(f"   the service's memory: {before} kB before, {s.status('VmRSS')} kB after")
     t = now()
     a.signal(signal.SIGCONT)
-    seen("A goes on, and catches up", a, "3001 web-api open /app/file-3001", t)
-    expect("A names what it missed", "MISSED 2 to 2001" in a.picture())
+    seen("A goes on, and catches up", a, "3003 web-api open /app/file-3003", t)
+    expect("A names what it missed", "MISSED 4 to 2003" in a.picture())
     show("A", a)
 
     title("3. Monitors that behave badly")
@@ -153,9 +159,22 @@ def trials():
     expect("the service's memory grew by less than 2 MB", s.status("VmRSS") - before < 2048)
     t = now()
     s.type("connect 203.0.113.40:443")
-    seen("A still gets what is new", a, "3002 web-api connect", t)
-    seen("B too", b, "3002 web-api connect", t)
+    seen("A is still told of what is new", a, "3004 web-api connect", t, BY_NOTICE)
+    seen("B too", b, "3004 web-api connect", t, BY_NOTICE)
     greedy.close()
+    time.sleep(0.2)
+    crowd = [quiet_client() for _ in range(14)]
+    late = monitor()
+    seen("with 16 connected, one more has to wait, and says so", late, "does not reply", now())
+    work = s.processor_ms()
+    time.sleep(1)
+    expect("the service does not run in circles meanwhile", s.processor_ms() - work <= 100)
+    t = now()
+    crowd.pop().close()
+    seen("one leaves: the one that waited is live", late, "LIVE", t)
+    late.kill()
+    for one in crowd:
+        one.close()
 
     title("4. The service is killed (KILL)")
     t = now()
@@ -178,32 +197,39 @@ def trials():
     title("5. It starts again, with the same record")
     t = now()
     s = service("web-1")
-    took_a, _ = a.wait_for("3003 web-api not-watched", t)
-    took_b, _ = b.wait_for("3003 web-api not-watched", t)
+    took_a, _ = a.wait_for("3005 web-api not-watched", t)
+    took_b, _ = b.wait_for("3005 web-api not-watched", t)
     expect(f"both are live again: A after {took_a and round(took_a * 1000)} ms, B after {took_b and round(took_b * 1000)} ms",
            None not in (took_a, took_b) and a.picture().startswith("LIVE"))
     expect("nothing came twice, and nothing more is missing",
-           a.picture().count("3002 web-api") == 1 and a.picture().count("MISSED") == 1)
+           a.picture().count("3004 web-api") == 1 and a.picture().count("MISSED") == 1)
     show("A", a)
     t = now()
     s.kill()
     a.wait_for("NOT LIVE", t)
     t = now()
     s = service("web-1")
-    seen("killed and started at once: A is live again", a, "3004 web-api not-watched", t)
+    seen("killed and started at once: A is live again", a, "3006 web-api not-watched", t)
 
     title("6. It is killed, and another run takes its place")
+    a.signal(signal.SIGSTOP)
     t = now()
+    s.type("open /the/very/last")
+    b.wait_for("3007 web-api open /the/very/last", t)
     s.kill()
+    a.signal(signal.SIGCONT)
     a.wait_for("NOT LIVE", t)
+    expect("one last thing happened in the first run, and A never read it", "read up to 3006" in a.picture())
     with open(os.path.join(FOLDER, "web-2.record"), "w") as f:
+        os.fchmod(f.fileno(), 0o600)
         for i in range(1, 3011):     # already further than web-1 was: the numbers alone look fine
             f.write(json.dumps({"number": i, "container": "web-api", "action": "exec", "target": f"/bin/other-{i}"}) + "\n")
         f.write('{"number":3011,"container":"web-a')     # cut short, as a kill can do
     t = now()
     s = service("web-2")
     seen("A shows the other run", a, "run 'web-2', read up to 3011", t)
-    expect("nothing of the first run is left on the screen", "not-watched" in a.picture() and "3004" not in a.picture() and "connect" not in a.picture())
+    expect("nothing of the first run is left on the screen", "not-watched" in a.picture() and "connect" not in a.picture())
+    expect("A says that the end of the first run may be unread", "ANOTHER RUN BEGAN. 'web-1' was read up to 3006" in a.picture())
     expect("the line that was cut short did no harm", "3011 web-api not-watched" in a.picture())
     show("A", a)
 
@@ -214,7 +240,7 @@ def trials():
     expect("with status 1", second.p.wait(5) == 1)
     t = now()
     s.type("open /still/the/first")
-    seen("the first one is not disturbed", a, "/still/the/first", t)
+    seen("the first one is not disturbed", a, "/still/the/first", t, BY_NOTICE)
 
     title("8. The service is stuck (STOP), and not dead")
     t = now()
@@ -271,7 +297,14 @@ def trials():
     conn.close()
     door.close()
 
-    title("11. What the lock prevents: two services that only remove the old socket file")
+    title("11. A lock file that other users may read")
+    os.chmod(os.path.join(FOLDER, "plaster.lock"), 0o644)
+    t = now()
+    refused = Program(SERVICE, FOLDER, "web-4")
+    seen("the service refuses it", refused, "other users may use this file", t)
+    expect("with status 1", refused.p.wait(5) == 1)
+
+    title("12. What the lock prevents: two services that only remove the old socket file")
     path = os.path.join(FOLDER, "no-lock.sock")
     doors = []
     for _ in range(2):

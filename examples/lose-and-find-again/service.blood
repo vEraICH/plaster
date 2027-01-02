@@ -16,6 +16,10 @@ const KEPT: u64 = 1000
 const DOOR: u64 = 1_000_000
 const TYPED: u64 = 1_000_001
 
+/// How many monitors may be connected. Others wait at the door. Without a limit the program runs out
+/// of open files, and then the door wakes the loop again and again for nothing.
+const MOST_MONITORS: u64 = 16
+
 /// Read and write for the owner, nothing for anyone else. The record says what a container did. And
 /// whoever can read the lock file can take the lock, and keep plaster from starting.
 const OWNER_ONLY: u32 = 0o600
@@ -73,8 +77,9 @@ fn lines_of(bytes: [u8]) -> Vec<str> {
 
 /// One connected monitor.
 ///
-/// What plaster holds for it has a limit: at most one reply and one notice. `told` keeps the notices
-/// to one, and no question is read while a reply still waits to be sent.
+/// What plaster holds for it has a limit: one reply, one notice, and a question that has not ended
+/// yet, which can be 1 MiB (`protocol.framing.MAX_MESSAGE`). `told` keeps the notices to one, and no
+/// question is read while a reply still waits to be sent.
 struct Visitor {
     fd: std.os.Fd,
     reader: protocol.framing.Reader,
@@ -170,11 +175,15 @@ fn run(door: std.os.Fd, file: std.os.Fd, mut r: Record) needs { std.sys.Host } f
 }
 
 fn loop_until_the_end(door: std.os.Fd, file: std.os.Fd, mut r: Record, mut visitors: Vec<Visitor>, mut poll: std.sys.Poller) needs { std.sys.Host } fails { std.sys.IoError } {
-    std.sys.Poll.register_fd(mut poll, door.borrow(), std.sys.Token { raw: DOOR }, std.sys.Interest.of(.Readable))?
+    let door_is_watched = false
     std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: TYPED }, std.sys.Interest.of(.Readable))?
     let typed = std.bytes.Bytes.new()
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     loop {
+        let room = visitors.len() < MOST_MONITORS
+        if room && !door_is_watched { std.sys.Poll.register_fd(mut poll, door.borrow(), std.sys.Token { raw: DOOR }, std.sys.Interest.of(.Readable))? }
+        if !room && door_is_watched { std.sys.Poll.deregister_fd(mut poll, door.borrow())? }
+        door_is_watched = room
         let _ = std.sys.Poll.wait(mut poll, mut ready, .None)?
         for event in ready {
             if event.token.raw == DOOR {
@@ -234,6 +243,15 @@ fn keep(mut r: Record, file: std.os.Fd, action: str, target: str) needs { std.sy
     std.sys.Fs.write_all(file, "${std.json.encode(item)}\n")?
 }
 
+/// Opens a file of our own. One that is there already keeps its permissions, so they are checked: a
+/// file that others may use is refused.
+fn open_own(name: str, how: std.sys.OpenHow) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(name), how, OWNER_ONLY)?
+    errdefer std.sys.Fs.close_quiet(move file)
+    if std.sys.Fs.stat_fd(file)?.mode & 0o077 != 0 { fail std.sys.io(.Denied, "$name: other users may use this file") }
+    file
+}
+
 /// Everything from taking the lock to letting it go.
 ///
 /// The lock, and not the socket file, says whether a service is running here. The kernel lets go of
@@ -243,7 +261,7 @@ fn hold(folder: str, name: str, lock: std.os.Fd) needs { std.sys.Host } fails { 
     let file_name = std.path.join(folder, "$name.record")
     let known: Vec<u8> = if std.sys.Fs.exists(file_name)? { std.sys.Fs.read(file_name)? } else { [] }
     let r = read_back(name, known)
-    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file_name), .Append, OWNER_ONLY)?
+    let file = open_own(file_name, .Append)?
     defer std.sys.Fs.close_quiet(move file)
     if !known.is_empty() {
         // Nobody can count what happened while nobody watched. So no number will be missing, and
@@ -271,8 +289,7 @@ pub fn main() -> u8 {
             return 2
         }
         try {
-            let lock_name = std.path.OsPath.from_str(std.path.join(args[0], "plaster.lock"))
-            let lock = std.sys.Fs.open_mode_os(lock_name, .ReadWriteCreateNoFollow, OWNER_ONLY)?
+            let lock = open_own(std.path.join(args[0], "plaster.lock"), .ReadWriteCreateNoFollow)?
             defer std.sys.Fs.close_quiet(move lock)
             hold(args[0], args[1], lock)?
             0
@@ -350,5 +367,72 @@ test "a monitor that asks and never reads is held one reply" {
         assert fine
         // It is not empty, so the socket is full, and the other questions wait.
         assert held > 0 && held <= one_reply
+    }
+}
+
+test "a reply is oldest first with no hole, and never empty when there is more" {
+    let r = empty("a")
+    for n in 1..=KEPT + 50 { let _ = add(mut r, "open", "/file-$n") }
+    for after in 0..r.newest {
+        let items = page_after(r, after).items
+        assert !items.is_empty()
+        // The very next one, or the oldest that is still kept.
+        assert items[0].number == std.num.max(after + 1, r.newest - KEPT + 1)
+        for i in 1..items.len() { assert items[i].number == items[i - 1].number + 1 }
+    }
+}
+
+/// What a monitor received, in order: `notice`, or `reply` and its newest number.
+priv fn received(mut reader: protocol.framing.Reader) -> Vec<str> fails { protocol.framing.TooLong, jsonrpc.Error } {
+    let out: Vec<str> = []
+    while reader.next()? is .Some(message) {
+        match jsonrpc.parse_message_bytes(message)? {
+            .Response { response } => out.push("reply ${response.decode_result<again.Page>()?.newest}"),
+            _ => out.push("notice"),
+        }
+    }
+    out
+}
+
+test "one notice, then none until asked, and never ahead of an older reply" {
+    provide { std.sys.Host } {
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move theirs)
+        let v = Visitor { fd: move ours, reader: protocol.framing.Reader.new(), to_send: std.bytes.Bytes.new(), told: false }
+        std.sys.Poll.register_fd(mut poll, v.fd.borrow(), token_of(v), std.sys.Interest.of(.Readable)) ?? ()
+        let r = empty("a")
+        for n in 1..=again.PAGE_ITEMS { let _ = add(mut r, "open", "/file-$n") }
+
+        // So many questions that the socket fills up, and a reply that says 32 has to wait.
+        for _ in 0..1000 { v.reader.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"record.read\",\"params\":{\"after\":0}}\n") }
+        let fine = try { serve(mut v, r, mut poll)?; true } catch { std.sys.IoError { .. } => false, Broken {} => false }
+        let waited = v.to_send.len() > 0
+        // Now two things happen.
+        for n in 33..=34 {
+            let _ = add(mut r, "open", "/file-$n")
+            tell(mut v)
+        }
+        // The monitor reads again, until the service has nothing left.
+        let reader = protocol.framing.Reader.new()
+        loop {
+            let piece = std.bytes.Bytes.new()
+            let n = std.sys.Net.recv_upto(theirs, mut piece, 65536) catch { std.sys.IoError { .. } => 0 }
+            if n == 0 { break }
+            reader.push(piece)
+            serve(mut v, r, mut poll) catch { std.sys.IoError { .. } => break, Broken {} => break }
+        }
+        let Visitor { fd, .. } = move v
+        std.sys.Net.close_quiet(move fd)
+        assert fine && waited
+
+        let got = received(mut reader)?
+        assert got.len() == 1001
+        let notices: u64 = 0
+        for one in got {
+            if one == "notice" { notices += 1 } else { assert one == (if notices == 0 { "reply 32" } else { "reply 34" }) }
+        }
+        assert notices == 1
     }
 }

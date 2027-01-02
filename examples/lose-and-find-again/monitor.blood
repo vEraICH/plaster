@@ -47,9 +47,17 @@ struct View {
     have: u64,
     rows: Vec<again.Seen>,
     gaps: Vec<Gap>,
+    /// The run that was followed before this one, and how far. Nobody can say how it ended.
+    before: Option<Cut>,
 }
 
-fn nothing_yet(run: str) -> View { View { run: run.clone(), have: 0, rows: [], gaps: [] } }
+@derive(std.Eq, std.Show)
+struct Cut {
+    run: str,
+    have: u64,
+}
+
+fn nothing_yet(run: str) -> View { View { run: run.clone(), have: 0, rows: [], gaps: [], before: .None } }
 
 @derive(Copy, std.Eq, std.Show)
 enum Next { UpToDate, AskAgain }
@@ -60,7 +68,10 @@ fn take_in(mut v: View, page: again.Page) -> Next {
     // is about, and its numbers mean other things. Start over, from the beginning.
     if page.run != v.run || page.newest < v.have {
         let asked_from_the_start = v.have == 0
+        let cut = Cut { run: v.run.clone(), have: v.have }
         v = nothing_yet(page.run)
+        // The numbers cannot name this hole: they end where the run was last read.
+        if cut.run != "" { v.before = .Some(cut) }
         if !asked_from_the_start { return .AskAgain }
     }
     let before = v.have
@@ -86,6 +97,7 @@ fn picture(v: View, link: Link, heard: str) -> str {
         .Silent => "NOT LIVE. plaster is there but does not reply. Last heard from: $heard",
     }
     out.push("\n  run '${v.run}', read up to ${v.have}\n")
+    if v.before is .Some(cut) { out.push("  ANOTHER RUN BEGAN. '${cut.run}' was read up to ${cut.have}, and its end may be unread\n") }
     for gap in v.gaps { out.push("  MISSED ${gap.from} to ${gap.to}: they happened, and plaster no longer has them\n") }
     let mark = if link == .Live { " " } else { "?" }
     for row in v.rows { out.push("$mark ${row.number} ${row.container} ${row.action} ${row.target}\n") }
@@ -198,7 +210,8 @@ fn visit(conn: std.os.Fd, mut m: Monitor, mut was_live: bool) needs { std.sys.Ne
                     asked = true
                 }
             } else if !asked {
-                // A notice. If a question is on its way already, its reply will hold the news.
+                // A notice. If a question is on its way already, its reply will hold the news: that
+                // is rule 2 in `protocol.blood`.
                 ask(conn, m.view.have)?
                 asked = true
             }
@@ -270,7 +283,7 @@ test "a first reply is taken in, and the same one again changes nothing" {
     let v = nothing_yet("")
     assert take_in(mut v, page("a", 3, 1, 3)) == .UpToDate
     assert numbers(v) == [1, 2, 3]
-    assert v.gaps.is_empty()
+    assert v.gaps.is_empty() && v.before.is_none()
     assert take_in(mut v, page("a", 3, 1, 3)) == .UpToDate
     assert numbers(v) == [1, 2, 3]
 }
@@ -301,10 +314,12 @@ test "another run is read from its beginning, and nothing of the old one stays" 
     let _ = take_in(mut v, page("a", 3, 1, 3))
     // Its numbers go on where the old ones ended. Only the name shows that they are not the same.
     assert take_in(mut v, page("b", 4, 4, 4)) == .AskAgain
-    assert v == nothing_yet("b")
+    assert v.have == 0 && v.rows.is_empty()
     assert take_in(mut v, page("b", 4, 1, 4)) == .UpToDate
     assert numbers(v) == [1, 2, 3, 4]
     assert v.gaps.is_empty()
+    // What came after 3 in the old run was never read, and nothing in the new run can tell.
+    assert picture(v, .Live, "noon").contains("'a' was read up to 3, and its end may be unread")
 }
 
 test "a record that has become shorter is read from its beginning" {

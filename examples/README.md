@@ -879,6 +879,8 @@ pub struct Ask {
 
 Every item has a number, one higher than the last. So the monitor's only question is "what came after the last one I have?". It is the same question at the start, after a notice, and after an hour alone. The service need not remember who has read what.
 
+The numbers alone are not enough. The comment at the top of `protocol.blood` names three rules that the service keeps, and the tests in `service.blood` check them.
+
 `take_in` decides what a reply means. It has no `needs`, so each case has a test with no socket: a number that is missing, another run, the same reply twice.
 
 ### Silence has to end somewhere

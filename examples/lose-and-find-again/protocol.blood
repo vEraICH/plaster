@@ -6,6 +6,12 @@
 ///
 /// Two things in the reply let a monitor come back after any interruption. `run` says whose record
 /// this is, and every item has a number. Numbers go up by one, so a missing number is a missed item.
+///
+/// That is enough only because the service keeps three rules:
+///   1. After one notice it sends no other until it is asked. So the monitor asks after each one.
+///   2. Replies and notices leave in the order in which they became true. So a monitor that waits for
+///      a reply can ignore a notice: the reply is newer.
+///   3. A reply holds the oldest items first, and always some if `newest` is larger than `after`.
 namespace again
 
 pub const READ: str = "record.read"
