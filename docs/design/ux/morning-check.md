@@ -42,7 +42,11 @@ In the example the owner and the Designer use, step 3 shows two new things: `web
 
 ## What comes next
 
-The same journey is drawn in three families of console program, to compare them by eye: fixed panels, drill-down, and a summary above one list. The drawing is [`assets/morning-check-three-ways.pdf`](assets/morning-check-three-ways.pdf), one tall page sized for a phone, and the script that draws it is beside it. It is kept as a reference. The owner has not chosen, and keeps the choice open. The layout gets its own page when it is chosen.
+The same journey is drawn in three families of console program, to compare them by eye: fixed panels, drill-down, and a summary above one list. The drawing is [`assets/morning-check-three-ways.pdf`](assets/morning-check-three-ways.pdf), one tall page sized for a phone, and the script that draws it is beside it. It is kept as a reference.
+
+A second drawing, [`assets/morning-check-in-line.pdf`](assets/morning-check-in-line.pdf), shows the journey painted in line, in the terminal's own flow, as Claude Code does. It joins three ideas: what happened is a feed that scrolls up into history, what nobody has looked at yet is an inbox that stays at the bottom, and both are plain text. The owner asked for the terminal form to work this way. It needs two things that are not known yet: somewhere to keep "seen", and a Blood that can paint in line.
+
+The owner has not chosen, and keeps the choice open. The layout gets its own page when it is chosen.
 
 ## What was not tried
 
