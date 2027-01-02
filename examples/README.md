@@ -1021,6 +1021,14 @@ let _ = waker.wake()
 
 The inbox holds 64 messages, and `send` waits when it is full. If the task woke the screen only after all 200, the screen would sleep, the task would wait, and nothing would ever move.
 
+### Wait for the last answer
+
+```blood
+if ev is terminal.Event.DeviceAttrs { .. } { answered = true }
+```
+
+At the start `terminal` asks the terminal what it is and what it can do. The answers come back as if they were typed. If the program has ended by then, the shell takes them for a command. So when a person leaves at once, the example waits for the last answer, but never longer than one second after the start.
+
 ### Tidying up when there is no time
 
 ```blood

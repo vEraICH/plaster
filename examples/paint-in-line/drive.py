@@ -2,7 +2,7 @@
 
     python3 drive.py ./inline
 
-It answers none of the questions the program asks the terminal, except in the last trial.
+It answers none of the questions the program asks the terminal, except in two trials that say so.
 """
 import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
 
@@ -67,7 +67,8 @@ def show(title, data):
 
 def leave(title, do):
     t = Terminal("news=60")
-    t.read()
+    # Nothing answers here, so in the first second the program would wait before it ends.
+    t.read(quiet=1.2)
     do(t)
     out, status, same, bad = t.end()
     show(title, out)
@@ -94,6 +95,24 @@ leave("Ctrl-C", lambda t: os.write(t.master, b"\x03"))
 leave("TERM", lambda t: os.kill(t.pid, signal.SIGTERM))
 leave("HUP", lambda t: os.kill(t.pid, signal.SIGHUP))
 leave("KILL", lambda t: os.kill(t.pid, signal.SIGKILL))
+
+print("\n== ended before a slow terminal has answered")
+for how in ("q", "TERM"):
+    t = Terminal("news=60")
+    while b"\x1b[c" not in t.all:  # the last question: "what are you?"
+        t.read(quiet=0.01, limit=0.05)
+    time.sleep(0.1)
+    os.write(t.master, b"q") if how == "q" else os.kill(t.pid, signal.SIGTERM)
+    time.sleep(0.05)
+    os.write(t.master, b"\x1bP>|slow 1\x1b\\\x1b[?1;2;4c")
+    os.waitpid(t.pid, 0)
+    # Read as a shell would, one character at a time.
+    mode = termios.tcgetattr(t.slave)
+    mode[3] &= ~(termios.ICANON | termios.ECHO)
+    termios.tcsetattr(t.slave, termios.TCSANOW, mode)
+    left = os.read(t.slave, 999) if select.select([t.slave], [], [], 0.2)[0] else b""
+    print(f"{how}: left for the shell: {left}")
+    os.close(t.master), os.close(t.slave)
 
 print("\n== 200 messages in one burst")
 t = Terminal("news=1", "burst=200")

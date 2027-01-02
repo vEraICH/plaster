@@ -21,6 +21,9 @@ const STDOUT: i32 = 1
 /// and keeps it private.
 const UNDO_LIVE_AREA: i32 = 4
 
+/// How long after the start the program waits for the terminal's answers before it ends.
+const ANSWERS_NS: u64 = 1_000_000_000
+
 /// `name=NUMBER` from the command line.
 fn number(name: str, otherwise: u64) -> u64 needs { std.sys.Env } {
     for arg in std.os.args() {
@@ -121,18 +124,24 @@ fn run(mut s: State, wake: terminal.WakeChannel, inbox: std.sync.Channel<News>) 
     let events: Vec<terminal.Event> = []
     let news: Vec<News> = []
     let leave = false
-    while fine && !leave && h.is_tty() {
+    // At the start `terminal` asks the terminal what it is, and does not wait for the answers. If
+    // the program ended before they came, the shell would take them for typed text. So a person
+    // who leaves at once waits for the last answer, or until `give_up`.
+    let answered = false
+    let give_up = h.now() + ANSWERS_NS
+    while fine && !(leave && (answered || h.now() >= give_up)) && h.is_tty() {
         news.clear()
         let _ = inbox.drain(mut news)
         for n in news { take_in(mut s, n.name, n.detail) }
         if s.to_print.len() > 0 { rt.mark_dirty() }
         if rt.is_dirty() { fine = paint(mut rt, mut h, mut s) }
         // Sleeps until a key, a new window size or the second task's wake.
-        if fine { fine = rt.poll_host(mut h, wake, rt.keys.wait_deadline(0), mut scratch) >= 0 }
+        if fine { fine = rt.poll_host(mut h, wake, rt.keys.wait_deadline(if leave { give_up } else { 0 }), mut scratch) >= 0 }
         events.clear()
         rt.step_bytes(b"", h.now(), mut events)
         for ev in events {
             let _ = rt.route_event(ev)
+            if ev is terminal.Event.DeviceAttrs { .. } { answered = true }
             if on_key(mut s, mut rt, ev) { leave = true }
         }
     }
