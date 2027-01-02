@@ -2855,7 +2855,9 @@ priv fn start_in_every_mishap(bundle: str) needs { plaster.kernel.Kernel, plaste
         let ended = start_with(bundle, .FirstKilled, START_STEPS[at])?
         if at <= saved {
             assert ended == .Exited { code: 125 }
-            assert last_line(bundle).contains(if at == 0 { "its first process does not wait for start any more" } else { "its first process ended before it became the program" })
+            // Nobody has the pipe open, the second reading finds the process gone, or the word comes back.
+            let reasons: [str; 4] = ["its first process does not wait for start any more", "is stopped, and only one that is created can be started", "its first process ended before it became the program", "its first process ended before it became the program"]
+            assert last_line(bundle).contains(reasons[at])
         } else {
             assert ended == (.Exited { code: 0 }) || ended == (.Exited { code: 125 })
         }
