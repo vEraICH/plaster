@@ -105,7 +105,7 @@ Give it exactly this, with the number filled in.
 > 2. Nothing outside "May touch" changed.
 > 3. Each check in "How to check" passes when you run it yourself.
 > 4. The pull request says what was not checked, and that list is honest.
-> 5. Docs follow the writing rules, and any doc the change made untrue is fixed.
+> 5. Docs follow the writing rules, and any doc the change made untrue is fixed. A change to what a person sees in plastermon is compared with its design page in `docs/design/ux/`: say whether there is one, and where the change differs from it.
 > 6. Whether the change is high risk by rule 6 of `AGENTS.md`, whatever the issue's label says. If the issue claims the "one kernel call in the settled shape" exception, say for each of its conditions whether it holds.
 > 7. Try to break it, and say which of these you did: remove or change a line and see whether a test fails; start the program in an unusual state, such as a signal ignored, no arguments, or as an ordinary user; make a kernel call fail with `strace` fault injection. A line whose removal no test notices is a finding.
 >
