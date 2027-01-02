@@ -32,6 +32,24 @@ pub service Kernel {
     /// of processes to the kernel. Use it only on a child that has not been waited for yet: the
     /// kernel may give a number to another process after that.
     fn kill(pid: i32, signal: i32) fails { std.os.Errno };
+    /// Opens a descriptor for the process `number`. It means that one process for good: when the process
+    /// ends and the number goes to another, the descriptor does not follow. Which process had the number
+    /// just now is not known, so **look at it again after this**, and only then signal it. Fails with `ESRCH`
+    /// when nobody has the number, and with `EINVAL` for 0 and below. Needs Linux 5.3 or newer. The kernel
+    /// closes it when this process becomes a program.
+    fn open_process(number: i32) -> i32 fails { std.os.Errno };
+    /// Sends `signal`, from 1 to 64, to the process of the descriptor `process`, and to no other. Fails with
+    /// `ESRCH` when that one has ended and was waited for. One that has ended and was not waited for takes
+    /// every signal, and nothing happens. Any other number or descriptor fails, with `EINVAL` or `EBADF`.
+    fn signal_process(process: i32, signal: i32) fails { std.os.Errno };
+    /// Opens the process namespace that the process `number` is in. While this is open, the kernel gives
+    /// the namespace's name to no other. Fails with `ENOENT` or `ESRCH` when nobody has the number.
+    fn open_process_namespace(number: i32) -> i32 fails { std.os.Errno };
+    /// Opens the process namespace in which the one of `file` was made. Answers nothing when that
+    /// is none, or one that this process cannot see into.
+    fn outer_process_namespace(file: i32) -> Option<i32> fails { std.os.Errno };
+    /// The kernel's own name for the open namespace `file`, such as `pid:[4026531836]`.
+    fn namespace_name(file: i32) -> str fails { std.os.Errno };
     /// Has the kernel end this process with `SIGKILL` when its parent ends. It does nothing if the
     /// parent has ended already. The kernel forgets this when the process changes its user or group,
     /// or becomes a program that does.
@@ -195,6 +213,17 @@ priv struct SignalSet { words: [u64; 16] }
 /// versions of libc have no name for it.
 priv const CLOSE_RANGE: i64 = 436
 
+/// The numbers of `pidfd_open` and `pidfd_send_signal`, the same on every processor. Older versions of
+/// libc have no names for them.
+priv const PIDFD_OPEN: i64 = 434
+priv const PIDFD_SEND_SIGNAL: i64 = 424
+
+/// The highest signal number Linux has.
+priv const LAST_SIGNAL: i32 = 64
+
+/// `NS_GET_PARENT`, for `ioctl`.
+priv const OUTER_NAMESPACE: u64 = 0xb702
+
 /// The real kernel.
 pub layer Kernel.Live = { Libc, Kernel.ThroughLibc }
 
@@ -210,6 +239,10 @@ priv extern service Libc {
     /// it takes. With one, the list is C's `timespec`: seconds, then nanoseconds.
     fn sigtimedwait(signals: SignalSet, info: u64, @ptr timeout: Option<[i64]>) -> i32 fails { std.os.Errno } = "sigtimedwait"
     fn kill(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
+    fn pidfd_open(number: i64, ...pid: i32, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    /// `info` is 0: the kernel then fills in what `kill` would.
+    fn pidfd_send_signal(number: i64, ...process: i32, signal: i32, info: u64, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    fn ioctl(file: i32, request: u64, ...nothing: u64) -> i32 fails { std.os.Errno } = "ioctl"
     fn prctl(option: i32, ...value: u64) -> i32 fails { std.os.Errno } = "prctl"
     fn setsid() -> i32 fails { std.os.Errno } = "setsid"
     fn setgroups(count: u64, @ptr groups: Option<[u32]>) -> i32 fails { std.os.Errno } = "setgroups"
@@ -244,14 +277,7 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     fn unshare(flags: i32) fails { std.os.Errno } {
         let _ = Libc.unshare(flags)?
     }
-    fn mount_namespace() -> str fails { std.os.Errno } {
-        provide { std.mem.Arena } {
-            // The name is a word and a number, so it is much shorter than this.
-            let name: Vec<u8> = Vec.filled(64, 0)
-            let length = Libc.readlink(c_text("/proc/self/ns/mnt")?, mut name)?.to_u64()
-            std.text.from_utf8_slice(name[0..length]) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
-        }
-    }
+    fn mount_namespace() -> str fails { std.os.Errno } { name_at("/proc/self/ns/mnt")? }
     fn reset_signal(signal: i32) fails { std.os.Errno } {
         let _ = Libc.signal(signal, std.os.SIG_DFL)?
     }
@@ -283,6 +309,28 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
         if pid <= 0 { fail std.os.Errno { code: std.os.EINVAL } }
         let _ = Libc.kill(pid, signal)?
     }
+    fn open_process(number: i32) -> i32 fails { std.os.Errno } {
+        if number <= 0 { fail std.os.Errno { code: std.os.EINVAL } }
+        Libc.pidfd_open(PIDFD_OPEN, number, 0)?.to_i32()
+    }
+    fn signal_process(process: i32, signal: i32) fails { std.os.Errno } {
+        // Newer kernels give some negative descriptors a meaning, such as this process itself.
+        if process < 0 || signal < 1 || signal > LAST_SIGNAL { fail std.os.Errno { code: std.os.EINVAL } }
+        let _ = Libc.pidfd_send_signal(PIDFD_SEND_SIGNAL, process, signal, 0, 0)?
+    }
+    fn open_process_namespace(number: i32) -> i32 fails { std.os.Errno } {
+        provide { std.mem.Arena } {
+            // This place is a link, and following it is what opens the namespace.
+            Libc.open(c_text("/proc/${number}/ns/pid")?, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+        }
+    }
+    fn outer_process_namespace(file: i32) -> Option<i32> fails { std.os.Errno } {
+        match try Libc.ioctl(file, OUTER_NAMESPACE, 0) {
+            .Ok(outer) => .Some(outer),
+            .Err(error) => if error.code == std.os.EPERM { .None } else { fail error },
+        }
+    }
+    fn namespace_name(file: i32) -> str fails { std.os.Errno } { name_at("/proc/self/fd/${file}")? }
     fn end_with_parent() fails { std.os.Errno } {
         let _ = Libc.prctl(SIGNAL_AT_PARENT_END, std.sys.SIGKILL.to_u64())?
     }
@@ -433,6 +481,16 @@ priv layer Kernel.ThroughLibc: Kernel needs { Libc } {
     }
     fn geteuid() -> u32 {
         Libc.geteuid()
+    }
+}
+
+/// The name of the namespace that the link at `place` leads to.
+priv fn name_at(place: str) -> str needs { Libc } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        // The name is a word and a number, so it is much shorter than this.
+        let name: Vec<u8> = Vec.filled(64, 0)
+        let length = Libc.readlink(c_text(place)?, mut name)?.to_u64()
+        std.text.from_utf8_slice(name[0..length]) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
     }
 }
 

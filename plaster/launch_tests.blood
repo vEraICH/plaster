@@ -1283,6 +1283,96 @@ test "a process that cannot be ended stays known, and that is a warning after th
     }
 }
 
+/// Runs plaster as `kill` on the container, in a child of its own, and answers its exit status.
+priv fn kill_with(bundle: str, signal: i32, all: bool) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno } {
+    let child = plaster.kernel.Kernel.fork()?
+    if child == 0 { plaster.kernel.Kernel.exit(kill_here(bundle, signal, all)) }
+    if plaster.kernel.Kernel.waitpid(child)? is .Exited { code } { code } else { 255 }
+}
+
+priv fn kill_here(bundle: str, signal: i32, all: bool) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let log = plaster.report.open(.Some("${bundle}/log.json"), .Json)
+    defer plaster.report.close(log)
+    plaster.signal.send("${bundle}/run", "c1", signal.to_u8(), all, log)
+}
+
+/// Checks that `kill` finds the container gone.
+priv fn kill_finds_nobody(bundle: str) needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno } {
+    for all in [false, true] { for signal in [std.os.SIGTERM, std.sys.SIGKILL] {
+        assert kill_with(bundle, signal, all)? == 125
+        assert last_line(bundle).contains(r#""level":"error","msg":"container not running: \"c1\"""#)
+    } }
+}
+
+/// Sends signals to a real container: before its program starts, while it runs, and when it has ended.
+priv fn kill_it(bundle: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.Malformed, plaster.state.Error } {
+    change(bundle, [reporting(", \"--catch\", \"--exit\", \"7\"")])?
+    let first = create_one(bundle)?
+    // It waits for `start`, and is process 1 of its process namespace, with every signal at its default. The
+    // kernel drops all but `KILL` and `STOP` for such a process.
+    for all in [false, true] { assert kill_with(bundle, std.os.SIGTERM, all)? == 0 }
+    for _ in 0..30 { plaster.kernel.Signals.rest() }
+    assert others()? == [first]
+    assert plaster.state.load("${bundle}/run", "c1")?.status == .Created
+    assert start_with(bundle, .Nothing, "")? == .Exited { code: 0 }
+    assert soon_reports(bundle, "ready")
+    assert kill_with(bundle, std.os.SIGUSR1, false)? == 0
+    assert soon_reports(bundle, "got: 10")
+    assert kill_with(bundle, std.os.SIGUSR2, true)? == 0
+    assert soon_reports(bundle, "got: 12")
+    assert kill_with(bundle, std.os.SIGTERM, false)? == 0
+    // It has ended, and nobody has waited for it.
+    assert soon() { state_of(first) == "Z" }
+    kill_finds_nobody(bundle)?
+    assert plaster.kernel.Kernel.waitpid(first)? == .Exited { code: 7 }
+    kill_finds_nobody(bundle)?
+    delete_stopped(bundle)?
+    assert kill_with(bundle, std.sys.SIGKILL, true)? == 125
+    assert last_line(bundle).contains(r#""msg":"container \"c1\" does not exist""#)
+
+    for all in [false, true] {
+        let waiting = create_one(bundle)?
+        assert kill_with(bundle, std.sys.SIGKILL, all)? == 0
+        assert plaster.kernel.Kernel.waitpid(waiting)? == .Killed { signal: 9 }
+        delete_stopped(bundle)?
+    }
+
+    // A `start` that waits for a stopped process has the container's lock, and keeps nobody from killing it.
+    let stuck = create_one(bundle)?
+    assert kill_with(bundle, std.os.SIGSTOP, false)? == 0
+    assert soon() { state_of(stuck) == "T" }
+    let starting = plaster.kernel.Kernel.fork()?
+    if starting == 0 { plaster.kernel.Kernel.exit(start_here(bundle, .Nothing, "")) }
+    assert soon() { std.text.from_utf8_lossy(std.sys.Fs.read("${bundle}/run/c1/plaster.json") ?? []).contains("\"running\"") }
+    assert kill_with(bundle, std.sys.SIGKILL, false)? == 0
+    assert plaster.kernel.Kernel.waitpid(starting)? == .Exited { code: 125 }
+    assert last_line(bundle).contains("its first process ended before it became the program")
+    assert plaster.kernel.Kernel.waitpid(stuck)? == .Killed { signal: 9 }
+    delete_stopped(bundle)?
+
+    // While `create` is at work there is nobody to signal yet. Afterwards there is, and `create` says what happened.
+    for step in ["make_pipe 0", "told 0"] {
+        assert create_with(bundle, .KillIt, step)? == .Exited { code: 0 }
+        assert std.sys.Fs.read_text("${bundle}/another")? == "125"
+        assert last_line(bundle).contains("is creating, and only one that is created or running can be sent a signal")
+        delete_by_force(bundle, others()?[0])?
+    }
+    for step in ["kept_signal 0", "tell 0"] {
+        assert create_with(bundle, .KillIt, step)? == .Exited { code: 125 }
+        assert std.sys.Fs.read_text("${bundle}/another")? == "0"
+        nothing_is_left(bundle)?
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "kill reaches a container that waits or runs, ends it, and says when it is gone" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.os.Libc, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("kill reaches a container that waits or runs, ends it, and says when it is gone")? { return }
+        play(.KillIt)?
+    }
+}
+
 // The tests below are for `release`, with the fake kernel and a disk in memory.
 
 /// The process that waits, as `state` knows it, and the same as the kernel shows it.
@@ -2089,7 +2179,7 @@ test "the program is not started when a signal to end came first, or plaster is 
 
 /// What one of these tests does with the test bundle. Each is the function of the same name.
 @derive(Copy, std.Eq)
-priv enum Scene { CreateAndRelease, FailForReal, MeetEveryMishap, SwapTheRoot, EndWhileItWaits, StartIt, StartWhatCannotRun, StartInEveryMishap, StartBesideCreate, StartOneOfMany, StartWhatIsStopped }
+priv enum Scene { CreateAndRelease, FailForReal, MeetEveryMishap, SwapTheRoot, EndWhileItWaits, StartIt, StartWhatCannotRun, StartInEveryMishap, StartBesideCreate, StartOneOfMany, StartWhatIsStopped, KillIt }
 
 /// Runs in a forked child: makes that world, and plays `scene` in it as process 1, which every process
 /// that loses its parent comes to. Answers 0, or something else when it went wrong.
@@ -2114,6 +2204,7 @@ priv fn in_own_world(bundle: str, scene: Scene) -> u8 needs { plaster.kernel.Ker
             .StartBesideCreate => start_beside_create(bundle)?,
             .StartOneOfMany => start_one_of_many(bundle)?,
             .StartWhatIsStopped => start_what_is_stopped(bundle)?,
+            .KillIt => kill_it(bundle)?,
         }
         return 0
     } catch {
@@ -2156,6 +2247,9 @@ priv enum Mishap {
     Beside,
     /// The container is taken away without asking anyone, and made again with the same id.
     MadeAgain,
+    /// Somebody sends the container `KILL`, as `kill` does, and is done before the call. Its exit status goes to
+    /// `another`.
+    KillIt,
 }
 
 /// The real kernel, but for the call `step`, before which `mishap` comes. `step` is the call's name and how
@@ -2268,6 +2362,8 @@ priv fn meet(step: str, mishap: Mishap, bundle: str, plasters: i32, seen: std.sy
             if child == 0 { plaster.kernel.Kernel.exit(create_here(bundle, .Nothing, "")) }
             let _ = plaster.kernel.Kernel.waitpid(child)?
         },
+        // Not in a child: that would be in the container's process namespace, and not find the number.
+        .KillIt => std.sys.write_text("${bundle}/another", "${kill_here(bundle, std.sys.SIGKILL, false)}") ?? (),
         .Another | .Beside => {
             let child = plaster.kernel.Kernel.fork()?
             if child == 0 {

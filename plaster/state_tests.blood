@@ -758,3 +758,61 @@ test "what is remembered of a process is what it is known by later" {
         assert (try process_of(std.i32.MAX)) is .Err(_)
     }
 }
+
+test "only a /proc with one number for plaster, its own, is plaster's own" {
+    // The fake kernel gives plaster the number 1.
+    let cases: Vec<(str, bool)> = [
+        ("NSpid:\t1\n", true),
+        // It is the one of a namespace further out, where plaster has another number, or by chance the same.
+        ("NSpid:\t40\t1\n", false),
+        ("NSpid:\t1\t1\n", false),
+        ("NSpid:\t1\t40\n", false),
+        ("NSpid:\t12\n", false),
+        ("NSpid:\n", false),
+        ("", false),
+    ]
+    for (line, own) in cases {
+        provide { std.sys.MemFs, plaster.kernel.Kernel.Fake(plaster.kernel.allowing()) } {
+            std.sys.Fs.make_dir_all("/proc/self")?
+            assert (try proc_is_own()).is_err()
+            std.sys.write_text("/proc/self/status", "Name:\tNSpid:\nPid:\t1\n${line}VmPeak:\t9 kB\n")?
+            assert proc_is_own()? == own
+        }
+    }
+}
+
+@target(os: "linux")
+test "the /proc that the tests run with is their own" {
+    provide { plaster.kernel.Kernel.Live, std.sys.SystemFs } { assert proc_is_own()? }
+}
+
+/// Runs in a forked child: looks from a process namespace of its own, first with the `/proc` from before and then with
+/// its own. Answers 0 when it is told which is which.
+priv fn look_at_proc() -> u8 needs { plaster.kernel.Kernel, std.sys.Fs } {
+    try {
+        plaster.kernel.set_apart()?
+        plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)?
+        // This process did not move, only its children do.
+        if !proc_is_own()? { return 1 }
+        let inner = plaster.kernel.Kernel.fork()?
+        if inner != 0 { return if plaster.kernel.Kernel.waitpid(inner)? == (.Exited { code: 0 }) { 0 } else { 2 } }
+        let before = proc_is_own()?
+        plaster.kernel.Kernel.mount("proc", "/proc", "proc", 0)?
+        plaster.kernel.Kernel.exit(if !before && proc_is_own()? { 0 } else { 3 })
+        4
+    } catch {
+        std.os.Errno { .. } => 5,
+        std.sys.IoError { .. } => 6,
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "a /proc from outside is told from one's own, also in a namespace inside another" {
+    provide { plaster.kernel.Kernel.Live, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("a /proc from outside is told from one's own, also in a namespace inside another")? { return }
+        let child = plaster.kernel.Kernel.fork()?
+        if child == 0 { plaster.kernel.Kernel.exit(look_at_proc()) }
+        assert plaster.kernel.Kernel.waitpid(child)? == .Exited { code: 0 }
+    }
+}

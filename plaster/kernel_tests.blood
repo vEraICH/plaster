@@ -12,6 +12,11 @@ pub enum Call {
     KeptSignal { signals: Vec<i32> },
     IgnoresSignal { signal: i32 },
     Kill { pid: i32, signal: i32 },
+    OpenProcess { number: i32 },
+    SignalProcess { process: i32, signal: i32 },
+    OpenProcessNamespace { number: i32 },
+    OuterProcessNamespace { file: i32 },
+    NamespaceName { file: i32 },
     EndWithParent,
     OutliveParent,
     NewSession,
@@ -76,13 +81,20 @@ pub struct Answers {
     /// What `all_left` and `hear` answer.
     pub all_left: bool,
     pub heard: Option<Vec<u8>>,
+    /// The processes that can be opened: the number of each, which is below 1000, and the process namespaces it
+    /// is in, its own first and then each one outside that.
+    pub processes: Vec<(i32, Vec<str>)>,
+    /// Those of them that end just before they get a signal.
+    pub just_ended: Vec<i32>,
     /// 0 plays root, and any other number plays an ordinary user.
     pub geteuid: u32,
-    /// Makes one call fail with `EPERM`: the one that has this many calls before it. It counts every
+    /// Makes one call fail with `refuse_with`: the one that has this many calls before it. It counts every
     /// call, and works on those that set up a container: `unshare`, `mount_namespace`, `reset_signal`,
     /// `sethostname`, `mount`, `detach`, `pivot_root`, `chdir`, `close_from` and `close_all_but`, those
-    /// for pipes and sockets, and those for signals, the session, groups, the user, processors and keys.
+    /// for processes, pipes and sockets, and those for signals, the session, groups, the user, processors and keys.
     pub refuse_at: Option<u64>,
+    /// The error for it. Only the calls for processes and their namespaces use this. The others fail with `EPERM`.
+    pub refuse_with: i32,
 }
 
 /// Lets a test read what was called, in order.
@@ -96,6 +108,11 @@ pub const FAKE_PAIR: (i32, i32) = (20, 21)
 pub const FAKE_PIPE: i32 = 22
 pub const FAKE_TELL: i32 = 23
 pub const FAKE_HEAR: i32 = 24
+
+/// The descriptor the fake gives for the process `number`, and for the namespace that is `outside` steps
+/// outside its own.
+pub fn fake_process(number: i32) -> i32 { 1000 + number }
+pub fn fake_namespace(number: i32, outside: i32) -> i32 { 2000 + outside * 1000 + number }
 
 /// A kernel that touches nothing: it records each call and gives back `answers`.
 pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
@@ -135,6 +152,29 @@ pub layer Kernel.Fake(move answers: Answers): Kernel, Calls {
     }
     fn kill(pid: i32, signal: i32) fails { std.os.Errno } {
         set_up(log, answers.refuse_at, .Kill { pid, signal })?
+    }
+    fn open_process(number: i32) -> i32 fails { std.os.Errno } {
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .OpenProcess { number })?
+        if namespaces_of(answers.processes, number).is_empty() { fail std.os.Errno { code: std.os.ESRCH } }
+        fake_process(number)
+    }
+    fn signal_process(process: i32, signal: i32) fails { std.os.Errno } {
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .SignalProcess { process, signal })?
+        if answers.just_ended.contains(process % 1000) { fail std.os.Errno { code: std.os.ESRCH } }
+    }
+    fn open_process_namespace(number: i32) -> i32 fails { std.os.Errno } {
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .OpenProcessNamespace { number })?
+        if namespaces_of(answers.processes, number).is_empty() { fail std.os.Errno { code: std.os.ENOENT } }
+        fake_namespace(number, 0)
+    }
+    fn outer_process_namespace(file: i32) -> Option<i32> fails { std.os.Errno } {
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .OuterProcessNamespace { file })?
+        let outside = file / 1000 - 1
+        if outside.to_u64() < namespaces_of(answers.processes, file % 1000).len() { .Some(fake_namespace(file % 1000, outside)) } else { .None }
+    }
+    fn namespace_name(file: i32) -> str fails { std.os.Errno } {
+        set_up_or(log, answers.refuse_at, answers.refuse_with, .NamespaceName { file })?
+        namespaces_of(answers.processes, file % 1000)[(file / 1000 - 2).to_u64()].clone()
     }
     fn end_with_parent() fails { std.os.Errno } {
         set_up(log, answers.refuse_at, .EndWithParent)?
@@ -269,6 +309,12 @@ priv fn made_before(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, wanted: Cal
     }
 }
 
+/// The namespaces that `processes` lists for the process `number`. None when it is not there.
+priv fn namespaces_of(processes: Vec<(i32, Vec<str>)>, number: i32) -> Vec<str> {
+    for (other, names) in processes { if other == number { return names.clone() } }
+    []
+}
+
 /// Whether any of `calls` asked for a new mount namespace.
 priv fn asked_for_mounts(calls: Vec<Call>) -> bool {
     for call in calls { if call is .Unshare { flags } && flags & NEW_MOUNT != 0 { return true } }
@@ -277,14 +323,19 @@ priv fn asked_for_mounts(calls: Vec<Call>) -> bool {
 
 /// Records `call`, then fails if it is the one to refuse.
 priv fn set_up(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Option<u64>, move call: Call) fails { std.os.Errno } {
+    set_up_or(log, refuse_at, std.os.EPERM, call)?
+}
+
+/// The same with another error.
+priv fn set_up_or(log: std.sync.Shared<std.sync.Mutex<Vec<Call>>>, refuse_at: Option<u64>, error: i32, move call: Call) fails { std.os.Errno } {
     let before = std.sync.Shared.with_mutex(log) { mut calls => calls.len() }
     record(log, call)
-    if refuse_at is .Some(at) && at == before { fail std.os.Errno { code: std.os.EPERM } }
+    if refuse_at is .Some(at) && at == before { fail std.os.Errno { code: error } }
 }
 
 /// A kernel that allows everything, seen from the parent, as root.
 pub fn allowing() -> Answers {
-    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], told: [], nobody_waits: false, all_left: true, heard: .Some([]), geteuid: 0, refuse_at: .None }
+    Answers { unshare: .None, same_mounts: false, fork: .Ok(7), execve: .None, waitpid: .Ok(.Exited { code: 0 }), not_ended: 0, arrive: [], kept: [], ignored: [], blocked: [], told: [], nobody_waits: false, all_left: true, heard: .Some([]), processes: [], just_ended: [], geteuid: 0, refuse_at: .None, refuse_with: std.os.EPERM }
 }
 
 /// For a test that needs root: `if skipped_without_root("its name")? { return }` goes before any
@@ -329,7 +380,7 @@ test "a call that fails for another reason is not made again" {
 }
 
 test "the fake records every call in order" {
-    provide { Kernel.Fake(allowing()) } {
+    provide { Kernel.Fake(Answers { processes: [(7, ["pid:[7]", "pid:[1]"])], ..allowing() }) } {
         Kernel.unshare(NEW_IPC)?
         Kernel.reset_signal(std.os.SIGCHLD)?
         assert Kernel.block_signals([std.os.SIGTERM])? == [std.os.SIGTERM]
@@ -338,6 +389,14 @@ test "the fake records every call in order" {
         assert Kernel.kept_signal([std.os.SIGTERM])? == .None
         assert !Kernel.ignores_signal(std.os.SIGTERM)?
         Kernel.kill(7, std.os.SIGTERM)?
+        let process = Kernel.open_process(7)?
+        Kernel.signal_process(process, std.os.SIGTERM)?
+        let space = Kernel.open_process_namespace(7)?
+        assert Kernel.namespace_name(space)? == "pid:[7]"
+        let outer = Kernel.outer_process_namespace(space)?
+        assert outer == .Some(fake_namespace(7, 1))
+        assert Kernel.namespace_name(fake_namespace(7, 1))? == "pid:[1]"
+        assert Kernel.outer_process_namespace(fake_namespace(7, 1))? == .None
         Kernel.end_with_parent()?
         Kernel.new_session()?
         Kernel.leave_groups()?
@@ -383,6 +442,13 @@ test "the fake records every call in order" {
             .KeptSignal { signals: [std.os.SIGTERM] },
             .IgnoresSignal { signal: std.os.SIGTERM },
             .Kill { pid: 7, signal: std.os.SIGTERM },
+            .OpenProcess { number: 7 },
+            .SignalProcess { process: fake_process(7), signal: std.os.SIGTERM },
+            .OpenProcessNamespace { number: 7 },
+            .NamespaceName { file: fake_namespace(7, 0) },
+            .OuterProcessNamespace { file: fake_namespace(7, 0) },
+            .NamespaceName { file: fake_namespace(7, 1) },
+            .OuterProcessNamespace { file: fake_namespace(7, 1) },
             .EndWithParent,
             .NewSession,
             .LeaveGroups,
@@ -815,6 +881,56 @@ test "a number that means a group of processes gets no signal" {
     provide { Kernel.Live } {
         // Signal 0 reaches nobody, so a mistake here ends nothing.
         for pid in [0i32, -1, -2] { assert try { Kernel.kill(pid, 0)? } == .Err(std.os.Errno { code: std.os.EINVAL }) }
+    }
+}
+
+/// A signal that does nothing to a process that did not ask for it. So a mistake below ends no other process.
+priv const HARMLESS: i32 = 23   // SIGURG
+
+@target(os: "linux")
+test "a descriptor reaches its own process only, also when that one is gone" {
+    provide { Kernel.Live } {
+        let _ = Kernel.block_signals([HARMLESS])?
+        let child = Kernel.fork()?
+        // One that is blocked is kept, although it would do nothing.
+        if child == 0 { Kernel.exit(if (Kernel.next_signal([HARMLESS]) ?? 0) == HARMLESS { 7 } else { 1 }) }
+        let process = Kernel.open_process(child)?
+        Kernel.signal_process(process, HARMLESS)?
+        let end: Option<Ending> = .None
+        while end.is_none() { end = Kernel.ended(child)? }
+        assert end == .Some(.Exited { code: 7 })
+        // It was waited for, so its number is free.
+        assert (try Kernel.signal_process(process, HARMLESS)) == .Err(std.os.Errno { code: std.os.ESRCH })
+        Kernel.close(process)?
+        assert (try Kernel.signal_process(process, HARMLESS)) == .Err(std.os.Errno { code: std.os.EBADF })
+        Kernel.unblock_signals([HARMLESS])?
+    }
+}
+
+@target(os: "linux")
+test "no number that means several processes or none is opened or signalled" {
+    provide { Kernel.Live } {
+        let refused: Result<(), std.os.Errno> = .Err(std.os.Errno { code: std.os.EINVAL })
+        for number in [0i32, -1, -2, std.i32.MIN] {
+            assert (try Kernel.open_process(number)) == .Err(std.os.Errno { code: std.os.EINVAL })
+            assert (try Kernel.signal_process(if number == 0 { -10000 } else { number }, HARMLESS)) == refused
+        }
+        let own = Kernel.open_process(Kernel.getpid())?
+        for signal in [0i32, -1, 65, 256 + HARMLESS] { assert (try Kernel.signal_process(own, signal)) == refused }
+        Kernel.close(own)?
+    }
+}
+
+@target(os: "linux")
+test "a process namespace has the kernel's name, and nobody sees out of their own" {
+    provide { Kernel.Live, std.sys.SystemFs } {
+        let own = Kernel.open_process_namespace(Kernel.getpid())?
+        assert Kernel.namespace_name(own)? == std.sys.Fs.read_link("/proc/self/ns/pid")?
+        assert Kernel.outer_process_namespace(own)? == .None
+        Kernel.close(own)?
+        // The highest number the kernel gives is one below this.
+        assert (try Kernel.open_process_namespace(4194304)) == .Err(std.os.Errno { code: std.os.ENOENT })
+        assert (try Kernel.open_process(4194304)) == .Err(std.os.Errno { code: std.os.ESRCH })
     }
 }
 

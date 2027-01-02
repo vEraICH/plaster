@@ -1,0 +1,602 @@
+namespace plaster.signal
+
+// The first tests are for `send`, with the fake kernel and a disk in memory. The container "c1" has the first
+// process 7, and the kernel names its process namespace `pid:[7]`.
+
+priv const BOOT: str = "0b9c8d7e-1f2a-4b3c-9d4e-5f60718293a4"
+priv const STAT: str = "7 (p) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0"
+priv const OPENED: i32 = 1007
+priv const TERM: u8 = 15
+priv const KILL: u8 = 9
+
+priv fn container(status: plaster.state.Status) -> plaster.state.Container {
+    plaster.state.Container { id: "c1", bundle: "/bundle", status, process: .Some(plaster.state.Process { number: 7, started: 99, boot_id: BOOT }) }
+}
+
+/// The processes there are. 8 is in the container too. 9 and 10 are in namespaces made inside it, one in the
+/// other. 3 is the machine's own, and 4 is in another container. Nobody has 5.
+priv fn crowd() -> Vec<(i32, Vec<str>)> {
+    [
+        (3, ["pid:[1]"]),
+        (4, ["pid:[44]", "pid:[1]"]),
+        (7, ["pid:[7]", "pid:[1]"]),
+        (8, ["pid:[7]", "pid:[1]"]),
+        (9, ["pid:[9]", "pid:[7]", "pid:[1]"]),
+        (10, ["pid:[10]", "pid:[9]", "pid:[7]", "pid:[1]"]),
+        (11, ["pid:[7]", "pid:[1]"]),
+    ]
+}
+
+priv fn with_crowd() -> plaster.kernel.Answers { plaster.kernel.Answers { processes: crowd(), ..plaster.kernel.allowing() } }
+
+/// What happens in the middle of a `send`.
+@derive(std.Eq)
+priv enum Meanwhile {
+    Nothing,
+    /// Just before the first process is opened, it ends and another process gets its number.
+    Reused,
+    /// The same, and the other one is a container of the same id that was made again.
+    MadeAgain,
+    /// Just before the first process is opened, its container is taken away.
+    TakenAway,
+    /// Just before the first process is opened, it ends, and nobody has waited for it.
+    Ends,
+    /// As soon as one process has the signal, it starts the process 11.
+    StartsAnother,
+    /// Before all of it, `/proc` says this of plaster itself, or nothing when it is empty.
+    StatusIs { text: str },
+}
+
+/// A kernel in which that happens.
+priv layer Changing(meanwhile: Meanwhile): plaster.kernel.Kernel needs { plaster.kernel.Kernel, std.sys.Fs } {
+    fn open_process(number: i32) -> i32 fails { std.os.Errno } {
+        if number == 7 {
+            if meanwhile == .Reused || meanwhile == .MadeAgain { std.sys.write_text("/proc/7/stat", STAT.replace("99", "120")) ?? () }
+            if meanwhile == .Ends { std.sys.write_text("/proc/7/stat", STAT.replace("S", "Z")) ?? () }
+            if meanwhile == .MadeAgain || meanwhile == .TakenAway { std.sys.Fs.remove_tree("/run/c1") ?? () }
+            if meanwhile == .MadeAgain {
+                let process = plaster.state.Process { number: 7, started: 120, boot_id: BOOT }
+                plaster.state.save("/run", plaster.state.Container { process: .Some(process), ..container(.Created) }) ?? ()
+            }
+        }
+        plaster.kernel.Kernel.open_process(number)?
+    }
+    fn signal_process(process: i32, signal: i32) fails { std.os.Errno } {
+        if meanwhile == .StartsAnother { std.sys.Fs.make_dir_all("/proc/11") ?? () }
+        plaster.kernel.Kernel.signal_process(process, signal)?
+    }
+    ..
+}
+
+/// What a `send` did.
+priv struct Sent { code: u8, said: str, log: str, calls: Vec<plaster.kernel.Call> }
+
+/// Each descriptor that got a signal, in order, and the signal.
+priv fn signalled(sent: Sent) -> Vec<(i32, i32)> {
+    let found: Vec<(i32, i32)> = []
+    for call in sent.calls { if call is .SignalProcess { process, signal } { found.push((process, signal)) } }
+    found
+}
+
+/// Sends `number` to the container `known`. `stat` is what the kernel shows of the process 7, or empty text when
+/// there is none.
+priv fn sent(known: plaster.state.Container, stat: str, id: str, number: u8, all: bool, meanwhile: Meanwhile, move answers: plaster.kernel.Answers) -> Sent fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs } { sent_on_disk(known, stat, id, number, all, meanwhile, answers)? }
+}
+
+/// Checks that every descriptor that `calls` opened is closed again. The call at `refused` opened nothing. The
+/// process 5 is not there.
+priv fn all_closed(calls: Vec<plaster.kernel.Call>, refused: Option<u64>) -> bool {
+    let open: Vec<i32> = []
+    for at in 0..calls.len() {
+        if refused == .Some(at) { continue }
+        match calls[at] {
+            .OpenProcess { number } => if number != 5 { open.push(plaster.kernel.fake_process(number)) },
+            .OpenProcessNamespace { number } => open.push(plaster.kernel.fake_namespace(number, 0)),
+            .OuterProcessNamespace { file } => for (number, names) in crowd() {
+                // The fake opens the next one out, when there is one.
+                let outside = file / 1000 - 1
+                if number == file % 1000 && outside.to_u64() < names.len() { open.push(plaster.kernel.fake_namespace(number, outside)) }
+            },
+            .Close { file } => {
+                assert open.contains(file)
+                open = open.filter { other => other != file }
+            },
+            _ => {},
+        }
+    }
+    open.is_empty()
+}
+
+/// What the kernel says of plaster itself. The fake gives it the number 1.
+priv const OWN_STATUS: str = "Name:\tplaster\nPid:\t1\nNSpid:\t1\nVmPeak:\t9 kB\n"
+
+priv fn sent_on_disk(known: plaster.state.Container, stat: str, id: str, number: u8, all: bool, meanwhile: Meanwhile, move answers: plaster.kernel.Answers) -> Sent needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    provide { plaster.kernel.Kernel.Fake(answers), Changing(meanwhile), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        for folder in ["self", "sys/kernel/random", "3", "4", "5", "8", "9", "10", "0", "4294967304"] { std.sys.Fs.make_dir_all("/proc/${folder}")? }
+        std.sys.write_text("/proc/sys/kernel/random/boot_id", "${BOOT}\n")?
+        if !stat.is_empty() { std.sys.Fs.make_dir_all("/proc/7")?; std.sys.write_text("/proc/7/stat", stat)? }
+        std.sys.write_text("/proc/self/status", OWN_STATUS)?
+        if meanwhile is .StatusIs { text } {
+            std.sys.Fs.remove("/proc/self/status")?
+            if !text.is_empty() { std.sys.write_text("/proc/self/status", text)? }
+        }
+        plaster.state.save("/run", known) ?? ()
+        let before = std.sys.Fs.read("/run/c1/plaster.json")?
+        let log = plaster.report.open(.Some("/log"), .Text)
+        let code = send("/run", id, number, all, log)
+        plaster.report.close(log)
+        // Nothing is written down, whatever happens.
+        if meanwhile != .MadeAgain && meanwhile != .TakenAway { assert std.sys.Fs.read("/run/c1/plaster.json")? == before }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        Sent { code, said: std.sys.Stdio.Capture.stderr_text()?, log: std.sys.Fs.read_text("/log")?, calls: plaster.kernel.Calls.made() }
+    }
+}
+
+/// Checks that a `send` signalled nobody, and said `reason` and nothing else, on standard error and in the log
+/// file.
+priv fn refused(result: Sent, reason: str) {
+    assert result.code == 125
+    assert result.said == "plaster: ${reason}\n"
+    assert result.log == "1970-01-01T00:00:00Z error: ${reason}\n"
+    assert signalled(result).is_empty()
+}
+
+/// Whether Docker would take `text` to mean that the container is gone. These are all the words it looks for.
+priv fn says_gone(text: str) -> bool {
+    for words in ["container not running", "no such process", "does not exist", "process already finished"] { if text.contains(words) { return true } }
+    false
+}
+
+test "kill opens the first process, and signals what it opened and nothing else" {
+    for status in [plaster.state.Status.Created, .Running] {
+        for number in [1u8, TERM, KILL, 64] {
+            let result = sent(container(status), STAT, "c1", number, false, .Nothing, with_crowd())?
+            assert result.code == 0 && result.said == "" && result.log == ""
+            assert result.calls == [.Getpid, .OpenProcess { number: 7 }, .SignalProcess { process: OPENED, signal: number.to_i32() }, .Close { file: OPENED }]
+        }
+    }
+}
+
+test "kill says that a container is not running in both places, and signals nobody" {
+    let other = plaster.state.Process { number: 7, started: 99, boot_id: BOOT.replace("0b", "1b") }
+    let cases: Vec<(plaster.state.Container, str)> = [
+        (container(.Running), ""),
+        (container(.Created), ""),
+        (container(.Stopped), STAT),
+        // It has ended, and nobody has waited for it.
+        (container(.Running), STAT.replace("S", "Z")),
+        // Its number is another process's now.
+        (container(.Running), STAT.replace("99", "100")),
+        // A `create` that was killed.
+        (container(.Creating), ""),
+        // The machine was started again.
+        (plaster.state.Container { process: .Some(other), ..container(.Running) }, STAT),
+    ]
+    for (known, stat) in cases {
+        for all in [false, true] { for number in [TERM, KILL] {
+            refused(sent(known, stat, "c1", number, all, .Nothing, with_crowd())?, "container not running: \"c1\"")
+        } }
+    }
+    // The kernel finds nobody with the number either.
+    refused(sent(container(.Running), "", "c1", TERM, false, .Nothing, plaster.kernel.allowing())?, "container not running: \"c1\"")
+}
+
+test "kill says that a container does not exist in both places" {
+    for all in [false, true] { refused(sent(container(.Running), STAT, "c2", TERM, all, .Nothing, with_crowd())?, "container \"c2\" does not exist") }
+    assert sent(container(.Running), STAT, "../c1", TERM, false, .Nothing, with_crowd())?.said.starts_with("plaster: \"../c1\" cannot be a container's id.")
+}
+
+test "a container that is being created gets no signal, and is not called gone" {
+    let reason = "the container \"c1\" is creating, and only one that is created or running can be sent a signal"
+    assert !says_gone(reason)
+    for all in [false, true] {
+        refused(sent(plaster.state.Container { process: .None, ..container(.Creating) }, "", "c1", KILL, all, .Nothing, with_crowd())?, reason)
+        refused(sent(container(.Creating), STAT, "c1", KILL, all, .Nothing, with_crowd())?, reason)
+    }
+}
+
+test "what changes before the process is open is noticed after it, and nobody is signalled" {
+    for all in [false, true] { for number in [TERM, KILL] {
+        for meanwhile in [Meanwhile.Reused, .Ends] { refused(sent(container(.Running), STAT, "c1", number, all, meanwhile, with_crowd())?, "container not running: \"c1\"") }
+        refused(sent(container(.Running), STAT, "c1", number, all, .TakenAway, with_crowd())?, "container \"c1\" does not exist")
+        let again = sent(container(.Running), STAT, "c1", number, all, .MadeAgain, with_crowd())?
+        assert !says_gone(again.said)
+        refused(again, "the container \"c1\" was made again while this looked at it. No signal was sent")
+    } }
+}
+
+test "a process that ends after it was looked at is gone, unless others got the signal before" {
+    for all in [false, true] { for number in [TERM, KILL] {
+        let crowded = all && number == TERM
+        let result = sent(container(.Running), STAT, "c1", number, all, .Nothing, plaster.kernel.Answers { just_ended: [7], ..with_crowd() })?
+        assert result.code == if crowded { 0 } else { 125 }
+        assert result.said == if crowded { "" } else { "plaster: container not running: \"c1\"\n" }
+    } }
+    let alone = plaster.kernel.Answers { just_ended: [7, 8, 9, 10], ..with_crowd() }
+    assert sent(container(.Running), STAT, "c1", TERM, true, .Nothing, alone)?.said == "plaster: container not running: \"c1\"\n"
+}
+
+test "with --all every process inside gets the signal, no other does, and the first process is last" {
+    let result = sent(container(.Running), STAT, "c1", TERM, true, .Nothing, with_crowd())?
+    assert result.code == 0 && result.said == ""
+    let got = signalled(result)
+    assert got[got.len() - 1] == (OPENED, 15)
+    assert got.len() == 4
+    for process in [1008i32, 1009, 1010] { assert got.contains((process, 15)) }
+    assert all_closed(result.calls, .None)
+    // The container's namespace stays open while others are looked at, or its name could be another's.
+    let home: Option<u64> = .None
+    for at in 0..result.calls.len() {
+        if result.calls[at] == (.Close { file: plaster.kernel.fake_namespace(7, 0) }) { home = .Some(at) }
+        if result.calls[at] is .NamespaceName { .. } | .SignalProcess { .. } { assert home == .None }
+    }
+    assert home != .None
+}
+
+test "with --all KILL goes to the first process only, and the kernel does the rest" {
+    let result = sent(container(.Running), STAT, "c1", KILL, true, .Nothing, with_crowd())?
+    assert result.code == 0
+    assert result.calls == [.Getpid, .OpenProcess { number: 7 }, .SignalProcess { process: OPENED, signal: 9 }, .Close { file: OPENED }]
+}
+
+test "what a process starts because of the signal does not get it" {
+    let result = sent(container(.Running), STAT, "c1", TERM, true, .StartsAnother, with_crowd())?
+    assert result.code == 0
+    assert signalled(result).len() == 4
+    for (process, _) in signalled(result) { assert process != 1011 }
+}
+
+test "kill believes nothing of a /proc that shows another process namespace" {
+    let reason = "/proc does not show the process namespace that plaster is in, so the process of the container \"c1\" cannot be told from others. No signal was sent"
+    assert !says_gone(reason)
+    // It is the one further out, by chance with the same number, another number, or the kernel says nothing.
+    for line in ["NSpid:\t40\t1\n", "NSpid:\t1\t1\n", "NSpid:\t12\n", "NSpid:\n", "Pid:\t1\n"] {
+        for all in [false, true] { for number in [TERM, KILL] {
+            // Also not that the container is gone.
+            for stat in [STAT.clone(), ""] {
+                let result = sent(container(.Running), stat, "c1", number, all, .StatusIs { text: "Name:\tplaster\n${line}" }, with_crowd())?
+                assert result.calls == [.Getpid]
+                refused(result, reason)
+            }
+        } }
+    }
+    // It does not show plaster at all.
+    let blind = sent(container(.Running), STAT, "c1", KILL, false, .StatusIs { text: "" }, with_crowd())?
+    assert !says_gone(blind.said)
+    refused(blind, "cannot use /proc/self/status: no such file or directory (ENOENT)")
+}
+
+test "when a step is refused, kill fails, never says that the container is gone, and still signals who it can" {
+    for all in [false, true] {
+        let whole = sent(container(.Running), STAT, "c1", TERM, all, .Nothing, with_crowd())?.calls
+        for at in 0..whole.len() {
+            // This one cannot be refused.
+            if whole[at] == .Getpid { continue }
+            let result = sent(container(.Running), STAT, "c1", TERM, all, .Nothing, plaster.kernel.Answers { refuse_at: .Some(at), ..with_crowd() })?
+            // A descriptor that cannot be closed changes nothing.
+            if whole[at] is .Close { .. } {
+                assert result.code == 0 && result.said == ""
+                continue
+            }
+            assert all_closed(result.calls, .Some(at))
+            // By then it is known that this one is in the container.
+            if whole[at] == (.OuterProcessNamespace { file: plaster.kernel.fake_namespace(8, 0) }) {
+                assert result.code == 0 && signalled(result).len() == 4
+                continue
+            }
+            if result.code == 0 {
+                assert whole[at] is .OuterProcessNamespace { .. } && signalled(result).len() == 4
+                continue
+            }
+            assert result.code == 125
+            assert result.said.contains("operation not permitted (EPERM)")
+            assert !says_gone(result.said)
+            assert result.log == "1970-01-01T00:00:00Z error: ${result.said["plaster: ".len()..result.said.len()]}"
+            let first = whole[at] == (.OpenProcess { number: 7 }) || whole[at] == (.SignalProcess { process: OPENED, signal: 15 })
+            if result.said.contains("may not have reached every process") {
+                assert signalled(result).contains((OPENED, 15))
+                assert result.said.contains(": 1. The first is the process ")
+            } else {
+                assert first || whole[at] is .OpenProcessNamespace { number: 7 } || whole[at] is .NamespaceName { file: 2007 }
+            }
+        }
+    }
+    // The kernel does not find a process that `/proc` shows. That is no proof that it is gone.
+    let strange = sent(container(.Running), STAT, "c1", TERM, false, .Nothing, plaster.kernel.allowing())?
+    assert strange.code == 125
+    assert !says_gone(strange.said) && strange.said.contains("the kernel does not find it (ESRCH)")
+}
+
+/// How a `send` to all goes when the call `step` fails with `error`.
+priv fn sent_with(step: plaster.kernel.Call, error: i32, just_ended: Vec<i32>) -> Sent fails { std.sys.IoError, std.Malformed } {
+    let whole = sent(container(.Running), STAT, "c1", TERM, true, .Nothing, with_crowd())?.calls
+    let at: Option<u64> = .None
+    for i in 0..whole.len() { if at.is_none() && whole[i] == step { at = .Some(i) } }
+    assert at.is_some()
+    sent(container(.Running), STAT, "c1", TERM, true, .Nothing, plaster.kernel.Answers { refuse_at: at, refuse_with: error, just_ended: just_ended.clone(), ..with_crowd() })?
+}
+
+test "a process that ends while --all looks for it is not missed" {
+    let steps: Vec<(plaster.kernel.Call, i32)> = [
+        (.OpenProcess { number: 8 }, std.os.ESRCH),
+        // The number belongs to a thread by then. The kernel has had two answers for that.
+        (.OpenProcess { number: 8 }, std.os.EINVAL),
+        (.OpenProcess { number: 8 }, std.os.ENOENT),
+        (.OpenProcessNamespace { number: 8 }, std.os.ENOENT),
+        (.OpenProcessNamespace { number: 8 }, std.os.ESRCH),
+    ]
+    for (step, error) in steps {
+        let result = sent_with(step, error, [])?
+        assert result.code == 0 && result.said == ""
+        assert signalled(result).len() == 3 && !signalled(result).contains((1008, 15))
+    }
+}
+
+test "a container is not called gone when a process in it was missed" {
+    let result = sent_with(.OpenProcess { number: 8 }, std.os.EPERM, [7, 9, 10])?
+    assert result.code == 125
+    assert !says_gone(result.said) && result.said.contains("may not have reached every process")
+}
+
+// The tests below use the real kernel, in a world of their own: process numbers that are not the machine's.
+// A process in it cannot see or signal any outside, so a mistake in plaster reaches nobody else, and every
+// process in it ends with it.
+
+/// Runs in a forked child: makes that world and plays `scene` in it, as its process 1. Answers 0, or something else
+/// when it went wrong.
+priv fn in_own_world(folder: str, scene: Scene) -> u8 needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    try {
+        plaster.kernel.set_apart()?
+        plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)?
+        let first = plaster.kernel.Kernel.fork()?
+        if first != 0 { return if plaster.kernel.Kernel.waitpid(first)? == (.Exited { code: 0 }) { 0 } else { 1 } }
+        // Nothing may go on if these are the machine's numbers.
+        if plaster.kernel.Kernel.getpid() != 1 { return 2 }
+        plaster.kernel.Kernel.mount("proc", "/proc", "proc", 0)?
+        match scene {
+            .Everyone => reach_everyone(folder)?,
+            .NumberReused => leave_strangers_alone(folder)?,
+            .OtherProc => distrust_another_proc(folder)?,
+        }
+        return 0
+    } catch {
+        std.os.Errno { code } => std.sys.Stdio.eprintln("the test failed: ${plaster.report.in_words(std.os.Errno { code })}"),
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("the test cannot use ${path}: ${kind}"),
+        error => std.sys.Stdio.eprintln(plaster.state.in_words(error)),
+    }
+    3
+}
+
+@derive(Copy)
+priv enum Scene { Everyone, NumberReused, OtherProc }
+
+priv fn play(scene: Scene) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("plaster")?.keep()
+    let child = plaster.kernel.Kernel.fork()?
+    if child == 0 { plaster.kernel.Kernel.exit(in_own_world(folder, scene)) }
+    assert plaster.kernel.Kernel.waitpid(child)? == .Exited { code: 0 }
+    std.sys.Fs.remove_tree(folder)?
+}
+
+/// The signals that the processes of these tests wait for and write down.
+priv const WAITED_FOR: [i32; 3] = [std.os.SIGUSR1, std.os.SIGUSR2, std.os.SIGTERM]
+
+/// Runs in a forked child: writes down `name` and each signal that comes, in the file `name`, until the world ends.
+/// Before that it starts a process for each of `children`, and for each of `apart` in a process namespace made for those.
+priv fn listen(folder: str, name: str, children: Vec<str>, apart: Vec<str>) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let _ = plaster.kernel.Kernel.block_signals(WAITED_FOR.to_vec())?
+    for child in children { if plaster.kernel.Kernel.fork()? == 0 { listen(folder, child, [], [])? } }
+    if !apart.is_empty() { plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)? }
+    for child in apart { if plaster.kernel.Kernel.fork()? == 0 { listen(folder, child, [], [])? } }
+    let heard = "ready"
+    loop {
+        // Whoever reads meanwhile gets the old file or the new one.
+        std.sys.write_text("${folder}/.${name}", heard)?
+        std.sys.Fs.rename("${folder}/.${name}", "${folder}/${name}")?
+        heard.push(" ${plaster.kernel.Kernel.next_signal(WAITED_FOR.to_vec())?}")
+    }
+}
+
+/// Starts such a process, and answers its number. With `home`, it is process 1 of a namespace of its own.
+priv fn listener(folder: str, name: str, home: bool, children: Vec<str>, apart: Vec<str>) -> i32 needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let child = plaster.kernel.Kernel.fork()?
+    if child == 0 {
+        if home {
+            plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)?
+            if plaster.kernel.Kernel.fork()? != 0 { plaster.kernel.Kernel.exit(0) }
+        }
+        listen(folder, name, children, apart) ?? ()
+        plaster.kernel.Kernel.exit(1)
+    }
+    if !home { return child }
+    // The one in between ends, and process 1 of this world gets its child.
+    assert plaster.kernel.Kernel.waitpid(child)? == .Exited { code: 0 }
+    // It is the newest child of process 1. Its own children may be newer, and are not children of process 1.
+    let number: i32 = 0
+    for other in everyone()? { if is_child_of_first(other) { number = std.num.max(number, other) } }
+    number
+}
+
+/// Whether the parent of the process `number` is process 1.
+priv fn is_child_of_first(number: i32) -> bool needs { std.sys.Fs } {
+    std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${number}/status") ?? []).contains("\nPPid:\t1\n")
+}
+
+/// Looks for ten seconds or a little more until `name` has heard `text`.
+priv fn heard(folder: str, name: str, text: str) -> bool needs { plaster.kernel.Signals, std.sys.Fs } {
+    for _ in 0..1000 {
+        if (std.sys.Fs.read("${folder}/${name}") ?? []) == std.bytes.of_str(text) { return true }
+        plaster.kernel.Signals.rest()
+    }
+    false
+}
+
+priv fn remember(folder: str, number: i32) needs { std.sys.Fs } fails { std.sys.IoError, plaster.state.Error } {
+    plaster.state.save("${folder}/run", plaster.state.Container { id: "c1", bundle: "/b", status: .Running, process: .Some(plaster.state.process_of(number)?) })?
+}
+
+priv fn send_here(folder: str, number: u8, all: bool) -> u8 needs { plaster.kernel.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let log = plaster.report.open(.Some("${folder}/log"), .Text)
+    defer plaster.report.close(log)
+    send("${folder}/run", "c1", number, all, log)
+}
+
+priv fn last_line(folder: str) -> str needs { std.sys.Fs } {
+    let lines = std.text.from_utf8_lossy(std.sys.Fs.read("${folder}/log") ?? []).lines()
+    if lines.is_empty() { "" } else { lines[lines.len() - 1].clone() }
+}
+
+priv fn reach_everyone(folder: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, plaster.state.Error } {
+    // Two that have nothing to do with the container: one beside it, and one in another.
+    let beside = listener(folder, "beside", false, [], [])?
+    assert heard(folder, "beside", "ready")
+    let stranger = listener(folder, "stranger", true, ["strangers-child"], [])?
+    assert heard(folder, "stranger", "ready") && heard(folder, "strangers-child", "ready")
+    // The container: its first process, an ordinary second one, and one in a namespace made inside it.
+    let first = listener(folder, "first", true, ["second"], ["nested"])?
+    for name in ["first", "second", "nested"] { assert heard(folder, name, "ready") }
+    assert first > stranger && stranger > beside
+    remember(folder, first)?
+
+    assert send_here(folder, std.os.SIGUSR1.to_u8(), false) == 0
+    assert heard(folder, "first", "ready 10")
+    assert send_here(folder, std.os.SIGUSR2.to_u8(), true) == 0
+    assert heard(folder, "first", "ready 10 12") && heard(folder, "second", "ready 12") && heard(folder, "nested", "ready 12")
+    assert send_here(folder, TERM, true) == 0
+    assert heard(folder, "first", "ready 10 12 15") && heard(folder, "second", "ready 12 15") && heard(folder, "nested", "ready 12 15")
+    for _ in 0..30 { plaster.kernel.Signals.rest() }
+    for name in ["beside", "stranger", "strangers-child"] { assert heard(folder, name, "ready") }
+
+    // `KILL` ends them all. The first process can only be waited for when the others are gone.
+    assert send_here(folder, KILL, true) == 0
+    assert plaster.kernel.Kernel.waitpid(first)? == .Killed { signal: 9 }
+    let left: Vec<i32> = []
+    for number in everyone()? { if number != 1 { left.push(number) } }
+    left.sort()
+    assert left.len() == 3 && left.contains(beside) && left.contains(stranger)
+    assert send_here(folder, KILL, true) == 125
+    assert last_line(folder).ends_with(" error: container not running: \"c1\"")
+}
+
+@tag("root")
+@target(os: "linux")
+test "kill --all reaches every process in the container, nested ones too, and nobody outside" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("kill --all reaches every process in the container, nested ones too, and nobody outside")? { return }
+        play(.Everyone)?
+    }
+}
+
+/// When the container's first process ends, and its number goes to a stranger.
+@derive(Copy, std.Eq)
+priv enum When { BeforeKill, BeforeOpening, AfterOpening, BeforeSignal }
+
+/// The real kernel, in which that happens to the process `first`.
+priv layer Reusing(when: When, first: i32, folder: str): plaster.kernel.Kernel needs { plaster.kernel.Kernel, std.sys.Fs } {
+    fn open_process(number: i32) -> i32 fails { std.os.Errno } {
+        if when == .BeforeOpening { give_away(first, folder)? }
+        let process = plaster.kernel.Kernel.open_process(number)?
+        if when == .AfterOpening { give_away(first, folder)? }
+        process
+    }
+    fn signal_process(process: i32, signal: i32) fails { std.os.Errno } {
+        if when == .BeforeSignal { give_away(first, folder)? }
+        plaster.kernel.Kernel.signal_process(process, signal)?
+    }
+    ..
+}
+
+/// Ends the process `first` and starts the stranger, which gets the same number.
+priv fn give_away(first: i32, folder: str) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno } {
+    plaster.kernel.Kernel.kill(first, std.sys.SIGKILL)?
+    let _ = plaster.kernel.Kernel.waitpid(first)?
+    try { start_stranger(first, folder)? } catch {
+        std.os.Errno { code } => fail std.os.Errno { code },
+        std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EIO },
+    }
+}
+
+/// Starts the stranger with the number `number`, which must be free in the process namespace of this process.
+priv fn start_stranger(number: i32, folder: str) needs { plaster.kernel.Kernel, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    // The kernel gives the next process the number after this.
+    let last = std.sys.Fs.open("/proc/sys/kernel/ns_last_pid", .WriteOnly)?
+    defer std.sys.Fs.close_quiet(last)
+    std.sys.Fs.write_all(last, "${number - 1}")?
+    assert listener(folder, "stranger", false, [], [])? == number
+}
+
+priv fn leave_strangers_alone(folder: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, plaster.state.Error } {
+    for when in [When.BeforeKill, .BeforeOpening, .AfterOpening, .BeforeSignal] {
+        for number in [TERM, KILL] {
+            std.sys.Fs.remove("${folder}/stranger") ?? ()
+            let first = listener(folder, "first", false, [], [])?
+            remember(folder, first)?
+            // The kernel counts start times in hundredths of a second.
+            for _ in 0..5 { plaster.kernel.Signals.rest() }
+            if when == .BeforeKill { give_away(first, folder)? }
+            let code = provide { Reusing(when, first, folder) } { send_here(folder, number, false) }
+            assert code == 125
+            assert last_line(folder).ends_with(" error: container not running: \"c1\"")
+            assert heard(folder, "stranger", "ready")
+            for _ in 0..30 { plaster.kernel.Signals.rest() }
+            // It is there still, and heard nothing.
+            assert heard(folder, "stranger", "ready") && plaster.kernel.Kernel.ended(first)? == .None
+            plaster.kernel.Kernel.kill(first, std.sys.SIGKILL)?
+            let _ = plaster.kernel.Kernel.waitpid(first)?
+        }
+    }
+}
+
+@tag("root")
+@target(os: "linux")
+test "a process that got the number of the container's first process is never signalled" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("a process that got the number of the container's first process is never signalled")? { return }
+        play(.NumberReused)?
+    }
+}
+
+/// Sends signals from a process namespace made inside this world. Its `/proc` is this world's at first, and shows
+/// the container's first process. There, the number of that process belongs to a stranger.
+priv fn distrust_another_proc(folder: str) needs { plaster.kernel.Kernel, plaster.kernel.Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, plaster.state.Error } {
+    let first = listener(folder, "first", true, [], [])?
+    assert heard(folder, "first", "ready")
+    remember(folder, first)?
+    let between = plaster.kernel.Kernel.fork()?
+    if between == 0 {
+        plaster.kernel.Kernel.unshare(plaster.kernel.NEW_PROCESS)?
+        let inner = plaster.kernel.Kernel.fork()?
+        if inner != 0 { plaster.kernel.Kernel.exit(if plaster.kernel.Kernel.waitpid(inner)? == (.Exited { code: 0 }) { 0 } else { 1 }) }
+        assert plaster.kernel.Kernel.getpid() == 1
+        start_stranger(first, folder)?
+        assert heard(folder, "stranger", "ready")
+        for all in [false, true] { for number in [TERM, KILL] {
+            assert send_here(folder, number, all) == 125
+            assert last_line(folder).contains("/proc does not show the process namespace that plaster is in")
+        } }
+        for _ in 0..30 { plaster.kernel.Signals.rest() }
+        assert heard(folder, "stranger", "ready") && plaster.kernel.Kernel.ended(first)? == .None
+
+        // With a `/proc` of its own, as an engine inside a container has, all works. The stranger is a container now.
+        plaster.kernel.set_apart()?
+        plaster.kernel.Kernel.mount("proc", "/proc", "proc", 0)?
+        remember(folder, first)?
+        assert send_here(folder, TERM, false) == 0
+        assert heard(folder, "stranger", "ready 15")
+        assert send_here(folder, KILL, false) == 0
+        assert plaster.kernel.Kernel.waitpid(first)? == .Killed { signal: 9 }
+        plaster.kernel.Kernel.exit(0)
+    }
+    assert plaster.kernel.Kernel.waitpid(between)? == .Exited { code: 0 }
+    assert heard(folder, "first", "ready") && plaster.kernel.Kernel.ended(first)? == .None
+}
+
+@tag("root")
+@target(os: "linux")
+test "kill signals nobody when /proc is another process namespace's, and works with one of its own" {
+    provide { plaster.kernel.Kernel.LiveWithSignals, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        if plaster.kernel.skipped_without_root("kill signals nobody when /proc is another process namespace's, and works with one of its own")? { return }
+        play(.OtherProc)?
+    }
+}
