@@ -4,7 +4,7 @@ Puts a filter on a child, so that the Linux kernel asks this program before the 
 
 | File | Is |
 |---|---|
-| `filter.blood` | The filter: a program of 16 instructions that picks out `connect`. No kernel call |
+| `filter.blood` | The filter: a program of 16 instructions, or 11 on ARM, that picks out `connect`. No kernel call |
 | `address.blood` | The address the app gave, read from its bytes, and the rule about it. No kernel call |
 | `main.blood` | The kernel calls: the child puts the filter on, the parent takes hold of the questions and answers them |
 | `filter_tests.blood`, `address_tests.blood` | Their tests, which run anywhere |
@@ -44,7 +44,7 @@ VM_TIMEOUT=600 $LAB/vmrun "$PWD" './trials.sh /tmp/networkfilter /tmp/probe /tmp
 
 ## What it does not see
 
-It asks about `connect` only. Sending a datagram without `connect` is not asked about, and some programs look up names that way. Nor is a 32-bit program that connects through the old call `socketcall`. And an app that means to cheat can change the address after it was read. [The report](../../docs/reports/2027-01-a-network-filter-from-blood.md#what-the-filter-does-not-see) has the list.
+It asks about `connect` only. `sendto`, `sendmsg` and `sendmmsg` can be given an address too, and are not asked about. Some programs look up names that way. **A whole TCP connection can be made that way as well**, with `sendto` and the flag `MSG_FASTOPEN`. Nor is a 32-bit program that connects through the old call `socketcall`. And an app that means to cheat can change the address after it was read. [The report](../../docs/reports/2027-01-a-network-filter-from-blood.md#what-the-filter-does-not-see) has the list.
 
 ## Checked
 
@@ -52,4 +52,4 @@ One row for each time this example was run. Newest first. When a new Blood break
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
-| 2027-01-02 | 0.0.30 | The lab's virtual machine: x86-64, kernel 6.8, as root. Not run on ARM, nor on any other kernel | `blood check`, `blood lint`, `blood test` (11 passed) outside. Inside, the example 5 times in `trials.sh`, and the rest of `trials.sh`, which was run twice | Passed. The output was the same 5 times out of 5 |
+| 2027-01-02 | 0.0.30 | The lab's virtual machine: x86-64, kernel 6.8, as root. Not run on ARM, nor on any other kernel | `blood check`, `blood lint`, `blood test` (12 passed, the last one added after the runs inside) outside. Inside, `trials.sh` twice, which runs the example 5 times. Two trials by hand, which are not in this folder: an app that gets signals while its question waits, and name lookups with `wget` from `alpine` 3.22 and with Python. [The report](../../docs/reports/2027-01-a-network-filter-from-blood.md) describes both | Passed. The example printed the same 5 times out of 5 |

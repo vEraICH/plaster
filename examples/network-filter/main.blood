@@ -13,7 +13,8 @@ const SET_MODE_FILTER: u64 = 1                     // SECCOMP_SET_MODE_FILTER
 /// Give back a descriptor on which the questions arrive.
 const WITH_QUESTIONS: u64 = 8                      // SECCOMP_FILTER_FLAG_NEW_LISTENER
 /// Once a question was received, only a signal that kills may interrupt the one who asked. Without this,
-/// an ordinary signal ends the waiting, and the same question comes again. Needs Linux 5.19.
+/// an ordinary signal ends the waiting. Then the same question comes again, or the app's `connect` fails
+/// with error 4: the app's own signal handler decides which. Needs Linux 5.19.
 const KEEP_WAITING: u64 = 32                       // SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV
 const RECEIVE: u64 = 0xc0502100                    // SECCOMP_IOCTL_NOTIF_RECV
 const SEND: u64 = 0xc0182101                       // SECCOMP_IOCTL_NOTIF_SEND

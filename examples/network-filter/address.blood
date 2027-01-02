@@ -11,7 +11,8 @@ pub const MOST_BYTES: u64 = 28
 @derive(Copy, std.Eq, std.Show)
 pub enum Address {
     Network { ip: std.sys.IpAddr, port: u16 },
-    /// Another kind, such as a socket file on this machine. It does not leave the machine.
+    /// Another kind. Nearly always a socket file on this machine. But not every kind stays here:
+    /// `AF_VSOCK`, 40, goes from a virtual machine to its host. This example allows them all.
     Other { kind: u16 },
     /// Too short, or it could not be read.
     Unknown,
@@ -41,7 +42,7 @@ pub fn read(bytes: [u8]) -> Address {
     .Other { kind }
 }
 
-/// The rule: what stays on this machine is allowed.
+/// The rule: this machine is allowed, and so is what is not an IP address.
 pub fn allowed(address: Address) -> bool {
     match address {
         .Network { ip: .V4(ip), .. } => (ip.bits() >> 24) == 127,

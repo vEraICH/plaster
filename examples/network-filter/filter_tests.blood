@@ -8,7 +8,8 @@ fn answer(program: [Instruction], processor: u32, number: u32) -> u32 {
         let one = program[at]
         at += 1
         match one.code {
-            0x20 => { register = if one.value == AT_NUMBER { number } else { processor } },
+            // The places are written as plain numbers, so that a wrong constant cannot hide here.
+            0x20 => { register = match one.value { 0 => number, 4 => processor, _ => 0 } },
             0x15 => { at += (if register == one.value { one.if_true } else { one.if_false }).to_u64() },
             _ => return one.value,
         }
@@ -30,6 +31,11 @@ test "on ARM it has another number" {
     assert answer(program, 0x40000028, 283) == ASK
     assert answer(program, 0xc00000b7, 42) == ALLOW
     assert answer(program, 0xc00000b7, 283) == ALLOW
+}
+
+test "the answers are the kernel's numbers" {
+    assert ASK == 0x7fc00000
+    assert ALLOW == 0x7fff0000
 }
 
 test "an instruction has the size the kernel expects" {

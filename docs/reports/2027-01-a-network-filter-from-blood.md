@@ -14,12 +14,14 @@ plaster watches the network with a filter that makes the kernel ask before a con
 
 **Two things matter more for plaster than the language:**
 
-- **When the watcher ends, the app can connect to nothing any more**, not even to this machine. For files it is the other way round: the kernel then allows everything.
-- **The filter sees only `connect`.** In an `alpine` image, looking up a name sends a request to a name server without any question.
+- **When the watcher ends, every new `connect` of the app fails**, even to this machine. The rest of its network goes on, and nobody watches it. For files the kernel then allows everything.
+- **The filter sees only `connect`.** A whole TCP connection can be made without it. And in an `alpine` image, looking up a name sends a request to a name server without any question.
 
 ## What was run
 
 The example is [`examples/network-filter`](../../examples/network-filter/). It ran in [the lab's virtual machine](../lab.md): x86-64, kernel 6.8, as root, in a network of its own. `trials.sh` there repeats everything marked **observed**, except where a line says "by hand".
+
+**The reviewer** repeated the trials and added some. Those results are marked as the reviewer's. `trials.sh` does not repeat them.
 
 **Read** means from the source or the documentation of Linux 6.8, and not run. **Reasoned** means neither.
 
@@ -40,6 +42,8 @@ The example is [`examples/network-filter`](../../examples/network-filter/). It r
 | Giving the list's address to the kernel | `memset` for 0 bytes, as in [the system call filter](2027-01-a-system-call-filter-from-blood.md) |
 | Passing the descriptor inside a message | `pidfd_getfd`. It needs Linux 5.6 (read). plaster needs 5.9 already |
 | Reading the address from the app's memory | `open` and `pread` on `/proc/<pid>/mem` |
+
+**One thing was left out.** The C version gives up getting new privileges before it puts the filter on. This one does not, because programs like `sudo` would stop working in the app. The price is that it needs `CAP_SYS_ADMIN`.
 
 **Three things were added that the C version lacks:**
 
@@ -63,9 +67,9 @@ All observed.
 | The machine has `ptrace_scope` 3, which forbids looking into other processes | `pidfd_getfd` gets error 1. The example says so and does not start the app |
 | The watcher itself runs under Docker's system call filter | Error 1. Docker's list as recorded does not name `pidfd_getfd`. So the example does not work inside an ordinary container |
 
-**About `ptrace_scope` 3:** passing the descriptor in a message would still work there, but reading the address would not (read). So nothing is lost by using `pidfd_getfd`.
+**About `ptrace_scope` 3:** passing the descriptor in a message would still work there, but reading the address would not (read, and the reviewer saw it). So nothing is lost by using `pidfd_getfd`.
 
-**Questions about socket files are common.** `setpriv` and name lookups on this Ubuntu ask for a service on this machine first, through a socket file. The filter cannot leave those out, because the address is in memory, where it cannot look. The watcher has to let them pass without a word.
+**Questions about socket files are common.** `setpriv` and name lookups on this Ubuntu ask for a service on this machine first, through a socket file. The filter cannot leave those out, because the address is in memory, where it cannot look. The watcher has to let them pass without a word. Not every address that is no IP address is harmless, though: `AF_VSOCK` goes from a virtual machine to its host (read).
 
 ## When something goes wrong
 
@@ -73,21 +77,22 @@ Observed, unless it says otherwise.
 
 | What | What the app gets |
 |---|---|
-| The watcher is killed | Every later `connect` fails with error 38, "function not implemented" |
+| The watcher is killed | Every later `connect` fails with error 38, "function not implemented". **The rest goes on:** a connection that was open still carried data, the app still accepted one from outside, and `sendto` with an address still worked (the reviewer) |
 | The watcher is killed while a question waits | That `connect` fails with error 38 at once. It does not hang |
 | The app ends and leaves a process behind, and the watcher stops | The same error 38 for that process |
 | The watcher cannot take the descriptor | The app is not started |
 
-This holds only if **nobody else has a copy** of the descriptor. As long as one is open, the kernel waits for an answer, and the app would hang (reasoned). The child's own copy closes when it becomes the app.
+This holds only if **nobody else has a copy** of the descriptor. As long as one is open, the kernel waits for an answer, and the app hangs. The reviewer saw that: the `connect` waited, and got error 38 when the copy was closed. The child's own copy closes when it becomes the app.
 
 **An ordinary signal can undo a question.** By hand, with a watcher that thinks for 2 seconds and an app that gets a signal twice a second:
 
 | The flag `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` | Result |
 |---|---|
 | On, as in the example | One question, one answer. The app connected |
-| Off | The same question came again and again. The app had not connected after 15 seconds |
+| Off, and the app's signal handler asks for interrupted calls to be restarted (`SA_RESTART`) | The same question came again and again. The app had not connected after 15 seconds |
+| Off, and the handler does not ask for that | `connect` failed with error 4, "interrupted", after one signal (the reviewer) |
 
-Some programs get such signals all the time, and a person answers slowly (reasoned). So plaster needs the flag as soon as it asks a person. It needs Linux 5.19: the 5.18 header does not have it.
+Some programs get such signals all the time, and a person answers slowly (reasoned). So plaster needs the flag as soon as it asks a person. Without it, a signal at the wrong moment can show the app an error even when the watcher answers at once (reasoned). It needs Linux 5.19: the 5.18 header does not have it.
 
 ## What the filter does not see
 
@@ -97,6 +102,8 @@ Some programs get such signals all the time, and a person answers slowly (reason
 | `connect` in an x32 program | The filter has its number | Only tested without a kernel |
 | `connect` through `socketcall`, a 32-bit program's old way | **No** | Observed. The address is two steps away in memory. The filter could ask when the first argument says "connect", and the watcher would then read twice (reasoned) |
 | `sendto` or `sendmsg` with an address, without `connect` | **No** | Observed |
+| **A whole TCP connection, by `sendto` with the flag `MSG_FASTOPEN`** | **No** | The reviewer: the listener accepted it, and no question came |
+| `sendmmsg` with an address | **No** | Read: the filter does not have its number |
 | `connect` through `io_uring` | **No** | Read. The filter sees system calls, and this is none. Docker's system call filter does not allow `io_uring` |
 | Connections that arrive | **No** | They are not `connect` |
 
@@ -107,12 +114,12 @@ Some programs get such signals all the time, and a person answers slowly (reason
 ## What it means for the design
 
 - **No C is needed for the network watch.** [Decision 4](../decisions/0004-kernel-calls-in-one-part-blood-first.md) stays whole.
-- **The place in `create`:** after the mounts and before the capabilities are dropped, because it needs `CAP_SYS_ADMIN`. That is the same place as for Docker's system call filter. This one goes first, because Docker's could refuse the call that puts it on (reasoned). The other order was not tried.
+- **The place in `create`:** after the mounts and before the capabilities are dropped, because it needs `CAP_SYS_ADMIN`. That is the same place as for Docker's system call filter. **Either order works with Docker's list**, which allows `seccomp`, the call that puts a filter on. I ran this one first. The reviewer ran Docker's first. There only `pidfd_getfd` was refused, because the watcher was under Docker's filter too. With that name added to the list, the example gave its two answers. In plaster the watcher is outside the container's filter (reasoned). This one first is still the safer order: a container can come with a stricter list, which refuses `seccomp` (reasoned).
 - **Who takes the descriptor:** `plaster create` is the parent of the container's first process, so it can take the copy and then start the watcher, which gets it at birth. Every other process must close its copy (reasoned).
 - **The architecture page says "when the watcher ends, the kernel allows everything". That is true for files and not for the network.** It is an open question there, so the line was not changed.
 - **A container whose own setting asks for a supervisor** (`SCMP_ACT_NOTIFY`) cannot have both, because the kernel allows one. plaster must refuse it by name, or not watch its network.
 - **Observe mode must let through what it cannot read.** The example refuses it.
-- **It looks at ordinary programs, not hidden ways.** The record should say "connections made with `connect`", and not "everything that left".
+- **It looks at ordinary programs, not hidden ways.** The record should say "connections made with `connect`", and not "everything that left", nor "every TCP connection".
 
 ## Options for plaster
 
@@ -124,9 +131,9 @@ Some programs get such signals all the time, and a person answers slowly (reason
 
 ## Questions for the architect
 
-1. **What happens to a container whose watcher ends?** Its app loses the network, and its files go unwatched. Recommended: let it run, and say in the record and in the log that the watching ended. Stopping it would be harder on the app, but easier to notice.
-2. **Should plaster also ask about `sendto` with an address?** Recommended: yes, as a task of its own. The filter can see whether an address was given, so ordinary sending stays free (reasoned). `sendmsg` hides its address in memory, so it would mean asking about each one. Recommended there: not at first, and say so.
-3. **What does plaster do on a kernel before 5.19, without the flag?** Recommended: watch without it, and refuse only the mode that asks a person.
+1. **What happens to a container whose watcher ends?** It is neither stopped nor whole. It can make no new connection with `connect`. But its open connections, those that arrive, `sendto` and all its files go on, unwatched. A server may seem healthy for a long time. Recommended: while plaster only observes, let it run, and say in the record and in the log when the watching ended. Where rules are meant to block, stop the container, because those ways out are then open. The other choice is one answer for every mode.
+2. **Should plaster also ask about `sendto`, `sendmsg` and `sendmmsg`?** Without `sendto`, name lookups in `alpine` and TCP connections with `MSG_FASTOPEN` go unseen. Recommended: yes for `sendto` with an address, as a task of its own. The filter can see whether an address was given, so ordinary sending stays free (reasoned). `sendmsg` and `sendmmsg` hide the address in memory, so the filter cannot tell, and would ask about each one. But it can see the flag `MSG_FASTOPEN` (reasoned). Recommended there: ask only when that flag is set, and say in the docs that other addresses in these two are not seen.
+3. **What does plaster do on a kernel before 5.19, without the flag?** There a signal can make an app's `connect` fail with error 4, or ask twice, even when plaster only observes. It is rare when the answer comes at once, and likely when a person answers (reasoned). Recommended: refuse the mode that asks a person. Observe without the flag, and say in the log that an app may see this. The other choice is not to watch the network there at all, so that plaster never changes what an app sees.
 
 ## What was not tried
 
