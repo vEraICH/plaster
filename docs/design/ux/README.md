@@ -6,7 +6,7 @@ The other pages in [`docs/design/`](../) say how plaster works. The pages here s
 
 | Page | What it is |
 |---|---|
-| | Nothing yet |
+| [`morning-check.md`](morning-check.md) | The first user journey: a devops person asks whether a container did anything new last night. Six steps, and what she must see at each |
 
 Pages are named `short-name.md`, like the rest of the docs. Who does what, and how work passes between the Designer and the architect, is in the [working agreement](../../working-agreement.md#the-designer-and-the-architect).
 
@@ -51,6 +51,20 @@ Later, when plaster asks:
 - The question screen, and how a person picks how wide a rule is.
 - How a very wide rule is marked. Decision 13 left this open.
 - How a rule that lives only on the host is shown as "not yet in the project".
+
+### Research questions the Designer keeps
+
+Decided by the owner on 2 January 2027: the Designer writes the specification and the acceptance criteria for research that a design depends on, as issues labelled `kind:research`. The architect reviews them, and the Orchestrator assigns them. The list so far, all in issue #165:
+
+- **Painting in line.** Can plastermon draw in the terminal's normal flow, as Claude Code does, and repaint only its last lines when news arrives, with no flicker? The trials of Blood's `tui` package all took the whole screen. The owner wants the terminal form to work this way.
+- **What is left behind.** When plastermon ends after painting in line, is what it showed still in the terminal's history, so that a person can select and copy it?
+- **A hard place.** The same, through a remote login, inside `tmux`, and when the window changes size.
+
+### The direction, and what waits
+
+The owner's direction of 2 January 2027, not yet a decision page: **the terminal form follows what Claude Code is good at.** It paints in line. What happened is a feed that scrolls up into history, and what nobody has reviewed is a list that stays at the bottom. The drawing is [`assets/morning-check-in-line.pdf`](assets/morning-check-in-line.pdf). It becomes a decision, and then a design page, when issue #165 has reported.
+
+Ideas the owner named for later, and not on the road map: a question card like Claude Code's, for when plaster asks; setting a container's mode, manual or auto, from plastermon; and a command beside the screen that prints and ends, for scripts and agents.
 
 ### Limits to design within
 
