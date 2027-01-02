@@ -86,11 +86,14 @@ enum Next { Answer, Stop, WaitAgain }
 
 /// Decides it from what the kernel said about the questions and about the child. Pure, like `allowed`.
 ///
-/// A waiting question comes first, so none is lost when it arrives together with the child's end.
-/// Without one, any news is a reason to stop: the child has ended, or nobody is left who could ask.
+/// The child's end comes first. A question that waits then is not the child's: a child that asks is
+/// paused, so it has not ended. It comes from a process the child left behind, and if those were
+/// answered first, enough of them could keep us here for ever.
 fn after_waiting(questions: i16, child: i16) -> Next {
+    if child != 0 { return .Stop }
     if (questions & READABLE) != 0 { return .Answer }
-    if questions != 0 || child != 0 { return .Stop }
+    // Any other news about the questions: nobody is left who could ask.
+    if questions != 0 { return .Stop }
     .WaitAgain
 }
 
@@ -177,9 +180,12 @@ test "an address prints as four numbers" {
     assert dotted(LOCALHOST) == "127.0.0.1"
 }
 
-test "a waiting question is answered before the child's end counts" {
+test "a waiting question is answered while the child lives" {
     assert after_waiting(READABLE, 0) == .Answer
-    assert after_waiting(READABLE, READABLE) == .Answer
+}
+
+test "the child's end comes before a question from a process it left behind" {
+    assert after_waiting(READABLE, READABLE) == .Stop
 }
 
 test "without a question, the child's end stops the wait, and so does nobody being left" {

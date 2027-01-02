@@ -105,7 +105,8 @@ Both seccomp notification and fanotify have now been driven from a supervisor wr
 - Files are watched with fanotify. In observe mode it only reports, which costs the app about half a microsecond per open. In manual and auto modes it asks, only about files no rule covers.
 - Network connections are watched with seccomp notification, which pauses the call and asks, at about 26 microseconds each.
 - eBPF is not used.
-- While plaster waits for a question, it also watches for the app's end. Not every kernel ends that wait by itself when the app is gone: 6.8 does not ([the watching report](../reports/2026-12-watching-from-blood.md#asked-before-a-connection-seccomp-notification)).
+
+While plaster waits for a question, it also watches for the app's end. Not every kernel ends that wait by itself when the app is gone: 6.8 does not ([the watching report](../reports/2026-12-watching-from-blood.md#asked-before-a-connection-seccomp-notification)).
 
 One limit to state plainly: a network answer is based on an address read from the app's memory, and a hostile program could change it afterwards. For telemetry, and as a guard against mistakes, this is reliable enough. It is not a wall against a program that is trying to cheat. The manifesto's order, telemetry first and wall second, fits what the kernel can honestly promise.
 
