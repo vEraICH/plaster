@@ -36,4 +36,4 @@ One row for each time this example was run against a version of Blood. Newest fi
 
 | Date | Blood | Where | What was run | Result |
 |---|---|---|---|---|
-| 2027-01-02 | 0.0.30 | Linux x86-64, kernel 6.18, tmux 3.4 | `blood check`, `blood lint`, `blood test` (5 passed), `drive.py`, `in_tmux.py`. By hand: in xterm, and through a remote login to the same machine. No person at a real terminal | Passed. Making a tmux window much narrower leaves a piece of the live area in the history |
+| 2027-01-02 | 0.0.30 | Linux x86-64, kernel 6.18, tmux 3.4 | `blood check`, `blood lint`, `blood test` (5 passed), `drive.py`, `in_tmux.py`. By hand: in xterm, and through a remote login to the same machine. No person at a real terminal | Passed. Four marks are known, and [the report](../../docs/reports/2027-01-painting-in-line.md#what-breaks) names them: two when a tmux window changes its size, one in a terminal without UTF-8, and one when `TERM` comes before the terminal has answered |

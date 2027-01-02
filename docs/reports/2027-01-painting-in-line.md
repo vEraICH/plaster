@@ -8,9 +8,16 @@ The owner wants plastermon's terminal form to work the way Claude Code does by d
 
 ## Short answer
 
-**Yes.** `tui` can paint a live area in line by itself. Printing a line above it, and removing it at the end, took one loop of our own and a few escape codes by hand. A key press costs about 100 bytes. A new line costs about 400.
+**Yes.** `tui` can paint a live area in line by itself. Printing a line above it, and removing it at the end, took one loop of our own and a few escape codes by hand. Most key presses cost about 100 bytes. A new line costs about 400.
 
-**One thing breaks.** When the window is made narrower in tmux, a piece of the old live area can stay in the history. Nothing is lost, but it does not look clean.
+**Four things can leave marks.** No printed line was lost in any of them.
+
+### What breaks
+
+1. **A tmux window is made narrower.** A piece of the old live area can stay in the history.
+2. **The height of a tmux window changes again and again, fast, while messages arrive.** Pieces can stay then too.
+3. **The terminal does not know UTF-8.** A cut line folds, and pieces are left behind.
+4. **The program ends before the terminal has answered its first questions.** The answers land in the shell as typed text, and the next Enter can run them. The example now avoids this for `q` and Ctrl-C. For `TERM` it cannot.
 
 So the design need not fall back to a separate screen.
 
@@ -48,7 +55,8 @@ The row stays open, and the cursor stays on it. The message becomes one more lin
 
 | What happened | Lines painted | Bytes |
 |---|---|---|
-| Up or Down | 2 | 94 to 109 |
+| Up or Down, and the list fits | 2 | 94 to 109 |
+| Down, in the long list after the burst | 2, or more when the list scrolls | 61 to 203 |
 | A row opens or closes | All 5 | 319 to 325 |
 | News: one line printed, one row more | 1, and all 6 | 394 |
 | 200 messages at once | 200, and the live area 4 times | 9095 |
@@ -79,13 +87,42 @@ This is how Python writes the bytes. `\\` is one real backslash, so no ESC is th
 
 | Ended by | What is left | Typing |
 |---|---|---|
-| `q` | The printed lines. The live area is gone, and the prompt is on the line below them | Works |
+| `q` | The printed lines. The live area is gone, and the prompt is on the line below them | Works. See below for the first second |
 | Ctrl-C | The same | Works |
-| `TERM` | The same, and the shell adds its own `Terminated` | Works |
+| `TERM` | The same, and the shell adds its own `Terminated` | Works, once the terminal has answered. See below |
 | `HUP` | In the bytes, the same as `TERM` | Settings are as before |
 | `KILL` | The printed lines and the live area. The prompt lands on top of the live area. The cursor is hidden | Broken: Enter does nothing in a plain `sh` |
 
 After `KILL`, `reset` and then Ctrl-J puts the terminal right. Another shell may repair some of this by itself. That was not tried.
+
+**Ended too soon.** The reviewer found this. At the start `terminal` asks the terminal what it is and what it can do. It does not wait for the answers, and does not throw them away when it closes. If the program ends first, the shell gets them, as if a person had typed them. In tmux the prompt was then:
+
+```
+^[P>|tmux 3.4^[\^[[?1;2;4c$
+```
+
+**The next Enter runs it.** `>|tmux` means "write to a file called tmux, even if there is one". So an empty file `tmux` appeared in the current folder, and a file of that name would have been emptied.
+
+| In tmux, 10 runs each | Text left | File made |
+|---|---|---|
+| `q` typed together with the command | 10 | 10 |
+| The same, in a copy with `probes: false` | 8 | 0 |
+| `q` sent right after the command, or 10 ms later | 0 | 0 |
+| The example as it is now, `q` together with the command | 0 | 0 |
+| The example as it is now, Ctrl-C right after the command | 0 | 0 |
+
+The reviewer saw 7, 7, and 1 for the first three: it depends on the machine and the moment. `probes: false` asks fewer questions, but the last one is still asked, and its answer `^[[?1;2;4c` is left.
+
+On one machine the gap is a few milliseconds. Through a remote login it should be about one round trip. That was not tried over a network, only with a pretend terminal that answers 150 ms late and is told to end after 100 ms:
+
+| Ended by | Before | The example now |
+|---|---|---|
+| `q` | The whole answer is left | Nothing is left. The program ended 53 ms after the key |
+| `TERM` | The whole answer is left | The whole answer is left |
+
+The example now waits for the last answer before it ends, but never longer than one second after the start. So leaving later is never held up. A terminal that never answers holds up a person who leaves at once, by up to that second. One that answers later than that still leaves its text. `TERM` ends the program inside Blood's own code, where nothing waits.
+
+This comes from `terminal`, and not from painting in line. So a full-screen program probably has it too. That was not run.
 
 ### Each condition
 
@@ -94,6 +131,7 @@ After `KILL`, `reset` and then Ctrl-J puts the terminal right. Another shell may
 | Window wider | **Works** in tmux and xterm |
 | Window narrower | **Works** in xterm, except that it cuts printed lines for good. **Breaks** in tmux, see below |
 | A printed line wider than the window | **Works.** The terminal folds it, and tmux unfolds it when the window is wider again |
+| Window lower and higher | **Works** for one change, also down to one line. **Breaks** in tmux when the height jumps fast while messages arrive, see below |
 | Live area taller than the window | **Works**, because the example shows only what fits: the rows around the cursor, and the status line. With one line left, it is the status line |
 | Inside tmux | **Works**, after one change, see below |
 | Through a remote login | **Works.** News, a new window size, `q` and `TERM` are as on the spot. If the connection is cut, the live area stays on the near screen and the cursor is hidden, as after `KILL`. But typing works. The program at the far end was gone |
@@ -110,6 +148,17 @@ The remote login went to an SSH server of our own on the same machine. It was un
 ```
 
 When the edge was moved one column at a time, three lines were left in one run and four in the next. Short rows make it rarer, because a row that is not folded does not grow.
+
+**Height jumping in tmux.** The reviewer found this too. We made the height jump between 3 and 20 rows, every 5 to 100 ms, for about a second, 8 runs each. The program was the one before the change for `q`.
+
+| While the height jumps | Runs with pieces left |
+|---|---|
+| 200 messages arrive, 60 columns | 4, up to 28 lines |
+| 200 messages arrive, 80 columns | 4, up to 28 lines |
+| One message arrives | 2, with 2 lines each |
+| Nothing arrives | 0. The reviewer saw 1 of 8 at 60 columns |
+
+All 200 printed lines were there each time. This is rougher than a person's hand. In the reviewer's trials, a drag of one row at a time and one single change left nothing. We did not look for the exact cause.
 
 **tmux keeps what is erased from the top left corner.** When the cursor is there, tmux takes "erase from here down" for "clear the screen", and first copies what stood there into the history. The first version left a whole copy of the live area in the history at many changes of size. The example now empties the first line, goes one place to the right, and erases from there.
 
@@ -128,7 +177,8 @@ With `tui`, its own loop, and a few codes by hand. Which package lacks what, for
 | `tui` | Its README does not mention painting in line. We found it in the code |
 | `tui` | Its dark theme paints a dark block behind the live area, until `set_ground_follow(true)` is called |
 | `terminal` | No choice to remove the live area at the end. It always leaves it. We replaced that step with a call in `std`, using a number that `terminal` keeps private |
-| `terminal` | It cannot be told of a live area taller than at the start. If it has grown, the prompt lands inside it. Our replacement does not have this fault |
+| `terminal` | It does not wait for the answers to its questions when it closes, and does not throw them away. They land in the shell, and can run there. `probes: false` is not a full cure. This is the one to tell them first |
+| `terminal` | `Host.set_inline_rows` goes no higher than the height the host was opened with. If the live area has grown beyond that, the prompt lands inside it. Our replacement does not have this fault |
 | `terminal` | It erases from the top left corner of the live area, and tmux then keeps a copy |
 
 `terminal` also has `split_scrollback.blood`, with parts for lines above a fixed foot. They count rows from the top of the screen, and nothing in `tui` uses them. That was read, not run.
@@ -138,6 +188,7 @@ The source we read is a copy from 31 December 2026, which may be a little newer 
 ## What it means for the design
 
 - **The in-line design can go on.** List, open row, status line and plaster's notice all work.
+- **plastermon must not end before the terminal has answered,** or its person may run text she never typed. It matters most through a remote login, which is how she works. Waiting as the example does covers `q` and Ctrl-C. `TERM` in the first moments stays open until Blood changes.
 - **Keep the live area low, and give it a limit.** It must work with any number of rows.
 - **Keep rows short.** A cut row is safe. A folded one is what tmux leaves behind.
 - **Put new rows at the end,** or hold the open row by what it is and not by its place.
@@ -151,7 +202,7 @@ Claude Code has the same choice to make. [Its documentation](https://code.claude
 
 - A person at a real terminal. Nobody has looked for flicker.
 - Any terminal but tmux and xterm: not Terminal on macOS, iTerm2, VS Code, or the ones on Linux desktops.
-- A slow or broken line, and a remote login from another machine.
+- A slow or broken line over a network, and a remote login from another machine.
 - Stopping it with `kill -TSTP` and going on with `fg`.
 - A crash of the program itself.
 - What happens when news arrives while a person has scrolled up. Some terminals jump to the bottom.
